@@ -484,6 +484,14 @@ in
             mode = "0700";
             readOnly = false;
           }
+          {
+            path = secretPath;
+            uid = idmapPlan.hostUid 0;
+            gid = idmapPlan.hostGid 0;
+            mode = "0700";
+            readOnly = true;
+            fsType = "tmpfs";
+          }
         ]
         ++ deviceRequiredPaths;
         descriptor = {
