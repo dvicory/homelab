@@ -1,6 +1,7 @@
 {
   config,
   den,
+  extendModules,
   inputs,
   lib,
   self,
@@ -25,8 +26,8 @@ let
     );
   hostEntity = config.den.hosts.x86_64-linux.hvn-hyp1;
   compute = hostEntity.settings.virtualization.compute;
-  # The host's compute aspect, evaluated with a changed declaration.
-  computeAspect =
+  # The host's compute aspect and typed settings, evaluated with changed declarations.
+  computeDefinition =
     (import ../den/aspects/virtualization/compute.nix {
       inherit
         den
@@ -34,7 +35,29 @@ let
         inputs
         config
         ;
-    }).den.aspects.virtualization.compute.nixos;
+    }).den.aspects.virtualization.compute;
+  computeAspect = computeDefinition.nixos;
+  rejectedSettings =
+    change:
+    let
+      evaluate =
+        overrides:
+        (lib.evalModules {
+          modules = [
+            {
+              imports = computeDefinition.settings.imports;
+              options = removeAttrs computeDefinition.settings [ "imports" ];
+            }
+            {
+              config = {
+                inherit (compute) instance;
+              }
+              // overrides;
+            }
+          ];
+        }).config.backend;
+    in
+    builtins.deepSeq (evaluate { }) (!(builtins.tryEval (evaluate change)).success);
   evaluateWith =
     change:
     computeAspect {
@@ -92,6 +115,49 @@ let
   );
   assertions = {
     intended-host-owns-compute = owners == [ "hvn-hyp1" ];
+    backend-is-not-an-independent-host-choice = rejectedSettings { backend = compute.backend; };
+    undeclared-guest-is-rejected = rejectedSettings { instance = "undeclared-compute-guest"; };
+    vm-bundle-has-importable-metadata =
+      let
+        fixture = extendModules {
+          modules = [
+            ({ den, ... }: {
+              den.hosts.x86_64-linux = {
+                ${compute.instance}.aspect = lib.mkForce {
+                  includes = [
+                    den.aspects.${compute.instance}
+                    den.aspects.virtualization.incus-guest.provides.virtual-machine
+                  ];
+                };
+                hvn-hyp1.settings.virtualization.compute.accelerator = lib.mkForce null;
+              };
+            })
+          ];
+        };
+        vm = fixture.config.flake.nixosConfigurations.${compute.instance}.config;
+      in
+      builtins.seq vm.system.build.computeBundle.drvPath (
+        !vm.boot.isContainer && lib.hasSuffix ".tar.xz" vm.image.filePath
+      );
+    unmapped-vm-host-is-rejected =
+      let
+        vm = evaluateWith (
+          current:
+          current
+          // {
+            backend = "virtual-machine";
+            accelerator = null;
+          }
+        );
+      in
+      builtins.any (check: !check.assertion) vm.assertions;
+    mismatched-guest-boot-mode-is-rejected = builtins.deepSeq guest.system.build.computeBundle.drvPath (
+      !(builtins.tryEval (
+        (self.nixosConfigurations.compute-1.extendModules {
+          modules = [ { boot.isContainer = lib.mkForce (!guest.boot.isContainer); } ];
+        }).config.system.build.computeBundle.drvPath
+      )).success
+    );
     unprivileged-confinement =
       project.restricted == "true"
       && project."restricted.containers.lowlevel" == "block"
