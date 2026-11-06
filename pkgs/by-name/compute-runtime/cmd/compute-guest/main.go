@@ -27,6 +27,7 @@ import (
 	"github.com/lxc/incus/v7/shared/api"
 
 	"github.com/dvicory/homelab/compute-runtime/internal/adoption"
+	"github.com/dvicory/homelab/compute-runtime/internal/bootstrap"
 	"github.com/dvicory/homelab/compute-runtime/internal/incusops"
 )
 
@@ -56,23 +57,24 @@ type cliArgs struct {
 }
 
 type descriptor struct {
-	Project       string                `json:"project"`
-	Instance      string                `json:"instance"`
-	Profile       string                `json:"profile"`
-	Pool          string                `json:"pool"`
-	Network       string                `json:"network"`
-	Address       string                `json:"address"`
-	ProjectConfig api.ConfigMap         `json:"projectConfig"`
-	PoolPath      string                `json:"poolPath"`
-	NetworkConfig api.ConfigMap         `json:"networkConfig"`
-	Config        api.ConfigMap         `json:"config"`
-	Devices       api.DevicesMap        `json:"devices"`
-	RequiredPaths []requiredPath        `json:"requiredPaths"`
-	IdentityPath  string                `json:"identityPath"`
-	PublicKey     string                `json:"publicKey"`
-	IDMapBase     int64                 `json:"idmapBase"`
-	IDMapSize     int64                 `json:"idmapSize"`
-	IDMap         map[string][]idMapRow `json:"idmap"`
+	Project        string                `json:"project"`
+	Instance       string                `json:"instance"`
+	Profile        string                `json:"profile"`
+	Pool           string                `json:"pool"`
+	Network        string                `json:"network"`
+	Address        string                `json:"address"`
+	ProjectConfig  api.ConfigMap         `json:"projectConfig"`
+	PoolPath       string                `json:"poolPath"`
+	NetworkConfig  api.ConfigMap         `json:"networkConfig"`
+	Config         api.ConfigMap         `json:"config"`
+	Devices        api.DevicesMap        `json:"devices"`
+	RequiredPaths  []requiredPath        `json:"requiredPaths"`
+	IdentityPath   string                `json:"identityPath"`
+	PublicKey      string                `json:"publicKey"`
+	RuntimeSecrets json.RawMessage       `json:"runtimeSecrets"`
+	IDMapBase      int64                 `json:"idmapBase"`
+	IDMapSize      int64                 `json:"idmapSize"`
+	IDMap          map[string][]idMapRow `json:"idmap"`
 }
 
 type requiredPath struct {
@@ -81,6 +83,7 @@ type requiredPath struct {
 	GID      *int64  `json:"gid"`
 	Mode     *string `json:"mode"`
 	ReadOnly *bool   `json:"readOnly"`
+	FSType   string  `json:"fsType"`
 }
 
 type idMapRow struct {
@@ -176,7 +179,17 @@ func run(argv []string) error {
 		fmt.Println()
 		return nil
 	}
-	instance, err := inspectEnvelope(server, projectServer, spec, args.operation == "create")
+	// Keep the staged generation stable through preflight and replacement.
+	// The staging service takes this same lock exclusively.
+	secretLock, err := openLifecycleLock(filepath.Join(lifecycleLockDir, "compute-"+spec.Project+"-"+spec.Instance+"-secrets.lock"), nil)
+	if err != nil {
+		return err
+	}
+	defer secretLock.Close()
+	if err := syscall.Flock(int(secretLock.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); err != nil {
+		return fmt.Errorf("cannot acquire runtime Secret publication lock: %w", err)
+	}
+	instance, err := inspectEnvelope(server, projectServer, spec, args.operation)
 	if err != nil {
 		return err
 	}
@@ -348,7 +361,7 @@ func loadDescriptor(path string) (descriptorData, error) {
 	return descriptorData{spec: spec, raw: raw}, nil
 }
 
-func inspectEnvelope(server, projectServer incus.InstanceServer, spec descriptor, creating bool) (*api.Instance, error) {
+func inspectEnvelope(server, projectServer incus.InstanceServer, spec descriptor, operation string) (*api.Instance, error) {
 	missing, err := checkPreseed(server, spec)
 	if err != nil {
 		return nil, err
@@ -363,10 +376,13 @@ func inspectEnvelope(server, projectServer incus.InstanceServer, spec descriptor
 	if err := checkInstance(spec, instance); err != nil {
 		return nil, err
 	}
-	if err := checkIDMap(server, spec, instance, creating); err != nil {
+	if err := checkIDMap(server, spec, instance, operation == "create"); err != nil {
 		return nil, err
 	}
 	if err := checkRequiredPaths(spec); err != nil {
+		return nil, err
+	}
+	if err := checkRuntimeSecrets(spec, operation != "inspect"); err != nil {
 		return nil, err
 	}
 	if err := checkIdentity(spec); err != nil {
@@ -463,6 +479,15 @@ func checkRequiredPaths(spec descriptor) error {
 		if uint64(st.Mode&0o7777) != mode {
 			return fmt.Errorf("unexpected required path mode: %s; never repair permissions", entry.Path)
 		}
+		if entry.FSType != "" {
+			output, err := runNative(context.Background(), nativeCommandTime, "findmnt", "-n", "-o", "FSTYPE", "-M", entry.Path)
+			if err != nil {
+				return err
+			}
+			if strings.TrimSpace(output) != entry.FSType {
+				return fmt.Errorf("required host path is not mounted as %s: %s", entry.FSType, entry.Path)
+			}
+		}
 		if entry.ReadOnly != nil {
 			output, err := runNative(context.Background(), nativeCommandTime, "findmnt", "-n", "-o", "VFS-OPTIONS", "-M", entry.Path)
 			if err != nil {
@@ -487,18 +512,67 @@ func checkRequiredPaths(spec descriptor) error {
 	return nil
 }
 
+func checkStagedFile(path string, rootID int64, mode uint32) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return fmt.Errorf("inspect staged file %s: %w", path, err)
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || !info.Mode().IsRegular() || st.Mode&0o7777 != mode ||
+		int64(st.Uid) != rootID || int64(st.Gid) != rootID {
+		return fmt.Errorf("unexpected staged file identity or mode: %s", path)
+	}
+	return nil
+}
+
+func checkRuntimeSecrets(spec descriptor, requireCurrent bool) error {
+	root := spec.Devices["secrets"]["source"]
+	if !filepath.IsAbs(root) {
+		return errors.New("runtime Secret source is not an absolute path")
+	}
+	for _, member := range []string{"runtime-secrets.commit", "runtime-secrets.yaml", "runtime-secrets.names"} {
+		if err := checkStagedFile(filepath.Join(root, member), spec.IDMapBase, 0o400); err != nil {
+			return err
+		}
+	}
+	_, inventory, err := bootstrap.ReadRuntimeSecretGeneration(root)
+	if err != nil {
+		return err
+	}
+	if requireCurrent {
+		return bootstrap.VerifyRuntimeSecretDeclaration(spec.RuntimeSecrets, inventory)
+	}
+	return nil
+}
+
 func checkIdentity(spec descriptor) error {
 	if strings.TrimSpace(spec.PublicKey) == "" {
 		return errors.New("guest public identity is not provisioned in the host declaration")
 	}
-	public, err := runNative(context.Background(), nativeCommandTime, "ssh-keygen", "-y", "-f", filepath.Join(spec.IdentityPath, "ssh_host_ed25519_key"))
+	privatePath := filepath.Join(spec.IdentityPath, "ssh_host_ed25519_key")
+	publicPath := privatePath + ".pub"
+	if err := checkStagedFile(privatePath, spec.IDMapBase, 0o400); err != nil {
+		return err
+	}
+	if err := checkStagedFile(publicPath, spec.IDMapBase, 0o444); err != nil {
+		return err
+	}
+	staged, err := os.ReadFile(publicPath)
+	if err != nil {
+		return fmt.Errorf("read staged guest public key: %w", err)
+	}
+	public, err := runNative(context.Background(), nativeCommandTime, "ssh-keygen", "-y", "-f", privatePath)
 	if err != nil {
 		return err
 	}
 	actualFields := strings.Fields(public)
 	expectedFields := strings.Fields(spec.PublicKey)
-	if len(actualFields) < 2 || len(expectedFields) < 2 || actualFields[0] != expectedFields[0] || actualFields[1] != expectedFields[1] {
-		return errors.New("staged guest private key does not match the declared public identity")
+	stagedFields := bytes.Fields(staged)
+	if len(actualFields) < 2 || len(expectedFields) < 2 || len(stagedFields) < 2 ||
+		actualFields[0] != expectedFields[0] || actualFields[1] != expectedFields[1] ||
+		!bytes.Equal(stagedFields[0], []byte(expectedFields[0])) ||
+		!bytes.Equal(stagedFields[1], []byte(expectedFields[1])) {
+		return errors.New("staged guest key pair does not match the declared public identity")
 	}
 	return nil
 }

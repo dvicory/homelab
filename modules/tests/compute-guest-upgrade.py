@@ -206,6 +206,8 @@ def run_scenario(args) -> None:
     # disposable backing directory with the declared owner and mode.
     for entry in old["requiredPaths"]:
         target = Path(entry["path"])
+        if target == Path(old["devices"]["secrets"]["source"]):
+            continue  # The real staging service owns this read-only tmpfs.
         backing = workspace / "persist" / str(target).lstrip("/")
         backing.mkdir(parents=True)
         target.mkdir(parents=True, exist_ok=True)
