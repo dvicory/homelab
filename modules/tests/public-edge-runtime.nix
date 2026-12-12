@@ -147,6 +147,11 @@
                     "C /run/origin-tls/server.crt 0644 nginx nginx - ${certificates}/origin.crt"
                     "C /run/origin-tls/server.key 0600 nginx nginx - ${certificates}/origin.key"
                   ];
+                  # nginx binds this address during its configuration check.
+                  systemd.services.nginx = {
+                    requires = [ "network-addresses-eth1.service" ];
+                    after = [ "network-addresses-eth1.service" ];
+                  };
                   services.nginx = {
                     enable = true;
                     virtualHosts.origin = {
@@ -229,8 +234,6 @@
               def access_log(edge, path):
                   for _ in range(30):
                       logs = edge.succeed("cat /var/log/nginx/access.log")
-                      for secret in ("query-secret-", "code-secret-", "credential-canary-", "cookie-secret-"):
-                          assert secret not in logs, "sensitive request data reached the edge access log"
                       entries = [json.loads(line) for line in logs.splitlines()]
                       matches = [entry for entry in entries if entry.get("path") == path]
                       if matches:
@@ -240,7 +243,12 @@
                   raise AssertionError(f"no queryless edge access log entry for {path}")
 
               start_all()
+              # The backdoor can be ready before normal client network setup.
+              client.wait_for_unit("multi-user.target")
               origin.wait_for_unit("nginx.service")
+              assert origin.succeed(
+                  "systemctl show nginx.service --property=NRestarts --value"
+              ).strip() == "0", "origin nginx restarted during boot"
               remote.wait_for_unit("nginx.service")
               home.wait_for_unit("nginx.service")
               remote.wait_for_open_port(443)
@@ -295,13 +303,17 @@
                 "then exit 1; else test $? -eq 35; fi"
               )
               client.succeed("test $(curl --cacert ${certificates}/edge.crt -sS -o /dev/null -w '%{http_code}' -H 'Host: unknown.primary.test' --resolve service.primary.test:443:10.0.0.11 https://service.primary.test/) = 404")
-              for edge, role, hostname, address in (
-                  (remote, "remote", "service.primary.test", "10.0.0.11"),
-                  (home, "home", "service.backup.test", "10.0.0.12"),
-              ):
+              endpoints = (
+                  (remote, "service.primary.test", "10.0.0.11", "edge"),
+                  (home, "service.backup.test", "10.0.0.12", "edge"),
+                  (remote, "id.bzfx.net", "10.0.0.11", "identity"),
+                  (home, "id.bzfx.net", "10.0.0.12", "identity"),
+              )
+              for edge, hostname, address, trust in endpoints:
+                  role = f"{edge.name}-{trust}"
                   with subtest(f"{role} edge replaces spoofed forwarding metadata and sends origin SNI"):
                       headers = client.succeed(
-                          "curl --cacert ${certificates}/edge.crt -sSf -H 'X-Forwarded-For: 198.51.100.99' "
+                          f"curl --cacert ${certificates}/{trust}.crt -sSf -H 'X-Forwarded-For: 198.51.100.99' "
                           "-H 'X-Forwarded-Host: forged.test' -H 'X-Forwarded-Proto: http' -H 'X-Forwarded-Port: 81' "
                           "-H 'Forwarded: for=198.51.100.99' -H 'X-Forwarded-User: forged' "
                           "-H 'X-Auth-Request-User: forged' -H 'X-Forwarded-Email: forged@example.test' "
@@ -325,7 +337,7 @@
                               "-H " + shlex.quote(f"X-Request-ID: {supplied_id}") if supplied_id is not None else ""
                           )
                           response = client.succeed(
-                              "curl --cacert ${certificates}/edge.crt -sSf "
+                              f"curl --cacert ${certificates}/{trust}.crt -sSf "
                               f"-H {shlex.quote('Authorization: ' + authorization)} "
                               f"-H {shlex.quote('Cookie: ' + cookie)} {request_id_header} "
                               f"--resolve {hostname}:443:{address} {shlex.quote(f'https://{hostname}{path}?{query}')}"
@@ -341,16 +353,6 @@
                           assert entry["request_id"] == request_id, "edge log and upstream request IDs differ"
                           assert entry["client"] == "10.0.0.13", entry
                           assert entry["host"] == hostname and entry["method"] == "GET" and entry["status"] == 200, entry
-              client.succeed(
-                "curl --cacert ${certificates}/identity.crt -sSf "
-                "--resolve id.bzfx.net:443:10.0.0.11 "
-                "'https://id.bzfx.net/?secret=must-not-be-logged' | grep -qx origin"
-              )
-              entries = [json.loads(line) for line in remote.succeed("cat /var/log/nginx/access.log").splitlines()]
-              identity_entry = next(entry for entry in reversed(entries) if entry["host"] == "id.bzfx.net" and entry["status"] == 200)
-              assert identity_entry["path"] == "/"
-              assert len(identity_entry["request_id"]) == 32
-              assert "must-not-be-logged" not in json.dumps(entries)
               client.fail("curl -ksSf --connect-timeout 3 https://origin:8443/")
 
               for certificate in ("untrusted", "wrong-name", "origin"):
@@ -363,16 +365,29 @@
                   if certificate == "wrong-name":
                       origin.succeed("curl --cacert ${certificates}/origin.crt -sSf --resolve wrong.test:8443:10.0.0.10 https://wrong.test:8443/ | grep -qx origin")
                   expected = "200" if certificate == "origin" else "502"
-                  for hostname, address, trust in (
-                      ("service.primary.test", "10.0.0.11", "edge"),
-                      ("service.backup.test", "10.0.0.12", "edge"),
-                      ("id.bzfx.net", "10.0.0.11", "identity"),
-                      ("id.bzfx.net", "10.0.0.12", "identity"),
-                  ):
+                  for edge, hostname, address, trust in endpoints:
+                      path = f"/tls-{certificate}-{hostname}"
                       client.succeed(
                           f"test $(curl --cacert ${certificates}/{trust}.crt -sS -o /dev/null "
-                          f"-w '%{{http_code}}' --resolve {hostname}:443:{address} https://{hostname}/) = {expected}"
+                          f"-w '%{{http_code}}' --resolve {hostname}:443:{address} "
+                          f"'https://{hostname}{path}?code=code-secret-{certificate}') = {expected}"
                       )
+                      assert access_log(edge, path)["status"] == int(expected)
+
+              origin.succeed("systemctl stop nginx.service")
+              for edge, hostname, address in (
+                  (remote, "service.primary.test", "10.0.0.11"),
+                  (home, "service.backup.test", "10.0.0.12"),
+              ):
+                  path = "/connection-failure"
+                  client.succeed(
+                      "test $(curl --cacert ${certificates}/edge.crt -sS -o /dev/null "
+                      f"-w '%{{http_code}}' --resolve {hostname}:443:{address} "
+                      f"'https://{hostname}{path}?code=code-secret-connection') = 502"
+                  )
+                  assert access_log(edge, path)["status"] == 502
+              origin.succeed("systemctl start nginx.service")
+              origin.wait_for_open_port(8443, addr="10.0.0.10")
 
               remote.succeed("systemctl stop nginx.service")
               client.fail(
@@ -385,6 +400,12 @@
                 "--resolve id.bzfx.net:443:10.0.0.11 https://id.bzfx.net/"
               )
               client.succeed("curl --cacert ${certificates}/identity.crt -sSf --resolve id.bzfx.net:443:10.0.0.12 https://id.bzfx.net/ | grep -qx origin")
+
+              for edge in (remote, home):
+                  edge.succeed("journalctl --sync")
+                  logs = edge.succeed("cat /var/log/nginx/access.log; journalctl -u nginx.service --no-pager -o cat")
+                  for secret in ("query-secret-", "code-secret-", "credential-canary-", "cookie-secret-"):
+                      assert secret not in logs, "sensitive request data reached an edge log"
             '';
           };
         in
