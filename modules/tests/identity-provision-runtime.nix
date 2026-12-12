@@ -34,7 +34,21 @@ let
   gatewayCallbacks = map (
     hostname: "https://${hostname}/oauth2/callback"
   ) cluster.routes.argocd.hostnames;
-  manifests = ../../generated/manifests/prod-home;
+  manifests = lib.fileset.toSource {
+    root = ../../generated/manifests/prod-home;
+    fileset = lib.fileset.unions [
+      ../../generated/manifests/prod-home/identity
+      ../../generated/manifests/prod-home/identity-retained
+      ../../generated/manifests/prod-home/argocd/ConfigMap-argocd-cm.yaml
+      ../../generated/manifests/prod-home/cluster-dns/ConfigMap-coredns-custom.yaml
+      ../../generated/manifests/prod-home/homarr/StatefulSet-homarr.yaml
+      ../../generated/manifests/prod-home/homarr-retained/Namespace-portal.yaml
+      ../../generated/manifests/prod-home/identity-gateway/SecurityPolicy-argocd-admin.yaml
+      ../../generated/manifests/prod-home/identity-gateway/SecurityPolicy-grafana-admin.yaml
+      ../../generated/manifests/prod-home/monitoring/ConfigMap-grafana.yaml
+      ../../generated/manifests/prod-home/monitoring/Deployment-grafana.yaml
+    ];
+  };
   k3sPackage = self.nixosConfigurations.${instance}.config.services.k3s.package;
 in
 {
@@ -637,11 +651,6 @@ in
                   ))["status"]
                   assert imported["id"] == config_digest, imported
                   evidence("current-source-B", dict(
-                      source_path="${self}",
-                      source_revision=json.loads(${
-                        builtins.toJSON (builtins.toJSON (self.rev or self.dirtyRev or null))
-                      }),
-                      source_nar_hash=json.loads(${builtins.toJSON (builtins.toJSON (self.narHash or null))}),
                       producer_drv="${builtins.unsafeDiscardStringContext imageB.drvPath}", archive="${imageB}",
                       archive_sha256=archive_sha256, reference=private_reference, config_digest=config_digest,
                   ))

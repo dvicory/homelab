@@ -115,8 +115,12 @@ let
     "monitoring-heartbeat-storage-read-only"
     "monitoring-heartbeat-single-source-down"
   ];
-  requiredNativeApplications = [
-    "verify-kubernetes-api"
+  apiFamilies = [
+    "argo"
+    "gateway"
+    "secret"
+  ];
+  requiredNativeApplications = map (family: "verify-kubernetes-api-${family}") apiFamilies ++ [
     "media-live-acceptance"
     "household-sign-in-runtime"
   ];
@@ -262,7 +266,10 @@ let
       packages = (self.packages or { }).${system} or { };
       apps = (self.apps or { }).${system} or { };
       valid =
-        name:
+        application:
+        let
+          name = application.app or application.name;
+        in
         builtins.hasAttr name packages
         && lib.isDerivation packages.${name}
         && builtins.hasAttr name apps
@@ -295,30 +302,36 @@ let
           loopbackHost = builtins.head config.flake.clusterRoutes.prod-home.routes.idm.hostnames;
           cleanupPrefix = "household";
         }
-        {
-          name = "verify-kubernetes-api";
-          package = "packages.${system}.verify-kubernetes-api";
-          arguments = [
-            "--docker-context"
-            "default"
-            "--report"
-            "kubernetes-api-result.json"
-          ];
-          reportFile = "kubernetes-api-result.json";
-          reportCheckArguments = [
-            "--check-report"
-            "kubernetes-api-result.json"
-          ];
-          timeoutSeconds = 7200;
-          requirements.docker = true;
-          cleanupPrefix = "homelab-api-";
-        }
-      ];
+      ]
+      ++ map (family: {
+        inherit family;
+        name = "verify-kubernetes-api-${family}";
+        app = "verify-kubernetes-api";
+        package = "packages.${system}.verify-kubernetes-api";
+        arguments = [
+          "--docker-context"
+          "default"
+          "--family"
+          family
+          "--report"
+          "kubernetes-api-result.json"
+        ];
+        reportFile = "kubernetes-api-result.json";
+        reportCheckArguments = [
+          "--check-report"
+          "kubernetes-api-result.json"
+          "--family"
+          family
+        ];
+        timeoutSeconds = 7200;
+        requirements.docker = true;
+        cleanupPrefix = "homelab-api-";
+      }) apiFamilies;
     in
     if system != "x86_64-linux" then
       [ ]
     else
-      assert lib.assertMsg (lib.all valid requiredNativeApplications)
+      assert lib.assertMsg (lib.all valid descriptors)
         "Required native CI apps must have matching executable packages: ${lib.concatStringsSep ", " requiredNativeApplications}";
       assert lib.assertMsg (
         lib.sort builtins.lessThan (map (entry: entry.name) descriptors)
@@ -339,7 +352,15 @@ let
       inventory = builtins.mapAttrs (_: map (entry: builtins.removeAttrs entry [ "drvPath" ])) (
         checkInventory system
       );
-      groups = builtins.attrNames ciJobs.${system};
+      groups = builtins.attrNames self.hostedCiJobs.${system};
+      # Launch long cold builds ahead of small, usually substituted checks.
+      priority = [
+        "identity-provision-runtime"
+        "prod-home-consumer-resilience"
+        "prod-home-replacement"
+        "compute-network-policy-runtime"
+        "compute-guest-upgrade"
+      ];
       inherit nativeApplications;
     };
 
@@ -357,7 +378,12 @@ let
     in
     {
       inherit inventory;
-      groups = lib.mapAttrs (_: artifactFor) (ciJobs.${system} // self.hostedCiJobs.${system});
+      source = {
+        path = self.outPath;
+        inherit (self) narHash;
+        revision = self.rev or self.dirtyRev or null;
+      };
+      groups = lib.mapAttrs (_: artifactFor) self.hostedCiJobs.${system};
       checks = lib.listToAttrs (
         map (entry: lib.nameValuePair entry.name (artifactFor (checksFor system).${entry.name})) (
           inventory.fast ++ inventory.runtime
@@ -369,7 +395,7 @@ let
           lib.nameValuePair application.name (
             artifactFor (lib.getAttrFromPath (lib.splitString "." application.package) self)
             // {
-              program = self.apps.${system}.${application.name}.program;
+              program = self.apps.${system}.${application.app or application.name}.program;
             }
           )
         ) (nativeApplicationsFor system)
@@ -393,7 +419,20 @@ in
       system:
       withSystem system (
         { pkgs, ... }:
-        {
+        let
+          jobs = ciJobs.${system};
+          # Keep native system closures on dedicated runners. The opposite
+          # platform's (normally empty) group still participates in the build.
+          small = [
+            "devShells"
+            "formatters"
+            "homeConfigurations"
+            (if system == "aarch64-darwin" then "nixosConfigurations" else "darwinConfigurations")
+          ];
+        in
+        builtins.removeAttrs jobs small
+        // {
+          development = pkgs.linkFarm "ci-development" (lib.genAttrs small (name: jobs.${name}));
           checks = pkgs.linkFarm "ci-checks-hosted" (project system "checks" (hostedChecksFor system));
         }
       )

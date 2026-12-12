@@ -236,7 +236,7 @@
         + lib.optionalString (part.shards > 1) "-${toString part.shard}";
       partCheck =
         part:
-        pkgs.runCommandLocal (partName part)
+        pkgs.runCommand (partName part)
           {
             nativeBuildInputs = [
               python
@@ -254,7 +254,7 @@
     {
       checks = partChecks // {
         prod-home-manifests-policy =
-          pkgs.runCommandLocal "prod-home-manifests-policy"
+          pkgs.runCommand "prod-home-manifests-policy"
             {
               nativeBuildInputs = [
                 python

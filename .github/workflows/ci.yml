@@ -45,11 +45,35 @@ jobs:
       build: ${{ steps.inventory.outputs.build }}
       native: ${{ steps.inventory.outputs.native }}
       applications: ${{ steps.inventory.outputs.applications }}
+      baseline: ${{ steps.proof.outputs.run }}
+      proof: ${{ steps.proof.outputs.name }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Find recent successful main proof for this exact PR base
+        id: proof
+        if: github.event_name == 'pull_request' && github.repository == 'dvicory/homelab' && github.base_ref == 'main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=push&branch=main&status=success&head_sha=$BASE" |
+            jq -r --arg base "$BASE" --arg repo "$GITHUB_REPOSITORY" '
+              first(.workflow_runs[] | select(.head_sha == $base and .head_branch == "main"
+                and .path == ".github/workflows/ci.yml" and .event == "push"
+                and .repository.full_name == $repo and .head_repository.full_name == $repo
+                and .run_attempt == 1 and .conclusion == "success"
+                and (.created_at | fromdateiso8601) > now - 86400) | .id) // empty') || exit 0
+          [ -n "$run" ] || exit 0
+          name="native-proof-$(git rev-parse HEAD:.github)"
+          if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?name=$name" |
+            jq -e --arg name "$name" '.artifacts | length == 1 and .[0].name == $name and (.[0].expired | not)' >/dev/null; then
+            echo "run=$run" >> "$GITHUB_OUTPUT"
+            echo "name=$name" >> "$GITHUB_OUTPUT"
+          fi
       - name: Install Nix
         uses: cachix/install-nix-action@448cde739abec1eaf0646249e3d25bb8d9bc7702 # v31.11.2
         with:
@@ -113,7 +137,9 @@ jobs:
                  [to_entries[] as $platform | $platform.value.groups[] as $group |
                     select($group == "checks") |
                     {system: $platform.key, group: $group, check: "", artifact: "", requirements: {}}]
-                 + [to_entries[] as $platform | $platform.value.inventory.runtime[] |
+                 + [to_entries[] as $platform |
+                    $platform.value.inventory.runtime |
+                    sort_by(.name as $name | $platform.value.priority | index($name) // length)[] |
                     check_row($platform.key)]
                  + [to_entries[] as $platform | $platform.value.groups[] as $group |
                     select($group != "checks" and ($platform.key != "aarch64-darwin" or $group != "darwinConfigurations")) |
@@ -181,7 +207,7 @@ jobs:
             '{role: "bootstrap", system: "aarch64-linux", group: "darwinLinuxBuilder", check: "", artifact: $artifact[0]}' \
             > "$RUNNER_TEMP/ci-artifact.json"
           drv=$(jq -er .drvPath "$RUNNER_TEMP/artifact.json")
-          nix build --no-link --json "$drv^*" > "$RUNNER_TEMP/build.json"
+          python3 .github/nix-timing.py nix build --no-link --json "$drv^*" > "$RUNNER_TEMP/build.json"
           system_path=$(jq -er '.[0].outputs.out' "$RUNNER_TEMP/build.json")
           nix copy --to "file:///mnt/darwin-builder-cache?compression=zstd" "$system_path"
           printf '%s\n' "$system_path" > /mnt/darwin-builder-cache/system-path
@@ -335,6 +361,11 @@ jobs:
             jq -c .inventory "$RUNNER_TEMP/check-projection.json" > "$RUNNER_TEMP/check-inventory.json"
             jq -c .artifact "$RUNNER_TEMP/check-projection.json" > "$RUNNER_TEMP/artifact.json"
             cat "$RUNNER_TEMP/check-inventory.json"
+          elif [ "$GROUP" = runtime ]; then
+            nix eval --json ".#hostedCiArtifacts.$SYSTEM" \
+              --apply "p: { inherit (p) source; artifact = p.$artifact_attr; }" > "$RUNNER_TEMP/runtime.json"
+            jq -c .artifact "$RUNNER_TEMP/runtime.json" > "$RUNNER_TEMP/artifact.json"
+            jq -c .source "$RUNNER_TEMP/runtime.json" > "$RUNNER_TEMP/source.json"
           else
             nix eval --json ".#hostedCiArtifacts.$SYSTEM.$artifact_attr" > "$RUNNER_TEMP/artifact.json"
           fi
@@ -343,7 +374,7 @@ jobs:
             '{role: "build", system: $system, group: $group, check: $check, artifact: $artifact[0]}' \
             > "$RUNNER_TEMP/ci-artifact.json"
           drv=$(jq -er .drvPath "$RUNNER_TEMP/artifact.json")
-          nix build -L --out-link "$RUNNER_TEMP/result" --json "${build_args[@]}" "$drv^*" > "$RUNNER_TEMP/build.json"
+          python3 .github/nix-timing.py nix build -L --out-link "$RUNNER_TEMP/result" --json "${build_args[@]}" "$drv^*" > "$RUNNER_TEMP/build.json"
 
       - name: Upload platform check inventory
         if: always() && matrix.group == 'checks' && matrix.check == ''
@@ -379,6 +410,7 @@ jobs:
           path: |
             ${{ runner.temp }}/ci-receipt.json
             ${{ runner.temp }}/ci-artifact.json
+            ${{ runner.temp }}/source.json
           if-no-files-found: error
 
       - name: Publish successful outputs and build dependencies to Cachix
@@ -404,29 +436,6 @@ jobs:
               comm -13 "$RUNNER_TEMP/build-sources" "$RUNNER_TEMP/build-realized"
             } | nix shell --inputs-from . nixpkgs#cachix --command cachix push "$CACHIX_CACHE"
           fi
-
-  required-ci:
-    name: Required CI
-    needs: [plan, bootstrap-darwin-builder, build, build-darwin-configuration, native-applications, workflow-security, all-required]
-    if: ${{ always() && github.event_name != 'workflow_dispatch' }}
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Require every CI dependency to succeed
-        env:
-          CI_RESULTS: ${{ toJSON(needs) }}
-        run: |
-          python3 -c 'import json,os; results=json.loads(os.environ["CI_RESULTS"]); assert results and all(job["result"] == "success" for job in results.values()), results'
-      - name: Check out exact main-owned authorization code
-        if: github.repository == 'dvicory/homelab' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.sha == github.workflow_sha
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - name: Verify exact main CI source facts
-        if: github.repository == 'dvicory/homelab' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.sha == github.workflow_sha
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 .github/helper-source.py --caller --run "$GITHUB_RUN_ID" --sha "$GITHUB_SHA" --attempt "$GITHUB_RUN_ATTEMPT" --output "$RUNNER_TEMP/source-facts"
 
   helper-release:
     name: Publish main helpers
@@ -574,16 +583,35 @@ jobs:
             '{role: "native", system: $application.system, group: $application.name, check: "", artifact: $artifact[0]}' \
             > "$RUNNER_TEMP/ci-artifact.json"
           drv=$(jq -er .drvPath "$RUNNER_TEMP/artifact.json")
-          /usr/bin/time -p nix build "$drv^*" --out-link "$RUNNER_TEMP/native-app" --json \
+          /usr/bin/time -p python3 .github/nix-timing.py nix build "$drv^*" --out-link "$RUNNER_TEMP/native-app" --json \
             > "$RUNNER_TEMP/native-evidence/build.json"
+      - &download-proof
+        name: Download verified native results from the successful base push
+        if: needs.plan.outputs.baseline != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.plan.outputs.baseline }}
+          name: ${{ needs.plan.outputs.proof }}
+          path: ${{ runner.temp }}/baseline
+      - name: Match the native executable, arguments and runner
+        id: match
+        env:
+          BASELINE: ${{ needs.plan.outputs.baseline }}
+        run: |
+          set -euo pipefail
+          jq -n --arg os "$ImageOS" --arg image "$ImageVersion" --arg kernel "$(uname -r)" \
+            --arg docker "$(docker --host unix:///var/run/docker.sock version --format '{{.Server.Version}}')" \
+            '{os:$os,image:$image,kernel:$kernel,docker:$docker}' > "$RUNNER_TEMP/runner.json"
+          python3 .github/required-ci.py --match "$RUNNER_TEMP"
       - name: Run complete declared native acceptance
+        if: steps.match.outputs.reused != 'true'
         run: |
           set -euo pipefail
           deadline=$(jq -er .timeoutSeconds <<< "$APPLICATION")
           program=$(jq -er .program "$RUNNER_TEMP/artifact.json")
           jq -j '.arguments[] | . + "\u0000"' <<< "$APPLICATION" > "$RUNNER_TEMP/native-arguments"
           mapfile -d '' -t arguments < "$RUNNER_TEMP/native-arguments"
-          printf '%s\n' "$program" > "$RUNNER_TEMP/native-evidence/program"
           # Relative declared report paths live only in this job's owned evidence.
           if jq -e 'has("reportFile")' <<< "$APPLICATION" > /dev/null; then
             report=$(jq -er .reportFile <<< "$APPLICATION")
@@ -597,7 +625,14 @@ jobs:
           fi
           "${runner[@]}" /usr/bin/time -p timeout --signal=INT "${deadline}s" "$program" "${arguments[@]}" \
             2>&1 | tee "$RUNNER_TEMP/native-evidence/acceptance.log"
+      - name: Check native report bytes with the current package
+        run: |
+          set -euo pipefail
+          program=$(jq -er .program "$RUNNER_TEMP/artifact.json")
+          cd "$RUNNER_TEMP/native-evidence"
           if jq -e 'has("reportFile")' <<< "$APPLICATION" > /dev/null; then
+            report=$(jq -er .reportFile <<< "$APPLICATION")
+            [[ "$report" =~ ^[a-zA-Z0-9_-]+[.]json$ ]]
             test -f "$report"
             jq -j '.reportCheckArguments[] | . + "\u0000"' <<< "$APPLICATION" > "$RUNNER_TEMP/report-arguments"
             mapfile -d '' -t report_arguments < "$RUNNER_TEMP/report-arguments"
@@ -679,16 +714,20 @@ jobs:
           if-no-files-found: error
 
       - name: Record successful native execution and checked report
+        env:
+          REUSED: ${{ steps.match.outputs.source }}
         run: |
           set -euo pipefail
           digest=""
           if jq -e 'has("reportFile")' <<< "$APPLICATION" > /dev/null; then
             digest=$(cat "$RUNNER_TEMP/native-report-sha256")
           fi
-          program=$(cat "$RUNNER_TEMP/native-evidence/program")
+          program=$(jq -er .program "$RUNNER_TEMP/artifact.json")
           jq -n --argjson application "$APPLICATION" --arg digest "$digest" --arg program "$program" \
+            --arg reused "$REUSED" --slurpfile runner "$RUNNER_TEMP/runner.json" \
             --slurpfile build "$RUNNER_TEMP/native-evidence/build.json" \
             '{role: "native", system: $application.system, group: $application.name, check: "",
+              runner: $runner[0], reused: $reused,
               build: $build[0], checks: [], application: $application, program: $program, reportSha256: $digest}' \
             > "$RUNNER_TEMP/ci-receipt.json"
       - name: Upload successful native receipt
@@ -700,10 +739,10 @@ jobs:
             ${{ runner.temp }}/ci-artifact.json
           if-no-files-found: error
 
-  all-required:
-    name: All required CI
-    needs: [plan, bootstrap-darwin-builder, build, build-darwin-configuration, native-applications]
-    if: always()
+  required-ci:
+    name: ${{ github.event_name == 'workflow_dispatch' && 'Diagnostic CI' || 'Required CI' }}
+    needs: [plan, bootstrap-darwin-builder, build, build-darwin-configuration, native-applications, workflow-security]
+    if: always() && (github.event_name != 'workflow_dispatch' || (inputs.check == '' && inputs.system == 'all'))
     runs-on: ubuntu-24.04
     steps:
       - name: Require full successful executor roles
@@ -720,6 +759,12 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Verify exact main CI source facts
+        if: github.repository == 'dvicory/homelab' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.sha == github.workflow_sha
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/helper-source.py --caller --run "$GITHUB_RUN_ID" --sha "$GITHUB_SHA" --attempt "$GITHUB_RUN_ATTEMPT" --output "$RUNNER_TEMP/source-facts"
+      - *download-proof
       - name: Download required plan
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -743,4 +788,18 @@ jobs:
       - name: Reject missing platforms executions or checked report bytes
         env:
           RUN_ID: ${{ github.run_id }}
+          BASELINE: ${{ needs.plan.outputs.baseline }}
+          PYTHONPATH: modules/tests/_kubernetes-api
         run: python3 .github/required-ci.py "$RUNNER_TEMP"
+      - name: Bind verified results to the main verifier
+        id: verified
+        if: github.repository == 'dvicory/homelab' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.sha == github.workflow_sha && github.run_attempt == '1'
+        run: echo "name=native-proof-$(git rev-parse HEAD:.github)" >> "$GITHUB_OUTPUT"
+      - name: Save validated native results for this base only
+        if: steps.verified.outputs.name != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.verified.outputs.name }}
+          path: ${{ runner.temp }}/proof.json
+          retention-days: 2
+          if-no-files-found: error

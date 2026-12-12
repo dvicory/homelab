@@ -51,13 +51,14 @@ let
     }
 
     ```sh
-    nix run .#${application.name} --${
+    nix run .#${application.app or application.name} --${
       lib.optionalString (application.arguments != [ ]) " ${lib.escapeShellArgs application.arguments}"
     }
     ${
-      lib.optionalString (
-        application ? reportCheckArguments
-      ) "nix run .#${application.name} -- ${lib.escapeShellArgs application.reportCheckArguments}\n"
+      lib.optionalString (application ? reportCheckArguments)
+        "nix run .#${
+          application.app or application.name
+        } -- ${lib.escapeShellArgs application.reportCheckArguments}\n"
     }```
 
     To use the hosted executor for a reviewed ref instead:
@@ -129,6 +130,9 @@ in
         hosted executor uses. Run them only on their named native platform with
         an exclusive disposable Docker daemon. Cleanup failure is a failure;
         scoped, skipped or mutated runs are not full acceptance.
+        Kubernetes acceptance requires all three families on separate fixtures.
+        A family report alone is diagnostic. Omit `--family` from both local
+        commands to run and check the entire suite on one disposable cluster.
 
         ${nativeSections}
 
@@ -144,6 +148,13 @@ in
         Set `check` and `system` only to diagnose a selected registration. Manual
         runs are diagnostic: they do not replace a PR's final required status or
         publish helpers, even when every selected job passes.
+        PRs can reuse native results from a successful first-attempt main push
+        at the exact base commit within 24 hours. The verifier tree, application
+        derivation, arguments, runner image, kernel and Docker version must match.
+        The receipt names the source run; CI rechecks report bytes and coverage.
+        Main and manual runs execute native applications afresh. Nix builds use
+        signed substitutes; job summaries show build and substitution timings.
+
         In the Actions run, inspect the first failing job and its evidence
         artifacts; a missing or skipped job is not passing evidence. Start with
         collected sanitized reports. Remove credentials, kubeconfigs and workload

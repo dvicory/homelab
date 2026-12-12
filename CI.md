@@ -88,6 +88,9 @@ Native application commands below come from the same descriptors the
 hosted executor uses. Run them only on their named native platform with
 an exclusive disposable Docker daemon. Cleanup failure is a failure;
 scoped, skipped or mutated runs are not full acceptance.
+Kubernetes acceptance requires all three families on separate fixtures.
+A family report alone is diagnostic. Omit `--family` from both local
+commands to run and check the entire suite on one disposable cluster.
 
 ### `media-live-acceptance` on `x86_64-linux`
 
@@ -124,7 +127,7 @@ To use the hosted executor for a reviewed ref instead:
 gh workflow run ci.yml --ref "$REF" -f system=x86_64-linux -f check=household-sign-in-runtime
 ```
 
-### `verify-kubernetes-api` on `x86_64-linux`
+### `verify-kubernetes-api-argo` on `x86_64-linux`
 
 Executor requirements: `docker`.
 Run in an owned evidence directory where `kubernetes-api-result.json` does
@@ -133,14 +136,52 @@ or raw logs.
 
 
 ```sh
-nix run .#verify-kubernetes-api -- --docker-context default --report kubernetes-api-result.json
-nix run .#verify-kubernetes-api -- --check-report kubernetes-api-result.json
+nix run .#verify-kubernetes-api -- --docker-context default --family argo --report kubernetes-api-result.json
+nix run .#verify-kubernetes-api -- --check-report kubernetes-api-result.json --family argo
 ```
 
 To use the hosted executor for a reviewed ref instead:
 
 ```sh
-gh workflow run ci.yml --ref "$REF" -f system=x86_64-linux -f check=verify-kubernetes-api
+gh workflow run ci.yml --ref "$REF" -f system=x86_64-linux -f check=verify-kubernetes-api-argo
+```
+
+### `verify-kubernetes-api-gateway` on `x86_64-linux`
+
+Executor requirements: `docker`.
+Run in an owned evidence directory where `kubernetes-api-result.json` does
+not already exist. Preserve the sanitized report, not fixture credentials
+or raw logs.
+
+
+```sh
+nix run .#verify-kubernetes-api -- --docker-context default --family gateway --report kubernetes-api-result.json
+nix run .#verify-kubernetes-api -- --check-report kubernetes-api-result.json --family gateway
+```
+
+To use the hosted executor for a reviewed ref instead:
+
+```sh
+gh workflow run ci.yml --ref "$REF" -f system=x86_64-linux -f check=verify-kubernetes-api-gateway
+```
+
+### `verify-kubernetes-api-secret` on `x86_64-linux`
+
+Executor requirements: `docker`.
+Run in an owned evidence directory where `kubernetes-api-result.json` does
+not already exist. Preserve the sanitized report, not fixture credentials
+or raw logs.
+
+
+```sh
+nix run .#verify-kubernetes-api -- --docker-context default --family secret --report kubernetes-api-result.json
+nix run .#verify-kubernetes-api -- --check-report kubernetes-api-result.json --family secret
+```
+
+To use the hosted executor for a reviewed ref instead:
+
+```sh
+gh workflow run ci.yml --ref "$REF" -f system=x86_64-linux -f check=verify-kubernetes-api-secret
 ```
 
 
@@ -156,6 +197,13 @@ gh workflow run ci.yml --ref "$REF"
 Set `check` and `system` only to diagnose a selected registration. Manual
 runs are diagnostic: they do not replace a PR's final required status or
 publish helpers, even when every selected job passes.
+PRs can reuse native results from a successful first-attempt main push
+at the exact base commit within 24 hours. The verifier tree, application
+derivation, arguments, runner image, kernel and Docker version must match.
+The receipt names the source run; CI rechecks report bytes and coverage.
+Main and manual runs execute native applications afresh. Nix builds use
+signed substitutes; job summaries show build and substitution timings.
+
 In the Actions run, inspect the first failing job and its evidence
 artifacts; a missing or skipped job is not passing evidence. Start with
 collected sanitized reports. Remove credentials, kubeconfigs and workload

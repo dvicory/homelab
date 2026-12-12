@@ -71,7 +71,7 @@
       };
 
       checks.prod-home-manifests-fresh =
-        pkgs.runCommandLocal "prod-home-manifests-fresh"
+        pkgs.runCommand "prod-home-manifests-fresh"
           {
             src = generatedManifests;
             expected = environment;
@@ -97,7 +97,7 @@
           '';
 
       checks.argocd-application-health =
-        pkgs.runCommandLocal "argocd-application-health"
+        pkgs.runCommand "argocd-application-health"
           {
             src = environment;
             nativeBuildInputs = [

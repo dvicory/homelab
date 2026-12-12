@@ -4,6 +4,7 @@ import copy
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import sys
@@ -21,7 +22,42 @@ def key(receipt):
     return tuple(receipt[field] for field in ("role", "system", "group", "check"))
 
 
-def account(plan, inventories, receipts, reports, artifacts):
+def baseline(root):
+    run = os.environ["BASELINE"]
+    if not run:
+        return {}
+    proof = json.loads((root / "baseline/proof.json").read_bytes())
+    require(os.environ["GITHUB_EVENT_NAME"] == "pull_request" and proof["run"] == run,
+            "unexpected native proof origin")
+    return proof["results"]
+
+
+def matches(proof, application, artifact, runner):
+    return (proof is not None and proof["application"] == application
+            and proof["artifact"] == artifact and proof["runner"] == runner
+            and all(runner.get(k) for k in ("os", "image", "kernel", "docker")))
+
+
+def match_native(root):
+    application = json.loads(os.environ["APPLICATION"])
+    proof = baseline(root).get(application["name"])
+    artifact = json.loads((root / "artifact.json").read_bytes())
+    runner = json.loads((root / "runner.json").read_bytes())
+    if not matches(proof, application, artifact, runner):
+        print("No exact main result; running native acceptance")
+        return
+    if "reportFile" in application:
+        filename = application["reportFile"]
+        require(re.fullmatch(r"[a-zA-Z0-9_-]+[.]json", filename), "invalid native report name")
+        with (root / "native-evidence" / filename).open("xb") as report:
+            report.write(proof["report"].encode())
+    run = os.environ["BASELINE"]
+    with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+        print(f"reused=true\nsource={run}", file=output)
+    print(f"Reusing native acceptance from exact main base run {run}")
+
+
+def account(plan, inventories, receipts, reports, artifacts, *, prior=None, source=""):
     require(set(plan) == SYSTEMS, "full CI requires all three planned platforms")
     require(set(inventories) == SYSTEMS, "full CI requires all three evaluated platform inventories")
     expected = {}
@@ -66,6 +102,7 @@ def account(plan, inventories, receipts, reports, artifacts):
         declared_artifacts[identity] = declaration["artifact"]
     require(set(declared_artifacts) == set(expected), "missing/unexpected evaluated executor artifact")
     expected_reports = set()
+    verified = {}
     for identity, declared in expected.items():
         receipt = actual[identity]
         build = receipt["build"]
@@ -93,12 +130,21 @@ def account(plan, inventories, receipts, reports, artifacts):
                         "persisted report bytes differ from packaged checker acceptance")
             else:
                 require(receipt["reportSha256"] == "", "unexpected native report acceptance")
+            proof = {
+                "application": declared, "artifact": artifact, "runner": receipt["runner"],
+                "report": reports[report_key].decode() if filename else None,
+            }
+            if receipt["reused"]:
+                require(source and receipt["reused"] == source and prior.get(identity[2]) == proof,
+                        "reused execution differs from validated main evidence")
+            verified[identity[2]] = proof
         else:
             checks = [{"name": entry["name"], "drvPath": entry["drvPath"]} for entry in declared]
             require(receipt["checks"] == checks, "omitted/replaced check derivation execution")
             if identity[2] == "runtime":
                 require(result["drvPath"] == checks[0]["drvPath"], "runtime receipt built a replacement derivation")
     require(set(reports) == expected_reports, "missing/unexpected approved native report")
+    return verified
 
 
 def load(root, run_id):
@@ -248,9 +294,26 @@ def self_test():
     reports = {report_key: b'{"actual": "bytes"}\n'}
     execution("native", "x86_64-linux", "native-proof", "", build("native-proof"),
               checks=[], application=application | {"system": "x86_64-linux"}, program="/nix/store/native-proof/bin/native-proof",
+              runner={"os": "linux", "image": "1", "kernel": "2", "docker": "3"}, reused="",
               reportSha256=hashlib.sha256(reports[report_key]).hexdigest())
     execution("bootstrap", "aarch64-linux", "darwinLinuxBuilder", "", build("darwin-linux-builder"), checks=[])
-    account(plan, inventories, receipts, reports, artifacts)
+    proof = account(plan, inventories, receipts, reports, artifacts)
+    inputs = proof["native-proof"]
+    args = [inputs[k] for k in ("application", "artifact", "runner")]
+    assert matches(inputs, *args) and not matches(None, *args)
+    for index, delta in enumerate(({"arguments": ["--scoped"]}, {"drvPath": "/nix/store/new.drv"}, {"image": "2"})):
+        changed = args.copy()
+        changed[index] = changed[index] | delta
+        assert not matches(inputs, *changed)
+    replay = copy.deepcopy(receipts)
+    replay[-2]["reused"] = "17"
+    account(plan, inventories, replay, reports, artifacts, prior=proof, source="17")
+    for prior, source in ((proof, "18"), ({}, "17"), ({"native-proof": inputs | {"report": "other"}}, "17")):
+        try:
+            account(plan, inventories, replay, reports, artifacts, prior=prior, source=source)
+        except ValueError:
+            continue
+        raise AssertionError("unbound native proof accepted")
     def refuses(p=plan, i=inventories, r=receipts, b=reports, a=artifacts):
         try:
             account(p, i, r, b, a)
@@ -298,6 +361,21 @@ def self_test():
 if __name__ == "__main__":
     if sys.argv[1:] == ["--self-test"]:
         self_test()
+    elif sys.argv[1] == "--match":
+        match_native(Path(sys.argv[2]))
     else:
-        account(*load(Path(sys.argv[1]), os.environ["RUN_ID"]))
+        from report import check_family_reports
+
+        root = Path(sys.argv[1])
+        verified = account(*load(root, os.environ["RUN_ID"]), prior=baseline(root), source=os.environ["BASELINE"])
+        families = {}
+        for name, result in verified.items():
+            application = result["application"]
+            if "family" in application:
+                family = application["family"]
+                require(name == f"verify-kubernetes-api-{family}" and family not in families, "invalid API family")
+                families[family] = json.loads(result["report"])
+        check_family_reports(families)
+        if os.environ["GITHUB_EVENT_NAME"] == "push":
+            (root / "proof.json").write_text(json.dumps({"run": os.environ["RUN_ID"], "results": verified}))
         print("all required platforms, output groups, runtime/native executions, bootstrap and checked report bytes accounted for")
