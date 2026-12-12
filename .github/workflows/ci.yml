@@ -26,7 +26,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: nix-ci-${{ github.workflow }}-${{ github.ref }}
+  group: nix-ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
@@ -406,7 +406,8 @@ jobs:
           fi
 
   required-ci:
-    name: Required CI
+    # GitHub accepts skipped checks for branch protection. Reserve the gate name for automatic runs.
+    name: ${{ github.event_name == 'workflow_dispatch' && 'Manual CI (diagnostic only)' || 'Required CI' }}
     needs: [plan, bootstrap-darwin-builder, build, build-darwin-configuration, native-applications, workflow-security, all-required]
     if: ${{ always() && github.event_name != 'workflow_dispatch' }}
     runs-on: ubuntu-24.04
