@@ -101,6 +101,30 @@ in
         later-wave applications. It does not stop running workloads or pause
         independently syncing child Applications.
 
+        ## Software inventories and updates
+
+        In GitHub Actions, open **Software vulnerability inventory** on
+        `main`. Download `security-plan` and find the host, package or image
+        in `security-plan.json`. Download `security-<id>` from the same run
+        for the report and original inventory. Artifacts expire after 90 days.
+
+        If a target is missing, check `unsupported`, discovery errors and the
+        matching scan job. Missing evidence means unknown coverage. For a
+        finding, check the exact image digest or Nix derivation, including
+        backported fixes, and confirm what is actually running.
+
+        Use **Dependency update PRs** with `dry-run` enabled to preview
+        changes without write access. If an expected PR is missing, check
+        preparation errors and existing updater branches first. The bot
+        leaves existing work untouched. Review a leftover branch before
+        deleting it to allow a fresh proposal.
+
+        Publishing needs GitHub's combined **Allow GitHub Actions to create
+        and approve pull requests** setting. Keep default token permissions
+        read-only. Before merging, run Nix CI on the candidate and review the
+        generated manifests against current `main`: Argo can roll them out
+        on merge. Host activation is separate.
+
         ## Declared routes
 
         | Service | Exposure | Canonical URL | Secondary URL | Backend | Gateway sign-in |

@@ -132,9 +132,9 @@ in
           assert lib.assertMsg (
             !admin || app.eligibleGroup == adminGroup
           ) "Administrator OIDC application ${app.clientID} must use ${adminGroup}";
-          assert lib.assertMsg (
-            native == (app.secret != null)
-          ) "Native OIDC application ${app.clientID} needs both a callback and a client Secret";
+          assert lib.assertMsg
+            (if app.public then native && !admin && app.secret == null else native == (app.secret != null))
+            "OIDC client ${app.clientID}: public clients require only a native callback; confidential native clients also require a Secret";
           assert lib.assertMsg (
             !native || route.pathPrefix == "/"
           ) "Native OIDC application ${app.clientID} must be served at the hostname root";
@@ -144,19 +144,23 @@ in
             redirects =
               lib.optionals admin (map (url: "${url}/oauth2/callback") urls)
               ++ lib.optionals native (map (url: "${url}${app.callbackPath}") urls);
-            inherit (app) eligibleGroup scopes;
+            inherit (app) eligibleGroup scopes public;
             secrets =
               lib.optional admin (gatewaySecret app.routeKey)
-              ++ lib.optional native (app.secret // { inherit (route) namespace; });
+              ++ lib.optional (app.secret != null) (app.secret // { inherit (route) namespace; });
           }
         ) config.oidcClients;
       # The provisioning Job grants each client's scopes to its eligibleGroup,
-      # publishes each Kanidm-generated client secret to every listed Secret,
+      # publishes confidential clients' generated secrets to listed Secrets,
       # and deletes Kanidm clients that this list does not name.
-      oauth2Clients = lib.mapAttrsToList (name: client: {
-        inherit name;
-        inherit (client) eligibleGroup scopes secrets;
-      }) clients;
+      oauth2Clients = lib.mapAttrsToList (
+        name: client:
+        {
+          inherit name;
+          inherit (client) eligibleGroup scopes secrets;
+        }
+        // lib.optionalAttrs client.public { public = true; }
+      ) clients;
       clientSecrets = lib.concatMap (client: client.secrets) oauth2Clients;
       secretDestinations = map (secret: [
         secret.namespace
@@ -333,8 +337,7 @@ in
         }) administrators;
         # Scope maps stay empty here; the Job replaces them after this state.
         systems.oauth2 = lib.mapAttrs (_: client: {
-          inherit (client) displayName;
-          public = false;
+          inherit (client) displayName public;
           originUrl = client.redirects;
           originLanding = client.landing;
           allowInsecureClientDisablePkce = false;
@@ -752,8 +755,8 @@ in
                     ];
                   }
                 ]
-                # Native OIDC apps fetch discovery, redeem codes and read user
-                # information through the identity Service's DNS rewrite.
+                # Browser clients redeem their own codes. Only confidential
+                # apps need a backchannel from the callback route's backend.
                 ++ lib.optionals normal (
                   map (
                     app:
@@ -774,7 +777,7 @@ in
                         }
                       ];
                     }
-                  ) (lib.filter (app: app.callbackPath != null) (lib.attrValues config.oidcClients))
+                  ) (lib.filter (app: app.secret != null) (lib.attrValues config.oidcClients))
                 );
               };
             }

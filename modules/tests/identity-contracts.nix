@@ -88,6 +88,18 @@
       normalState = builtins.fromJSON (provisionData normalObjects)."state.json";
       provisionClients = objects: builtins.fromJSON (provisionData objects)."clients.json";
       normalClients = provisionClients normalObjects;
+      rejectsClients =
+        overrides:
+        !(builtins.tryEval (
+          builtins.deepSeq (provisionClients
+            (identity.k8s-manifests {
+              cluster = withPhase "normal";
+              inherit (cluster) routes;
+              config.oidcClients = lib.recursiveUpdate oidcClients overrides;
+              inherit computeResources lib;
+            }).applications.identity.objects
+          ) true
+        )).success;
       # Argo CD side, rendered from the same cluster inventory.
       normalArgocd = argocdConfigs (withPhase "normal");
       normalOidc = builtins.fromJSON normalArgocd.cm."oidc.config";
@@ -431,19 +443,21 @@
               "app.kubernetes.io/part-of" = "collision-peer";
             }) true
           )).success;
-        administrator-eligibility-restricted =
-          !(builtins.tryEval (
-            builtins.deepSeq (provisionClients
-              (identity.k8s-manifests {
-                cluster = withPhase "normal";
-                inherit (cluster) routes;
-                config.oidcClients = lib.recursiveUpdate oidcClients {
-                  radarr.eligibleGroup = householdGroup;
-                };
-                inherit computeResources lib;
-              }).applications.identity.objects
-            ) true
-          )).success;
+        public-client-rejects-secret = rejectsClients { homarr.public = true; };
+        public-client-requires-callback = rejectsClients {
+          homarr = {
+            public = true;
+            callbackPath = null;
+            secret = null;
+          };
+        };
+        public-client-rejects-gateway = rejectsClients {
+          argocd = {
+            public = true;
+            secret = null;
+          };
+        };
+        administrator-eligibility-restricted = rejectsClients { radarr.eligibleGroup = householdGroup; };
         admin-gateway-session-renews = lib.all (policy: policy.spec.oidc.refreshToken) (
           lib.filter (object: object.kind == "SecurityPolicy") normalPolicyObjects
         );

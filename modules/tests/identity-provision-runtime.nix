@@ -48,25 +48,54 @@ in
             inputs.self = self;
           }).den.aspects.kubernetes.services.identity;
         renderIdentity =
-          inventory:
+          inventory: clients:
           (identityAspect.k8s-manifests {
             cluster = inventory;
             inherit lib;
             inherit (inventory) routes;
-            config = { inherit oidcClients; };
+            config.oidcClients = clients;
             computeResources = compute;
           }).applications.identity.objects;
-        identityObjects = renderIdentity cluster;
+        identityObjects = renderIdentity cluster oidcClients;
         rolloutDirectoryPort =
           if cluster.settings.kubernetes.services.identity.directory.port == 3637 then 3638 else 3637;
-        rolloutObjects = renderIdentity (
-          lib.recursiveUpdate cluster {
-            settings.kubernetes.services.identity.directory.port = rolloutDirectoryPort;
-          }
-        );
-        # Synthetic native application input only: no application aspect or route.
+        rolloutObjects = renderIdentity (lib.recursiveUpdate cluster {
+          settings.kubernetes.services.identity.directory.port = rolloutDirectoryPort;
+        }) oidcClients;
         fixtureObjects =
-          group: scopes:
+          group: scopes: publicClient:
+          let
+            publicObjects =
+              renderIdentity
+                (
+                  cluster
+                  // {
+                    routes = cluster.routes // {
+                      fixture-native-public = {
+                        auth = "app-managed";
+                        hostnames = [ "public-native.example.test" ];
+                        pathPrefix = "/";
+                      };
+                    };
+                  }
+                )
+                (
+                  oidcClients
+                  // {
+                    fixture-native-public = {
+                      clientID = "fixture-native-public";
+                      routeKey = "fixture-native-public";
+                      displayName = "Synthetic public native application";
+                      callbackPath = "/callback";
+                      landingPath = "/";
+                      eligibleGroup = group;
+                      inherit scopes;
+                      public = true;
+                      secret = null;
+                    };
+                  }
+                );
+          in
           map (
             object:
             if object.kind == "ConfigMap" && object.metadata.name == "kanidm-provision" then
@@ -117,7 +146,7 @@ in
               }
             else
               object
-          ) identityObjects
+          ) (if publicClient then publicObjects else identityObjects)
           # Reuse the renderer's name-scoped publication resources for the fixture.
           ++
             map
@@ -178,13 +207,20 @@ in
             "openid"
             "profile"
             "email"
-          ]
+          ] false
+        );
+        publicManifests = manifestSet "identity-public-b-manifests" (
+          fixtureObjects "fixture-native-users" [
+            "openid"
+            "profile"
+            "email"
+          ] true
         );
         replacementManifests = manifestSet "identity-private-b-replacement-manifests" (
           fixtureObjects "fixture-native-replacement" [
             "openid"
             "profile"
-          ]
+          ] false
         );
         imageB = self.packages.${system}.kanidm-provision-image;
         # Test-only: trust the test CA. Everything else is the committed Job.
@@ -260,6 +296,7 @@ in
               provisioner = "system:serviceaccount:identity:kanidm-provision"
               private_identity = "${privateManifests}"
               replacement_identity = "${replacementManifests}"
+              public_identity = "${publicManifests}"
               source_identity = "${sourceManifests}"
               archive_reference = "${imageB.imageReference}"
 
@@ -778,6 +815,59 @@ in
                   assert_private(selected)
                   assert_published()
                   assert secret(target["namespace"], target["name"])["data"] == private_published
+
+              with subtest("source B: a public client needs S256 PKCE, exact callback and eligibility, not a Secret"):
+                  def publication_boundary():
+                      resources = json.loads(cluster.succeed(
+                          f"{kubectl} get secrets,roles,rolebindings --namespace identity --output json"
+                      ))["items"]
+                      return {
+                          (item["kind"], item["metadata"]["name"]): dict(
+                              uid=item["metadata"]["uid"],
+                              **{key: item[key] for key in ("data", "rules", "roleRef", "subjects") if key in item},
+                          ) for item in resources
+                      }
+
+                  publication_before = publication_boundary()
+                  assert ("Secret", "fixture-native-public-oidc") not in publication_before
+                  selected, scopes, secrets = select_private(public_identity)
+                  clients = sorted(scopes)
+                  public = next(client for client in selected if client["name"] == "fixture-native-public")
+                  assert public["public"] and public["secrets"] == []
+                  for action in ("get secret/fixture-native-public-oidc", "patch secret/fixture-native-public-oidc",
+                                 "create secrets"):
+                      status, answer = cluster.execute(
+                          f"{kubectl} auth can-i {action} --namespace identity --as={provisioner}"
+                      )
+                      assert status == 1 and answer.strip().partition(" - ")[0] == "no", (action, status, answer)
+                  run_job("Complete")
+                  assert_private(selected)
+                  assert_published()
+                  assert digests() == private_first
+                  assert publication_boundary() == publication_before, "public client changed Secrets or publication authority"
+                  public_redirect = "https://public-native.example.test/callback"
+                  redirects = probe("public-client", client=public["name"])
+                  assert redirects == [public_redirect], redirects
+                  public_request = dict(client=public["name"], public=True,
+                                        redirect=public_redirect,
+                                        scopes=public["scopes"])
+                  public_claims = probe("private-oauth", person="fixture-invited", **public_request)
+                  denied = {
+                      "ineligible": probe("private-oauth", person="fixture-uninvited",
+                                          allowed=False, **public_request),
+                      "no_pkce": probe("private-oauth", person="fixture-invited", allowed=False,
+                                       denied_status=400, pkce=False, **public_request),
+                      "wrong_callback": probe("private-oauth", person="fixture-invited", allowed=False,
+                                              denied_status=400,
+                                              **(public_request | {"redirect": public_redirect + "/wrong"})),
+                  }
+                  evidence("source-B-public-native", dict(claims=public_claims, denied=denied, redirects=redirects))
+                  selected, scopes, secrets = select_private(private_identity)
+                  clients = sorted(scopes)
+                  run_job("Complete")
+                  assert_private(selected)
+                  assert_published()
+                  assert digests() == private_first
 
               with subtest("Home accepts household and administrator sign-in, not arbitrary identities"):
                   consumer = json.loads(cluster.succeed(
