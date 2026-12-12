@@ -192,11 +192,15 @@ Encryption`, store 32 random bytes encoded as hex in a hidden
 `passphrase` field. Keep a recovery copy outside Cloudflare and the
 workstation. Never replace the key to fix a decryption error.
 
-Review the scripts before entering credentials. The helper syncs
-before unlocking or prompts for login if the CLI is signed out.
-If `invalid_grant` persists while the CLI still reports `locked`, run
-`bw logout` and retry. The helper relocks the vault before starting
-OpenTofu and removes its temporary key on exit.
+These are full item titles, not folder paths. For renamed notes or
+ambiguous matches, set `BW_R2_ITEM_ID` and `BW_STATE_ITEM_ID` to the
+respective Bitwarden item UUIDs. Neither is a session key.
+
+Review the scripts before entering credentials. The helper syncs and
+unlocks the CLI for each run, then relocks it before starting OpenTofu.
+It removes the temporary key on exit. Full login is only needed when
+signed out. If `invalid_grant` persists while the CLI still reports
+`locked`, run `bw logout` and retry.
 
 The rehearsal writes only under `probe/`, leaves one encrypted snapshot
 subject to retention and needs no GitHub token. Confirm public access,

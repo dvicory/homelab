@@ -30,26 +30,38 @@ else
 fi
 [[ -n $session ]] || { echo 'Bitwarden returned no vault session.' >&2; exit 1; }
 
-# Bitwarden accepts partial names. Require the exact note and one value per field.
+# A title is a search query in bw; a UUID selects just one item.
 note() {
-  BW_SESSION=$session bw get item "$1" --nointeraction | jq -er --arg name "$1" '
-    select(.name == $name and .type == 2) | .fields'
+  local name=$1 selector=$2 id=${!2:-}
+  if [[ -n $id && ! $id =~ ^[[:xdigit:]]{8}(-[[:xdigit:]]{4}){3}-[[:xdigit:]]{12}$ ]]; then
+    echo "$selector must be the Bitwarden item UUID." >&2
+    return 1
+  fi
+  BW_SESSION=$session bw get item "${id:-$name}" --nointeraction |
+    jq -er --arg name "$name" --arg id "$id" '
+      select(.type == 2 and .deletedDate == null and .archivedDate == null) |
+      select(if $id == "" then .name == $name else .id == $id end) | .fields // []' || {
+    echo "Cannot read Secure Note '$name'. Check the signed-in vault and title, or set $selector to its item UUID." >&2
+    return 1
+  }
 }
-credentials=$(note 'Homelab / Cloudflare R2 / OpenTofu' | jq -er '
+credentials=$(note 'Homelab / Cloudflare R2 / OpenTofu' BW_R2_ITEM_ID | jq -er '
   def field($key): [.[] | select(.name == $key) | .value] |
-    select(length == 1) | .[0] | select(type == "string" and test("^[!-~]+$"));
+    if length == 1 and (.[0] | type == "string" and test("^[!-~]+$")) then .[0]
+    else error("R2 note: expected one readable value for \($key)") end;
   field("CLOUDFLARE_ACCOUNT_ID") as $id |
   field("AWS_ENDPOINT_URL_S3") as $url |
-  select(($id | test("^[a-f0-9]{32}$")) and ($url | rtrimstr("/") == "https://\($id).r2.cloudflarestorage.com")) |
+  if ($id | test("^[a-f0-9]{32}$")) and ($url | rtrimstr("/") == "https://\($id).r2.cloudflarestorage.com")
+  then . else error("R2 note: AWS_ENDPOINT_URL_S3 does not match CLOUDFLARE_ACCOUNT_ID") end |
   [field("AWS_ACCESS_KEY_ID"), field("AWS_SECRET_ACCESS_KEY"), ($url | rtrimstr("/"))] |
-  select(length == 3) | @tsv') || { echo 'Check the Bitwarden R2 note, fields and account endpoint.' >&2; exit 1; }
+  @tsv')
 if [[ $1 != snapshot ]]; then
   mkdir -p "$private/.config/homelab/opentofu"
-  note 'Homelab / OpenTofu / GitHub State Encryption' | jq -er '
-    [.[] | select(.name == "passphrase") | .value] | select(length == 1) |
-    .[0] | select(type == "string" and test("^[0-9a-fA-F]{64}$"))' > "$private/.config/homelab/opentofu/github.passphrase" || {
-    echo 'Check the Bitwarden state encryption note and passphrase field.' >&2; exit 1
-  }
+  note 'Homelab / OpenTofu / GitHub State Encryption' BW_STATE_ITEM_ID | jq -er '
+    [.[] | select(.name == "passphrase") | .value] |
+    if length == 1 and (.[0] | type == "string" and test("^[0-9a-fA-F]{64}$")) then .[0]
+    else error("Encryption note: expected one readable 64-digit hex passphrase") end' \
+    > "$private/.config/homelab/opentofu/github.passphrase"
 fi
 BW_SESSION=$session bw lock >/dev/null
 unset session
