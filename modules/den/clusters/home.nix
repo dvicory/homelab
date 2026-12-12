@@ -37,9 +37,9 @@ in
     };
     settings.kubernetes.services.identity.phase = "normal";
     settings.kubernetes.services.seerr.phase = "ready";
-    settings.kubernetes.services.homarr.phase = "initial";
+    settings.kubernetes.services.homarr.phase = "ready";
     routes = {
-      home = route "home" "app-managed" "public" // {
+      home = route "home" "app-managed" "private" // {
         sameNamespaceIngress = false;
         # Homarr owns admission even while first-run onboarding is private.
         manageBackendIngress = false;

@@ -149,6 +149,8 @@ let
     && builtins.hasAttr (builtins.elemAt routes.requests.hostnames 1) homeModule.services.nginx.virtualHosts;
   homarrInitialEdge = sourceFor (
     lib.recursiveUpdate testCluster {
+      # Exercise the onboarding gate independently of private route filtering.
+      routes.home.exposure = "public";
       settings.kubernetes.services.homarr.phase = "initial";
     }
   );
@@ -161,6 +163,8 @@ let
         ) routes.home.hostnames
       )
       [
+        remoteModule
+        homeModule
         (roleModule homarrInitialEdge.den.aspects.services.remote-edge (
           mkHost "remote-edge" remoteSettings
         ))
@@ -527,7 +531,7 @@ let
       privatePhaseEdge initialIdmHomeModule && privatePhaseEdge provisioningIdmRemoteModule;
     invalid-bare-route-inventory-key-rejected = !allAssertions invalidBareRouteModule;
     seerr-native-auth-phase-boundary = seerrPhaseContract;
-    homarr-onboarding-unpublished = homarrPhaseContract;
+    homarr-private-and-onboarding-unpublished = homarrPhaseContract;
     public-origin-rejected = !allAssertions badOriginModule;
     undeclared-peer-rejected = !allAssertions badPeerModule;
     incomplete-tls-rejected = !allAssertions badTLSModule;

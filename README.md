@@ -25,7 +25,7 @@ NixOS homelab and nix-darwin workstation configuration, composed with
 | --- | --- | --- | --- | --- |
 | `argocd/argocd-server` | [`argocd.plus2.danielvicory.dev`](https://argocd.plus2.danielvicory.dev/) | `public` | Admin required | yes |
 | `monitoring/grafana` | [`grafana.plus2.danielvicory.dev`](https://grafana.plus2.danielvicory.dev/) | `public` | Admin required | yes |
-| `portal/homarr` | `home.plus2.danielvicory.dev` | `public` | None | no |
+| `portal/homarr` | [`home.plus2.danielvicory.dev`](https://home.plus2.danielvicory.dev/) | `private` | None | yes |
 | `identity/kanidm` | [`id.bzfx.net`](https://id.bzfx.net/) | `public` | None | yes |
 | `jellyfin/jellyfin` | [`jellyfin.plus2.danielvicory.dev`](https://jellyfin.plus2.danielvicory.dev/) | `private` | None | yes |
 | `media/prowlarr` | [`prowlarr.plus2.danielvicory.dev`](https://prowlarr.plus2.danielvicory.dev/) | `public` | Admin required | yes |

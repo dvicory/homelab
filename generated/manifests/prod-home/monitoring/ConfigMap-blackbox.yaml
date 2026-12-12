@@ -47,6 +47,19 @@ data:
           - 302
         prober: http
         timeout: 10s
+      route-home:
+        http:
+          fail_if_not_ssl: true
+          follow_redirects: false
+          headers:
+            Host: home.plus2.danielvicory.dev
+          method: GET
+          preferred_ip_protocol: ip4
+          tls_config:
+            server_name: home.plus2.danielvicory.dev
+          valid_status_codes: []
+        prober: http
+        timeout: 10s
       route-idm:
         http:
           fail_if_not_ssl: true

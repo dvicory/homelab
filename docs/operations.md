@@ -10,7 +10,7 @@
 - **Ingress:** `direct` on NodePort `30443`
 - **Identity phase:** `normal`
 - **Seerr publication phase:** `ready`
-- **Homarr publication phase:** `initial`
+- **Homarr publication phase:** `ready`
 
 ## Deploy configuration
 
@@ -38,7 +38,7 @@ independently syncing child Applications.
 | --- | --- | --- | --- | --- | --- |
 | `argocd` | `public` | `https://argocd.plus2.danielvicory.dev` | `https://argocd.backup.plus2.danielvicory.dev` | `argocd/argocd-server:80` | `admin-gateway` |
 | `grafana` | `public` | `https://grafana.plus2.danielvicory.dev` | `https://grafana.backup.plus2.danielvicory.dev` | `monitoring/grafana:80` | `admin-gateway` |
-| `home` | `public` | `https://home.plus2.danielvicory.dev` | `https://home.backup.plus2.danielvicory.dev` | `portal/homarr:7575` | `app-managed` |
+| `home` | `private` | `https://home.plus2.danielvicory.dev` | `https://home.backup.plus2.danielvicory.dev` | `portal/homarr:7575` | `app-managed` |
 | `idm` | `public` | `https://id.bzfx.net` | `not declared` | `identity/kanidm:443` | `app-managed` |
 | `jellyfin` | `private` | `https://jellyfin.plus2.danielvicory.dev` | `https://jellyfin.backup.plus2.danielvicory.dev` | `jellyfin/jellyfin:8096` | `app-managed` |
 | `prowlarr` | `public` | `https://prowlarr.plus2.danielvicory.dev` | `https://prowlarr.backup.plus2.danielvicory.dev` | `media/prowlarr:9696` | `admin-gateway` |
@@ -55,14 +55,14 @@ Public edges publish only `public` routes. The `idm` canonical hostname
 remains the identity issuer across direct and secondary-edge access;
 failover changes DNS, not the issuer or certificate identity.
 
-The `home` route is omitted from Gateway and edges until
-Homarr is `ready` and identity is `normal`. Complete private onboarding
-and audience checks in [the Homarr runbook](operations/homarr.md)
-before publishing it.
+The household Gateway serves `home` only when Homarr is `ready`
+and identity is `normal`. Use the [Homarr runbook](operations/homarr.md)
+for onboarding and access checks. A `private` route stays off both public
+edges even when ready.
 
 For `direct` ingress, point each hostname at the host's LAN or Tailscale
 address. TCP 443 forwards to the guest's NodePort. For `trustedEdges`,
-point DNS at the edge.
+point only public hostnames at the edge.
 
 ## Retained state
 

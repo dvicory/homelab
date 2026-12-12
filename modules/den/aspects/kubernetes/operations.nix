@@ -115,14 +115,14 @@ in
         remains the identity issuer across direct and secondary-edge access;
         failover changes DNS, not the issuer or certificate identity.
 
-        ${requestsRouteNote}The `home` route is omitted from Gateway and edges until
-        Homarr is `ready` and identity is `normal`. Complete private onboarding
-        and audience checks in [the Homarr runbook](operations/homarr.md)
-        before publishing it.
+        ${requestsRouteNote}The household Gateway serves `home` only when Homarr is `ready`
+        and identity is `normal`. Use the [Homarr runbook](operations/homarr.md)
+        for onboarding and access checks. A `private` route stays off both public
+        edges even when ready.
 
         For `direct` ingress, point each hostname at the host's LAN or Tailscale
         address. TCP 443 forwards to the guest's NodePort. For `trustedEdges`,
-        point DNS at the edge.
+        point only public hostnames at the edge.
 
         ## Retained state
 
