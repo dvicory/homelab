@@ -173,6 +173,16 @@ To use the hosted executor for a reviewed ref instead:
 gh workflow run ci.yml --ref "$REF" -f system=x86_64-linux -f check=media-live-acceptance-recovery
 ```
 
+### `qualify-dependency-track` on `x86_64-linux`
+
+Hosted runner only. For `producer-unavailable`, check for a successful
+**Software vulnerability inventory** run on `main` in the last seven days
+with both `compute-1` and Argo Redis. PR inventories do not qualify.
+
+```sh
+gh workflow run ci.yml --ref "$REF" -f system=x86_64-linux -f check=qualify-dependency-track
+```
+
 ### `verify-kubernetes-api-argo` on `x86_64-linux`
 
 Executor requirements: `docker`.

@@ -621,7 +621,8 @@ jobs:
     name: ${{ matrix.name }} (${{ matrix.system }})
     needs: [plan, inventory]
     if: needs.inventory.outputs.native == 'true'
-    runs-on: *hosted-runner
+    # The disposable dashboard fixture admits only the 26.04 x86 runner.
+    runs-on: ${{ matrix.name == 'qualify-dependency-track' && 'ubuntu-26.04' || fromJSON(needs.plan.outputs.topology).runners[matrix.system] }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.inventory.outputs.applications) }}
@@ -729,6 +730,8 @@ jobs:
         run: *runner-fingerprint
       - name: Run complete declared native acceptance
         id: execute
+        env:
+          GH_TOKEN: ${{ matrix.name == 'qualify-dependency-track' && github.token || '' }}
         run: |
           set -euo pipefail
           deadline=$(jq -er .timeoutSeconds <<< "$APPLICATION")
@@ -742,9 +745,17 @@ jobs:
             cd "$RUNNER_TEMP/native-evidence"
             test ! -e "$report"
           fi
+          if [ "$(jq -r .name <<< "$APPLICATION")" = qualify-dependency-track ]; then
+            token_file="$RUNNER_TEMP/dependency-track-github-token"
+            test ! -e "$token_file"
+            trap 'rm -f -- "$token_file"' EXIT
+            (umask 077; printf '%s' "$GH_TOKEN" > "$token_file")
+          fi
           runner=()
           if [ "$(jq -r .requirements.root <<< "$APPLICATION")" = true ]; then
-            runner=(sudo env "TMPDIR=$TMPDIR" "NIX_CONFIG=$NIX_CONFIG")
+            runner=(sudo env "TMPDIR=${TMPDIR:-$RUNNER_TEMP}" "NIX_CONFIG=${NIX_CONFIG:-}"
+              "GITHUB_ACTIONS=${GITHUB_ACTIONS:-}" "RUNNER_ENVIRONMENT=${RUNNER_ENVIRONMENT:-}"
+              "RUNNER_OS=${RUNNER_OS:-}" "RUNNER_ARCH=${RUNNER_ARCH:-}")
           fi
           "${runner[@]}" /usr/bin/time -p timeout --signal=INT "${deadline}s" "$program" "${arguments[@]}" \
             2>&1 | tee "$RUNNER_TEMP/native-evidence/acceptance.log"

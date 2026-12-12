@@ -36,6 +36,9 @@ in
       }
       // lib.optionalAttrs (system == "x86_64-linux") {
         verify-kubernetes-api-secret = "native";
+        dependency-track-registration = "fast";
+        dependency-track-systemd = "vm";
+        qualify-dependency-track = "native";
       };
     };
 
