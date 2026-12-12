@@ -183,18 +183,17 @@ Before the first import, create two private R2 Standard buckets. Keep
 snapshots after 91 days. Disable public access on both. Test lock
 contention and recovery on disposable objects before adopting state.
 
-Create two Secure Notes in Bitwarden.
-In `Homelab / Cloudflare R2 / OpenTofu`, use `CLOUDFLARE_ACCOUNT_ID`,
-`AWS_ENDPOINT_URL_S3` (the account's standard R2 endpoint) and hidden
-`AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` fields. Scope Object
-Read & Write to these two buckets. In `Homelab / OpenTofu / GitHub State
-Encryption`, store 32 random bytes encoded as hex in a hidden
-`passphrase` field. Keep a recovery copy outside Cloudflare and the
-workstation. Never replace the key to fix a decryption error.
+Create one Bitwarden Secure Note in each folder. Use the short title
+in the Name field, not the folder path.
 
-These are full item titles, not folder paths. For renamed notes or
-ambiguous matches, set `BW_R2_ITEM_ID` and `BW_STATE_ITEM_ID` to the
-respective Bitwarden item UUIDs. Neither is a session key.
+- `Homelab/Cloudflare R2` → `OpenTofu`: set `CLOUDFLARE_ACCOUNT_ID`,
+  `AWS_ENDPOINT_URL_S3` (the account's standard R2 endpoint) and hidden
+  `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` fields. Scope Object
+  Read & Write to these two buckets.
+- `Homelab/OpenTofu` → `GitHub State Encryption`: store 32 random bytes
+  encoded as hex in a hidden `passphrase` field. Keep a recovery copy
+  outside Cloudflare and the workstation. Never replace the key to fix
+  a decryption error.
 
 Review the scripts before entering credentials. The helper syncs and
 unlocks the CLI for each run, then relocks it before starting OpenTofu.
@@ -207,13 +206,13 @@ subject to retention and needs no GitHub token. Confirm public access,
 lock duration and expiration separately in the R2 dashboard.
 
 ```sh
-nix shell --inputs-from . nixpkgs#bitwarden-cli nixpkgs#opentofu nixpkgs#awscli2 nixpkgs#jq
-cd opentofu/github
-bash bw.sh check-r2
+nix shell --inputs-from path:. nixpkgs#bitwarden-cli nixpkgs#opentofu nixpkgs#awscli2 nixpkgs#jq \
+  --command /bin/bash --noprofile --norc opentofu/github/bw.sh check-r2
 ```
 
-For GitHub, supply a repository-scoped token with read-only
-administration access as `GITHUB_TOKEN`. Run
+For GitHub, open the same Nix shell with `--command bash --noprofile --norc`
+and change to `opentofu/github`. Supply a repository-scoped token with
+read-only administration access as `GITHUB_TOKEN`. Run
 `bash bw.sh plan -detailed-exitcode`. Exit 0 means no changes, 1 means
 failure and 2 means review the plan. The first plan should import two
 existing resources and propose two **disabled** controls with no updates

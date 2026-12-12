@@ -30,22 +30,22 @@ else
 fi
 [[ -n $session ]] || { echo 'Bitwarden returned no vault session.' >&2; exit 1; }
 
-# A title is a search query in bw; a UUID selects just one item.
+# Bitwarden searches titles and folders separately and accepts partial matches.
+folders=$(BW_SESSION=$session bw list folders --search Homelab --nointeraction)
 note() {
-  local name=$1 selector=$2 id=${!2:-}
-  if [[ -n $id && ! $id =~ ^[[:xdigit:]]{8}(-[[:xdigit:]]{4}){3}-[[:xdigit:]]{12}$ ]]; then
-    echo "$selector must be the Bitwarden item UUID." >&2
-    return 1
-  fi
-  BW_SESSION=$session bw get item "${id:-$name}" --nointeraction |
-    jq -er --arg name "$name" --arg id "$id" '
-      select(.type == 2 and .deletedDate == null and .archivedDate == null) |
-      select(if $id == "" then .name == $name else .id == $id end) | .fields // []' || {
-    echo "Cannot read Secure Note '$name'. Check the signed-in vault and title, or set $selector to its item UUID." >&2
-    return 1
-  }
+  local folder=$1 name=$2 id
+  id=$(jq -er --arg folder "$folder" '
+    map(select(.name == $folder)) |
+    if length == 1 then .[0].id | select(type == "string" and length > 0)
+    else error("Expected one Bitwarden folder: \($folder). Found \(length).") end' <<< "$folders") || return 1
+  BW_SESSION=$session bw list items --folderid "$id" --search "$name" --nointeraction |
+    jq -er --arg id "$id" --arg folder "$folder" --arg name "$name" '
+      map(select(.folderId == $id and .name == $name and .type == 2
+        and .deletedDate == null and .archivedDate == null)) |
+      if length == 1 then .[0].fields // []
+      else error("Expected one Secure Note named \($name) in \($folder). Found \(length).") end'
 }
-credentials=$(note 'Homelab / Cloudflare R2 / OpenTofu' BW_R2_ITEM_ID | jq -er '
+credentials=$(note 'Homelab/Cloudflare R2' 'OpenTofu' | jq -er '
   def field($key): [.[] | select(.name == $key) | .value] |
     if length == 1 and (.[0] | type == "string" and test("^[!-~]+$")) then .[0]
     else error("R2 note: expected one readable value for \($key)") end;
@@ -57,14 +57,14 @@ credentials=$(note 'Homelab / Cloudflare R2 / OpenTofu' BW_R2_ITEM_ID | jq -er '
   @tsv')
 if [[ $1 != snapshot ]]; then
   mkdir -p "$private/.config/homelab/opentofu"
-  note 'Homelab / OpenTofu / GitHub State Encryption' BW_STATE_ITEM_ID | jq -er '
+  note 'Homelab/OpenTofu' 'GitHub State Encryption' | jq -er '
     [.[] | select(.name == "passphrase") | .value] |
     if length == 1 and (.[0] | type == "string" and test("^[0-9a-fA-F]{64}$")) then .[0]
     else error("Encryption note: expected one readable 64-digit hex passphrase") end' \
     > "$private/.config/homelab/opentofu/github.passphrase"
 fi
 BW_SESSION=$session bw lock >/dev/null
-unset session
+unset session folders
 IFS=$'\t' read -r AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_ENDPOINT_URL_S3 <<< "$credentials"
 unset credentials
 export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_ENDPOINT_URL_S3 HOME="$private"
