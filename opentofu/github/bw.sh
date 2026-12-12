@@ -17,8 +17,18 @@ cleanup() {
   if [[ -n ${session:-} ]]; then BW_SESSION=$session bw lock >/dev/null; fi
 }
 trap cleanup EXIT
-session=$(bw unlock --raw)
-BW_SESSION=$session bw sync --nointeraction >/dev/null
+# Unlocking only proves the local password. Check the server session first:
+# a rejected refresh can sign the CLI out. A fresh login also syncs the vault.
+if bw login --check >/dev/null 2>&1 && bw sync --nointeraction >/dev/null; then
+  session=$(bw unlock --raw)
+elif [[ $(bw status | jq -er '.status') == unauthenticated ]]; then
+  echo 'Bitwarden is signed out. Sign in to the CLI to continue.' >&2
+  session=$(bw login --raw)
+else
+  echo 'Bitwarden sync failed. Not using cached credentials. For invalid_grant, run bw logout and retry.' >&2
+  exit 1
+fi
+[[ -n $session ]] || { echo 'Bitwarden returned no vault session.' >&2; exit 1; }
 
 # Bitwarden accepts partial names. Require the exact note and one value per field.
 note() {

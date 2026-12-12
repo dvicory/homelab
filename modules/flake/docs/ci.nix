@@ -171,7 +171,7 @@ in
         snapshots after 91 days. Disable public access on both. Test lock
         contention and recovery on disposable objects before adopting state.
 
-        For the Bitwarden CLI, log in locally and create two Secure Notes.
+        Create two Secure Notes in Bitwarden.
         In `Homelab / Cloudflare R2 / OpenTofu`, use `CLOUDFLARE_ACCOUNT_ID`,
         `AWS_ENDPOINT_URL_S3` (the account's standard R2 endpoint) and hidden
         `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` fields. Scope Object
@@ -180,14 +180,18 @@ in
         `passphrase` field. Keep a recovery copy outside Cloudflare and the
         workstation. Never replace the key to fix a decryption error.
 
-        Review the scripts before unlocking. The helper locks the CLI again
-        before running OpenTofu and removes its temporary key on exit. The
-        rehearsal writes only under `probe/`, leaves one encrypted snapshot
+        Review the scripts before entering credentials. The helper syncs
+        before unlocking or prompts for login if the CLI is signed out.
+        If `invalid_grant` persists while the CLI still reports `locked`, run
+        `bw logout` and retry. The helper relocks the vault before starting
+        OpenTofu and removes its temporary key on exit.
+
+        The rehearsal writes only under `probe/`, leaves one encrypted snapshot
         subject to retention and needs no GitHub token. Confirm public access,
         lock duration and expiration separately in the R2 dashboard.
 
         ```sh
-        nix shell --inputs-from . nixpkgs#opentofu nixpkgs#awscli2 nixpkgs#jq
+        nix shell --inputs-from . nixpkgs#bitwarden-cli nixpkgs#opentofu nixpkgs#awscli2 nixpkgs#jq
         cd opentofu/github
         bash bw.sh check-r2
         ```
