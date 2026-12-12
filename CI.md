@@ -170,8 +170,44 @@ Keep output selection, capabilities and registration decisions in
 [`modules/flake/ci.nix`](modules/flake/ci.nix), not check-name branches in
 the workflow. [The workflow](.github/workflows/ci.yml) owns dispatch and
 artifacts; [`required-ci.py`](.github/required-ci.py) owns their final
-join. Maintainers must require the final `Required CI` status in branch
-protection; repository source alone cannot configure that protection.
+join.
+
+## Check GitHub settings
+
+[OpenTofu](opentofu/github/) compares the repository's Actions
+permissions and selected branch protections with GitHub. Merging a PR
+does not apply settings. Run from reviewed main on the designated
+operator machine, never in PR CI. Use a token scoped to this repository
+with read-only administration access for plans.
+
+```sh
+nix shell --inputs-from . nixpkgs#opentofu
+cd opentofu/github
+umask 077
+mkdir -p ~/.local/state/homelab/opentofu/github
+tofu init -lockfile=readonly
+tofu plan -detailed-exitcode
+```
+
+Set `GITHUB_TOKEN` and `REST_API_BEARER` to the same scoped token in
+the operator shell. Exit 0 means no changes, 1 means failure and 2
+means review the plan. The first plan should import two existing
+resources and propose two **disabled** controls, with no updates or
+deletions. Stop if either control already exists; recover its state
+rather than creating a duplicate. Keep the existing pull-request
+ruleset outside this root: the provider cannot represent all its rules.
+
+Use only the default workspace. The state directory above needs an
+encrypted disk and an encrypted off-machine backup before the first
+import. Keep plans private. If the machine is lost, stop all writers,
+restore the directory to the replacement machine and check a fresh
+plan before resuming. Local locks cannot coordinate two machines.
+
+Get approval before applying a reviewed plan and check for drift
+afterward. Enable each control separately. For `Required CI`, first
+separate manual checks and bring PR branches up to date. For lockfile
+enforcement, verify all workflows on every ref still in use, including
+old branches used for manual runs.
 
 ## Update workflow dependencies
 
