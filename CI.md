@@ -183,43 +183,45 @@ Before the first import, create two private R2 Standard buckets. Keep
 snapshots after 91 days. Disable public access on both. Test lock
 contention and recovery on disposable objects before adopting state.
 
-Generate a random 32-byte secret encoded as hex. Keep a recovery copy
-outside Cloudflare and the operator machine. Supply the same secret in
-`~/.config/homelab/opentofu/github.passphrase` (mode 0600). Losing it
-makes the state and backups unreadable. Never replace it to fix a
-decryption error.
+For the Bitwarden CLI, log in locally and create two Secure Notes.
+In `Homelab / Cloudflare R2 / OpenTofu`, use `CLOUDFLARE_ACCOUNT_ID`,
+`AWS_ENDPOINT_URL_S3` (the account's standard R2 endpoint) and hidden
+`AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` fields. Scope Object
+Read & Write to these two buckets. In `Homelab / OpenTofu / GitHub State
+Encryption`, store 32 random bytes encoded as hex in a hidden
+`passphrase` field. Keep a recovery copy outside Cloudflare and the
+workstation. Never replace the key to fix a decryption error.
 
-Set `AWS_ENDPOINT_URL_S3` to `https://<account-id>.r2.cloudflarestorage.com`
-and provide bucket-scoped Object Read & Write credentials through
-`AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. Set `GITHUB_TOKEN` and
-`REST_API_BEARER` to the same repository token with read-only
-administration access for plans.
+Review the scripts before unlocking. The helper locks the CLI again
+before running OpenTofu and removes its temporary key on exit. The
+rehearsal writes only under `probe/`, leaves one encrypted snapshot
+subject to retention and needs no GitHub token. Confirm public access,
+lock duration and expiration separately in the R2 dashboard.
 
 ```sh
 nix shell --inputs-from . nixpkgs#opentofu nixpkgs#awscli2 nixpkgs#jq
 cd opentofu/github
-umask 077
-: "${AWS_ENDPOINT_URL_S3:?Set the R2 endpoint}"
-tofu init -lockfile=readonly
-tofu plan -detailed-exitcode
+bash bw.sh check-r2
 ```
 
-Exit 0 means no changes, 1 means failure and 2 means review the plan.
-The first plan should import two existing
-resources and propose two **disabled** controls, with no updates or
-deletions. Stop if either control already exists; recover its state
+For GitHub, supply a repository-scoped token with read-only
+administration access as `GITHUB_TOKEN`. Run
+`bash bw.sh plan -detailed-exitcode`. Exit 0 means no changes, 1 means
+failure and 2 means review the plan. The first plan should import two
+existing resources and propose two **disabled** controls with no updates
+or deletions. Stop if either control already exists; recover its state
 rather than creating a duplicate. Keep the existing pull-request
 ruleset outside this root: the provider cannot represent all its rules.
 
-Use the default workspace. Run `bash snapshot.sh` before and after
+Use the default workspace. Run `bash bw.sh snapshot` before and after
 each state change (after only for the first import). Stop on backup
-failure. The same command can run daily with R2 credentials alone;
-it copies ciphertext, not `tofu state pull` output. Keep an encrypted
-copy outside the account for account loss.
+failure. For unattended backups, run `bash snapshot.sh` with just the
+three `AWS_` fields above. Neither path needs the state passphrase.
+Keep an encrypted copy outside the account for account loss.
 
 To recover, stop all writers. Preserve the current object. Download
 the selected snapshot to a private directory and verify it with
-`tofu show` using the original key. Compare lineage and serial against
+`bash bw.sh show` using the original key. Compare lineage and serial against
 the last known good state. Restore the encrypted bytes to
 `homelab-tofu-state/github/terraform.tfstate` only with approval.
 Discard old plans. Check a fresh plan against GitHub before resuming.

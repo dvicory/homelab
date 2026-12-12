@@ -36,7 +36,7 @@ __pycache__/
 # OpenTofu: track configuration and provider checksums, not plans or state.
 /opentofu/github/*
 !/opentofu/github/*.tf
-!/opentofu/github/snapshot.sh
+!/opentofu/github/*.sh
 !/opentofu/github/.terraform.lock.hcl
 /opentofu/github/override.tf
 /opentofu/github/*_override.tf
