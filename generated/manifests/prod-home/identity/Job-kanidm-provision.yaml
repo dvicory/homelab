@@ -23,7 +23,7 @@ spec:
               value: homelab-admin
             - name: HOME
               value: /work
-          image: ghcr.io/dvicory/homelab/kanidm-provision@sha256:f02a5d250eebbaf171a81b8b21d4a4dac76889163deb24203e1716df76e27f3d
+          image: ghcr.io/dvicory/homelab/kanidm-provision@sha256:ed40c95686093cb230e63d17e147fbbeef4eedf7609c5b550e6e6f70f8540036
           imagePullPolicy: IfNotPresent
           name: provision
           resources:

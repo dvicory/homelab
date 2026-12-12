@@ -24,7 +24,7 @@ spec:
                 configMapKeyRef:
                   key: directories.json
                   name: retained-directories
-          image: ghcr.io/dvicory/homelab/retained-directories@sha256:ce68674a945dd77d9143b32f694ffdd1536b351ccf6c33945e0d417cd9fbceff
+          image: ghcr.io/dvicory/homelab/retained-directories@sha256:b1f5b8d1cf913b6fbca6f0caa96eb6aca56bd5a952a85e0b351be172c80ff10f
           imagePullPolicy: IfNotPresent
           name: retained-directories
           resources:
