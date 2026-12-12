@@ -116,6 +116,12 @@ Replace the affected **Pods**, then reconcile the dependent connections:
 | `PROWLARR_API_KEY` | `deployment/prowlarr` | Configarr |
 | `SEERR_API_KEY` | `statefulset/seerr` | Seerr helper |
 
+The acquisition collector reads Arr, Prowlarr and SABnzbd API keys
+at startup. After replacing any of those keys, including on rollback,
+run `kubectl -n media rollout restart deployment/media-acquisition`
+against the cluster and verify each API reports on the Household media
+dashboard. A reporting failure does not block application recovery.
+
 Fence **all** old writers before publication: a Job that already read
 the old Secret can restore old connection credentials later. CronJob
 concurrency and process locks do not fence generations, and hook

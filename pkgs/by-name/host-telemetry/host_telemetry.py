@@ -1,6 +1,6 @@
-"""Convert ZFS and SMART status into node_exporter textfile metrics.
+"""Convert ZFS, SMART and Jellyfin status into node_exporter textfile metrics.
 
-Both commands share one freshness rule: the output file is replaced only
+All commands share one freshness rule: the output file is replaced only
 after a complete, successful run. A failed or stuck run leaves the previous
 file and its modification time untouched, so the collector sees stale data
 through node_textfile_mtime_seconds instead of a fresh-looking file. Staging
@@ -13,6 +13,7 @@ stale-file alerts report it instead.
 """
 
 import argparse
+import datetime
 import json
 import os
 import re
@@ -335,6 +336,60 @@ def run_smart(arguments):
     return lines
 
 
+def jellyfin_command(*command):
+    # Never echo guest output (including kubectl errors) into the host journal.
+    return subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                          check=True, timeout=25).stdout
+
+
+def jellyfin_gauge(name, value):
+    metric = f"homelab_jellyfin_{name}"
+    return f"# TYPE {metric} gauge\n{metric} {value}"
+
+
+def run_jellyfin(arguments):
+    instance = os.environ["COMPUTE_INSTANCE"]
+    kubectl = ("incus", "--force-local", "--project", os.environ["COMPUTE_PROJECT"],
+               "exec", f"local:{instance}", "--mode=non-interactive", "--", "k3s", "kubectl", "-n", "jellyfin", "get")
+    try:
+        if arguments.command == "jellyfin-acceleration":
+            config = json.loads(jellyfin_command(*kubectl, "configmap", "jellarr-configuration",
+                                                 "-o", r"jsonpath={.data.config\.yml}"))
+            mode = config["encoding"]["hardwareAccelerationType"]
+            if mode == "none":
+                return [jellyfin_gauge("acceleration_required", 0)]
+            if mode != "qsv":
+                raise CollectionError("unknown acceleration declaration")
+            state = jellyfin_command("bash", arguments.check, "--passive-qsv").strip()
+            usable = {b"usable": 1, b"degraded": 0}[state]
+            return [jellyfin_gauge("acceleration_required", 1),
+                    jellyfin_gauge("acceleration_usable", usable)]
+
+        # Match a single live pod by UID, not a terminating predecessor. Only
+        # the cache emptyDir counts, never rootfs or aggregate ephemeral storage.
+        pods = json.loads(jellyfin_command(*kubectl, "pods", "-l", "app.kubernetes.io/name=jellyfin",
+                                           "--field-selector=status.phase=Running", "-o", "json"))
+        pod, = (p for p in pods["items"] if not p["metadata"].get("deletionTimestamp"))
+        spec = pod["spec"]
+        container, = (c for c in spec["containers"] if c["name"] == "jellyfin")
+        mount, = (m for m in container["volumeMounts"] if m["mountPath"] == "/cache")
+        if spec["nodeName"] != instance or not any(
+            v["name"] == mount["name"] and "emptyDir" in v for v in spec["volumes"]
+        ):
+            raise CollectionError("missing local cache volume")
+        summary = json.loads(jellyfin_command(*kubectl, "--raw", f"/api/v1/nodes/{instance}/proxy/stats/summary"))
+        stats, = (p for p in summary["pods"] if p["podRef"]["uid"] == pod["metadata"]["uid"])
+        cache, = (v for v in stats["volume"] if v["name"] == mount["name"])
+        used = cache["usedBytes"]
+        measured = datetime.datetime.strptime(cache["time"], "%Y-%m-%dT%H:%M:%SZ")
+        age = datetime.datetime.now(datetime.timezone.utc) - measured.replace(tzinfo=datetime.timezone.utc)
+        if type(used) is not int or used < 0 or not 0 <= age.total_seconds() <= 180:
+            raise CollectionError("invalid or stale cache volume statistics")
+        return [jellyfin_gauge("cache_bytes", used)]
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError) as error:
+        raise CollectionError("probe unavailable or returned invalid data") from error
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
@@ -347,9 +402,19 @@ def main(argv=None):
     smart.add_argument("--lsblk", required=True)
     smart.add_argument("--output", required=True)
     smart.add_argument("--disk", action="append", default=[], help="NAME=PATH of a declared disk")
+    acceleration = commands.add_parser("jellyfin-acceleration", help="write passive QSV status")
+    acceleration.add_argument("--check", required=True)
+    acceleration.add_argument("--output", required=True)
+    cache = commands.add_parser("jellyfin-cache", help="write kubelet cache volume usage")
+    cache.add_argument("--output", required=True)
     arguments = parser.parse_args(argv)
     try:
-        lines = run_zpool(arguments) if arguments.command == "zpool" else run_smart(arguments)
+        if arguments.command == "zpool":
+            lines = run_zpool(arguments)
+        elif arguments.command == "smart":
+            lines = run_smart(arguments)
+        else:
+            lines = run_jellyfin(arguments)
         write_atomically(arguments.output, lines)
     except CollectionError as error:
         print(f"{arguments.command} collection failed; keeping the previous file: {error}", file=sys.stderr)

@@ -402,6 +402,40 @@ through a successful scrape; old or incomplete samples are not recovery.
 Scrape freshness and the rule's hold affect when absence becomes visible;
 it is not timed directly from unmount.
 
+## Household media
+
+Open [Household media](https://grafana.plus2.danielvicory.dev/d/homelab-media)
+as an administrator. Gaps mean unknown, not zero. The collector reads
+native APIs in the media namespace; only aggregate counts and health
+flags cross into monitoring. It neither starts searches nor repairs
+queues. It does not test external providers.
+
+- **Pending for 30 minutes or blocked for 5:** open the named Arr
+  queue. A backlog can include several successive jobs, not necessarily
+  one old download. Check the import reason, destination space and
+  shared group before retrying. Do not redownload an imported file.
+- **Download client or indexer:** inspect the application's health
+  checks and queue. A release waiting for an unavailable download
+  client counts even if the health check is clear. Check client
+  settings or Prowlarr. SABnzbd may be paused for maintenance.
+- **Incomplete acquisition data:** check `media-acquisition` in
+  `media`, its network policy and [key rotation](media.md). If one
+  Arr endpoint fails, readings from the other still count. Both
+  must report no client trouble before that warning clears.
+- **Acceleration degraded:** follow [Jellyfin diagnostics](jellyfin.md#check-hardware-acceleration).
+  The scheduled check tests access and driver capabilities, not an
+  encode. Declared software mode is not a failure.
+- **Cache pressure:** check active transcodes and segment cleanup.
+  At 64 GiB the Pod can be evicted. This measures the whole cache,
+  not free space on the underlying filesystem.
+- **Jellyfin telemetry unavailable:** check `host-telemetry-jellyfin-acceleration`
+  and `host-telemetry-jellyfin-cache` on `hvn-hyp1`. Each
+  runs every two minutes; readings expire after six minutes.
+
+Activate the host collectors before publishing the rules. For tests,
+run `monitoring-rules` with synthetic series and the disposable
+application checks. Do not inject faults into the live alert pipeline.
+
 ## Coverage limits
 
 Endpoint probes start inside the guest. They cannot prove the host's DNAT,

@@ -27,6 +27,7 @@ positive:
     apps/v1/Deployment/jellyfin/jellyfin: [pod-secret-readable, pod-pvc-no-fsgroup, jellyfin-runtime, jellyfin-provisioner,
       jellyfin-media, jellyfin-cache, jellyfin-runtime-credentials]
     apps/v1/Deployment/local-path-storage/local-path-provisioner: [pod-secret-readable, pod-pvc-no-fsgroup]
+    apps/v1/Deployment/media/media-acquisition: [pod-secret-readable, pod-pvc-no-fsgroup]
     apps/v1/Deployment/media/prowlarr: [pod-secret-readable, pod-pvc-no-fsgroup]
     apps/v1/Deployment/media/radarr: [pod-secret-readable, pod-pvc-no-fsgroup, media-acquisition-mounts]
     apps/v1/Deployment/media/sabnzbd: [pod-secret-readable, pod-pvc-no-fsgroup, media-acquisition-mounts, media-acquisition-identity]

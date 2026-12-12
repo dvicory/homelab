@@ -5,6 +5,7 @@
 # Alert cases pin a time bound from the fleet-monitoring spec: the alert is
 # expected to fire by the bound and, where the spec says so, not before.
 {
+  config,
   lib,
   self,
   ...
@@ -54,6 +55,7 @@ let
     "cadvisor"
     "argocd"
     "cert-manager"
+    "media-acquisition"
     "kube-state-metrics"
     "blackbox"
     "victoriametrics"
@@ -77,7 +79,150 @@ let
   container = name: pod name // { container = "jellyfin"; };
   dashboardTestName = "the upstream pod CPU dashboard selects the cluster-labeled recording rule";
 
+  # Sample at 30-second intervals, including minute zero. Mark a vanished
+  # metric "stale" once, then use "_" while no sample arrives.
+  overMinutes =
+    duration: reading:
+    lib.concatMapStringsSep " " (step: toString (reading (step / 2.0))) (lib.range 0 (duration * 2));
+
   tests = [
+    (
+      let
+        collector = {
+          job = "media-acquisition";
+          instance = "media-acquisition.media.svc:9090";
+        };
+        source =
+          app:
+          collector
+          // {
+            inherit app;
+            instance_name = app;
+          };
+        fault = app: [ (source app // { severity = "warning"; }) ];
+        check = time: name: expect time "media" name;
+        timeline = overMinutes 50;
+      in
+      {
+        name = "media: transient delays, sustained faults, missing source, authenticated recovery";
+        interval = "30s";
+        input_series = [
+          (series "up" collector (timeline (minute: if minute >= 13.5 && minute < 16 then 0 else 1)))
+          (series "homelab_media_source_up" (source "radarr") (
+            timeline (minute: if minute >= 7 && minute < 15 then 0 else 1)
+          ))
+          (series "homelab_media_import_blocked" (source "radarr") (
+            timeline (
+              minute:
+              if minute < 7 then 1
+              else if minute == 7 then "stale"
+              else if minute < 15 then "_"
+              else 0
+            )
+          ))
+          # Sonarr's queue proves a client fault while its health API is down.
+          # A missing reading cannot resolve the alert. Both APIs recover at 12:30.
+          (series "homelab_media_source_up" (source "sonarr") (timeline (minute: if minute < 12.5 then 0 else 1)))
+          (series "homelab_media_download_client_unavailable" (source "sonarr") (
+            timeline (
+              minute:
+              if minute < 11.5 then 1
+              else if minute == 11.5 then "stale"
+              else if minute < 12.5 then "_"
+              else 0
+            )
+          ))
+          (series "homelab_media_source_up" (source "sabnzbd") (timeline (_: 1)))
+          (series "homelab_media_source_up" (source "prowlarr") (timeline (_: 1)))
+          (series "homelab_media_import_pending" (source "sonarr") (timeline (minute: if minute < 49 then 3 else 0)))
+          (series "homelab_media_indexer_unavailable" (source "prowlarr") (timeline (minute: if minute < 33 then 1 else 0)))
+          (series "homelab_media_download_paused" (source "sabnzbd") (timeline (minute: if minute < 49 then 1 else 0)))
+        ];
+        metricsql_expr_test = [
+          (check "4m30s" "MediaImportBlocked" [ ])
+          (check "6m" "MediaImportBlocked" (fault "radarr"))
+          (check "13m" "MediaImportBlocked" (fault "radarr"))
+          (check "13m" "MediaTelemetryUnavailable" [
+            (
+              collector
+              // {
+                severity = "warning";
+                instance_name = "radarr";
+              }
+            )
+          ])
+          (check "15m" "MediaTelemetryUnavailable" [
+            (
+              collector
+              // {
+                severity = "warning";
+                instance_name = "radarr";
+              }
+            )
+          ])
+          (check "17m" "MediaTelemetryUnavailable" [ ])
+          (check "17m" "MediaImportBlocked" [ ])
+          (check "11m" "MediaDownloadClientUnavailable" (fault "sonarr"))
+          (check "12m" "MediaDownloadClientUnavailable" (fault "sonarr"))
+          (check "13m" "MediaDownloadClientUnavailable" [ ])
+          (check "32m" "MediaIndexerUnavailable" (fault "prowlarr"))
+          (check "45m" "MediaImportPending" [ ])
+          (check "47m" "MediaImportPending" (fault "sonarr"))
+          (check "47m" "MediaDownloadPaused" (fault "sabnzbd"))
+          (check "50m" "MediaImportPending" [ ])
+          (check "50m" "MediaDownloadPaused" [ ])
+        ];
+      }
+    )
+    (
+      let
+        warning = nodeLabels // {
+          severity = "warning";
+        };
+        check = time: name: expect time "media" name;
+        timeline = overMinutes 15;
+      in
+      {
+        name = "media: software is healthy, stale acceleration does not clear degradation, cache is independent";
+        interval = "30s";
+        input_series = [
+          (series "up" nodeLabels (timeline (_: 1)))
+          (freshMtime "jellyfin-cache.prom")
+          (series "node_textfile_mtime_seconds" (
+            nodeLabels
+            // {
+              file = "/run/host-telemetry/jellyfin-acceleration.prom";
+            }
+          ) (timeline (minute: if minute < 12.5 then start else start + builtins.floor (minute * 60))))
+          # At 12:30 the host resumes reporting, now in software mode.
+          (series "homelab_jellyfin_acceleration_required" nodeLabels (timeline (minute: if minute < 12.5 then 1 else 0)))
+          (series "homelab_jellyfin_acceleration_usable" nodeLabels (
+            timeline (minute: if minute < 12.5 then 0 else if minute == 12.5 then "stale" else "_")
+          ))
+          (series "homelab_jellyfin_cache_bytes" nodeLabels (timeline (minute: if minute < 6.5 then gib 51 else 0)))
+        ];
+        metricsql_expr_test = [
+          (check "1m30s" "JellyfinCachePressure" [ ])
+          (check "3m" "JellyfinCachePressure" [ warning ])
+          (check "4m" "JellyfinAccelerationDegraded" [ warning ])
+          (check "11m" "JellyfinCachePressure" [ ])
+          (check "11m" "JellyfinAccelerationDegraded" [ warning ])
+          (check "11m" "JellyfinTelemetryUnavailable" [ (warning // { signal = "acceleration"; }) ])
+          (check "14m" "JellyfinAccelerationDegraded" [ ])
+          (check "14m" "JellyfinTelemetryUnavailable" [ ])
+          {
+            eval_time = "14m";
+            expr = "max(homelab:jellyfin_acceleration:state)";
+            exp_samples = [
+              {
+                labels = "{}";
+                value = 2;
+              }
+            ];
+          }
+        ];
+      }
+    )
     {
       name = dashboardTestName;
       interval = "30s";
@@ -1650,6 +1795,7 @@ in
                 (aspect.den.aspects.kubernetes.services.monitoring.alerting.k8s-manifests {
                   cluster = {
                     inherit hostName;
+                    inherit (config.den.clusters.prod-home) settings;
                   };
                   routes = { };
                   computeResources.instance = "compute-1";

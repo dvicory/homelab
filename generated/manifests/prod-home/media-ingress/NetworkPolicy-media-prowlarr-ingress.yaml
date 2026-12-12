@@ -19,6 +19,11 @@ spec:
               app.kubernetes.io/controller: main
               app.kubernetes.io/instance: sonarr
               app.kubernetes.io/name: sonarr
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/controller: main
+              app.kubernetes.io/instance: media-acquisition
+              app.kubernetes.io/name: media-acquisition
       ports:
         - port: 9696
           protocol: TCP

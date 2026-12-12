@@ -157,6 +157,15 @@ It prints the declared acceleration type, then `STATE` and `REASON`:
 | `usable` | Jellyfin opens the render node and the Intel iHD driver lists encode profiles. With `--transcode`, a 5-second QSV test encode also succeeded. | 0 |
 | `software` | Software transcoding is declared. This is not a fault. | 0 |
 | `degraded` | Hardware mode is declared and Jellyfin cannot use the GPU. `REASON` names the first failed step, and the check prints host facts: the host render nodes, the PCI device and driver behind `renderD128`, `compute-accelerator-source.service`, the Incus device, and the guest's `/dev/dri`. | 1 |
+| `unknown` | The check could not read the configuration or run the probe. This does not establish a GPU fault. | 2 |
+
+The host runs the passive check and reads kubelet's `/cache` volume usage
+every two minutes. It does not encode, scan the cache, or use container
+root filesystem usage. If either probe fails, only that probe's last
+successful textfile remains. Check its age before relying on the value.
+For a missing or stale reading, inspect `host-telemetry-jellyfin-acceleration.timer`
+or `host-telemetry-jellyfin-cache.timer` on the host. A stale cache reading
+can also mean kubelet stopped reporting fresh volume statistics.
 
 `compute-accelerator-source.service` fails, with a `DRIFT` line in its log,
 when `renderD128` on the host no longer belongs to the declared PCI device.

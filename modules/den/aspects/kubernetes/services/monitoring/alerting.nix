@@ -32,6 +32,7 @@ let
     "cadvisor"
     "argocd"
     "cert-manager"
+    "media-acquisition"
     "kube-state-metrics"
     "blackbox"
     "victoriametrics"
@@ -63,7 +64,7 @@ let
   };
 
   rulesFor =
-    host:
+    host: services:
     let
       gib = n: toString (n * 1024 * 1024 * 1024);
       days = n: toString (n * 86400);
@@ -87,14 +88,15 @@ let
       # same identity has explicit healthy evidence. default_rollup respects
       # resolution staleness markers, so later absence cannot resurrect it.
       held = selector: "last_over_time(${selector}[2h])";
-      storageAlert =
-        name: severity: forDuration: fault: recovered: summary: extraLabels:
+      storageAlert = conditionAlert "host-storage";
+      conditionAlert =
+        alertgroup: name: severity: forDuration: fault: recovered: summary: extraLabels:
         let
           matchers = lib.concatStringsSep "," (
             lib.mapAttrsToList (key: value: "${key}=${quote value}") (
               extraLabels
               // {
-                alertgroup = "host-storage";
+                inherit alertgroup;
                 alertname = name;
                 alertstate = "firing";
                 inherit severity;
@@ -517,6 +519,100 @@ let
           '' "Metrics history is {{ $value | humanize1024 }}B, expected under 9 GiB." { })
         ];
 
+      # Media is not a heartbeat prerequisite. Keep known faults open
+      # through a telemetry outage, but never start one on absent evidence.
+      mediaAlert = name: conditionAlert "media" name "warning";
+      # source_up tracks completeness. A partial scrape still emits each
+      # independently verified metric, omitting unknowns rather than guessing.
+      exporterUp = ''up{job="media-acquisition"} == 1'';
+      acquisitionAlert =
+        name: duration: metric: summary:
+        let
+          observed = ''
+            homelab_media_${metric}{job="media-acquisition"}
+            and on(job, instance) (${exporterUp})
+          '';
+        in
+        mediaAlert name duration "(${observed}) > 0" "(${observed}) == 0" summary { };
+      mediaSources =
+        map (cfg: cfg.integration.service) (
+          builtins.attrValues services.media.radarr ++ builtins.attrValues services.media.sonarr
+        )
+        ++ [
+          services.prowlarr.integration.service
+          services.sabnzbd.integration.service
+        ];
+      # Three missed two-minute host observations make the reading stale.
+      jellyfinFreshSeconds = 3 * 2 * 60;
+      # Warn at roughly 80% of the 64 GiB cache, before kubelet eviction.
+      cacheWarningGiB = 51;
+      jellyfinFresh = signal: ''
+        (time() - node_textfile_mtime_seconds{${node}, file=~"(.*/)?jellyfin-${signal}\\.prom"} <= ${toString jellyfinFreshSeconds})
+        and on(job, host, instance) (${hostReporting})
+      '';
+      required = "homelab_jellyfin_acceleration_required{${node}}";
+      # Dashboard states: 0 degraded, 1 usable, 2 software by choice.
+      acceleration = ''
+        (
+          (homelab_jellyfin_acceleration_usable{${node}} and (${required} == 1))
+          or ((${required} == 0) + 2)
+        ) and on(job, host, instance) (${jellyfinFresh "acceleration"})
+      '';
+      cache = ''
+        (homelab_jellyfin_cache_bytes{${node}} >= 0)
+        and on(job, host, instance) (${jellyfinFresh "cache"})
+      '';
+      media = [
+        (acquisitionAlert "MediaImportPending" "30m" "import_pending"
+          "{{ $labels.instance_name }} has a persistent import backlog. Check Activity → Queue before requesting again."
+        )
+        (acquisitionAlert "MediaImportBlocked" "5m" "import_blocked"
+          "{{ $labels.instance_name }} reports a blocked import. Check its queue reason, completed path and group access."
+        )
+        (acquisitionAlert "MediaDownloadClientUnavailable" "10m" "download_client_unavailable"
+          "{{ $labels.instance_name }} reports download client trouble. Check its SABnzbd connection and credentials."
+        )
+        (acquisitionAlert "MediaIndexerUnavailable" "15m" "indexer_unavailable"
+          "{{ $labels.instance_name }} reports indexer failures. Inspect System → Status and the Prowlarr connection."
+        )
+        (acquisitionAlert "MediaDownloadPaused" "30m" "download_paused"
+          "SABnzbd is paused. Check free space and maintenance before resuming."
+        )
+        (mediaAlert "JellyfinAccelerationDegraded" "3m" "(${acceleration}) == 0" "(${acceleration}) > 0"
+          "Jellyfin cannot use its declared GPU. Check the render node and driver; direct play can still work."
+          { }
+        )
+        (mediaAlert "JellyfinCachePressure" "2m"
+          "(${cache}) >= ${gib cacheWarningGiB}"
+          "(${cache}) < ${gib cacheWarningGiB}"
+          "Jellyfin cache has reached ${toString cacheWarningGiB} GiB of 64 GiB. Check active transcodes and segment deletion before eviction."
+          { }
+        )
+      ]
+      ++ map (
+        service:
+        let
+          reporting = ''homelab_media_source_up{job="media-acquisition",instance_name=${quote service}} == 1'';
+        in
+        mediaAlert "MediaTelemetryUnavailable" "5m"
+          "(${exporterUp}) unless on(job, instance) (${reporting})"
+          "(${exporterUp}) and on(job, instance) (${reporting})"
+          "Media collector has incomplete data for ${service}. Check API access and key rotation."
+          {
+            instance_name = service;
+          }
+      ) mediaSources
+      ++ lib.mapAttrsToList (
+        signal: observation:
+        mediaAlert "JellyfinTelemetryUnavailable" "3m"
+          "(${hostReporting}) unless on(job, host, instance) (${observation})"
+          "(${hostReporting}) and on(job, host, instance) (${observation})"
+          "Jellyfin ${signal} observation is missing or stale. Check the host telemetry timer and the running pod."
+          {
+            inherit signal;
+          }
+      ) { inherit acceleration cache; };
+
       delivery = [
         (alert "AlertDeliveryFailing" "critical" "0s" ''
           sum by (integration) (
@@ -561,6 +657,8 @@ let
           * on (namespace, pod) group_left () ${activePods}
         '';
       dashboards = [
+        (record "homelab:jellyfin_acceleration:state" acceleration)
+        (record "homelab:jellyfin_cache_bytes:fresh" cache)
         (record "node_namespace_pod_container:container_cpu_usage_seconds_total:sum_rate5m" ''
           sum by (cluster, namespace, pod, container, node) (
             rate(container_cpu_usage_seconds_total{job="cadvisor", image!=""}[5m])
@@ -579,6 +677,7 @@ let
         host-storage = hostStorage;
         host-services = hostServices;
         endpoints = endpoints;
+        inherit media;
         missing-telemetry = sourceDown ++ staleness;
         monitoring-storage = storage;
         delivery = delivery;
@@ -636,6 +735,8 @@ let
             "namespace"
             "host"
             "instance"
+            "instance_name"
+            "signal"
           ];
           group_wait = "30s";
           group_interval = "2m";
@@ -850,7 +951,7 @@ in
         grafanaUrl = if routes ? grafana then "https://${builtins.head routes.grafana.hostnames}" else null;
         grafanaPods = lib.optional (routes ? grafana) routes.grafana.backendPodSelector;
         nodeSelector."kubernetes.io/hostname" = computeResources.instance;
-        rulesConfig = builtins.toJSON (rulesFor host);
+        rulesConfig = builtins.toJSON (rulesFor host cluster.settings.kubernetes.services);
         alertmanager = alertmanagerFor grafanaUrl;
         alertmanagerConfig = builtins.toJSON alertmanager.config;
         victoriametrics = "http://victoriametrics.${namespace}.svc:8428";

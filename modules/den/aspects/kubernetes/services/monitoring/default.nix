@@ -189,6 +189,7 @@ in
               (kubeletJob "cadvisor" "/metrics/cadvisor")
               (static "argocd" [ "argocd-application-controller-metrics.argocd.svc:8082" ])
               (static "cert-manager" [ "cert-manager.cert-manager.svc:9402" ])
+              (static "media-acquisition" [ "media-acquisition.media.svc:9090" ])
               (static "kube-state-metrics" [ (serviceAddress "kube-state-metrics" 8080) ])
               {
                 job_name = "blackbox";

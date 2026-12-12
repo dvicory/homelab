@@ -828,6 +828,30 @@
         }
       ];
       seerrScript = builtins.readFile ./seerr.mjs;
+      acquisitionTarget = app: fact: {
+        inherit app;
+        inherit (fact) service;
+        url = endpoint fact;
+        key = fact.apiSecretKey;
+      };
+      acquisitionTargets =
+        lib.concatMap (app: map (acquisitionTarget app) (builtins.attrValues services.${app})) [
+          "radarr"
+          "sonarr"
+        ]
+        ++ [
+          (acquisitionTarget "prowlarr" apps.prowlarr)
+          (acquisitionTarget "sabnzbd" apps.sabnzbd)
+        ];
+      acquisition = {
+        name = "media-acquisition";
+        namespace = "media";
+        labels = {
+          "app.kubernetes.io/controller" = "main";
+          "app.kubernetes.io/instance" = "media-acquisition";
+          "app.kubernetes.io/name" = "media-acquisition";
+        };
+      };
     in
     assert lib.assertMsg (
       coordination.uid == 1000
@@ -896,6 +920,81 @@
           (hook "media-config-seerr" 2 (seerrJob initialSeerr))
           (periodic "media-configarr" 7 configarrJob)
           (periodic "media-config-seerr" 37 (seerrJob false))
+        ];
+      };
+      # Independent of configuration hooks: a failed collector must not gate provisioning.
+      applications.media-acquisition = {
+        inherit (acquisition) namespace;
+        annotations."argocd.argoproj.io/sync-wave" = "5";
+        objects = [
+          {
+            apiVersion = "v1";
+            kind = "Service";
+            metadata = acquisition;
+            spec = {
+              selector = acquisition.labels;
+              ports = [
+                {
+                  name = "metrics";
+                  port = 9090;
+                }
+              ];
+            };
+          }
+          {
+            apiVersion = "apps/v1";
+            kind = "Deployment";
+            metadata = acquisition;
+            spec = {
+              selector.matchLabels = acquisition.labels;
+              template = {
+                metadata.labels = acquisition.labels;
+                spec = {
+                  automountServiceAccountToken = false;
+                  enableServiceLinks = false;
+                  securityContext = {
+                    runAsUser = 1000;
+                    runAsGroup = 1000;
+                    runAsNonRoot = true;
+                    seccompProfile.type = "RuntimeDefault";
+                  };
+                  containers = [
+                    {
+                      name = "collector";
+                      image = images.node;
+                      command = [
+                        "node"
+                        "--input-type=module"
+                        "-e"
+                        ''
+                          ${builtins.readFile ./media-acquisition.mjs}
+                          collector(JSON.parse(process.argv[1])).listen(9090);
+                        ''
+                        (builtins.toJSON acquisitionTargets)
+                      ];
+                      env = map (target: secretEnv secretName target.key) acquisitionTargets;
+                      securityContext = {
+                        allowPrivilegeEscalation = false;
+                        readOnlyRootFilesystem = true;
+                        capabilities.drop = [ "ALL" ];
+                      };
+                      resources = {
+                        requests = {
+                          cpu = "25m";
+                          memory = "64Mi";
+                        };
+                        limits = {
+                          cpu = "500m";
+                          memory = "256Mi";
+                        };
+                      };
+                      readinessProbe.tcpSocket.port = 9090;
+                    }
+                  ];
+                };
+              };
+            };
+          }
         ];
       };
     };
