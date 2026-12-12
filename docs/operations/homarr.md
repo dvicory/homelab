@@ -79,6 +79,15 @@ option is Caddy on the operator's workstation:
 2. Use this temporary Caddyfile outside the repository:
 
    ```caddyfile
+   {
+     admin off
+     auto_https disable_redirects
+     storage file_system {
+       root {$PREVIEW_DATA}
+     }
+     skip_install_trust
+   }
+
    https://home.plus2.danielvicory.dev {
      bind 127.0.0.1
      tls internal
@@ -86,12 +95,21 @@ option is Caddy on the operator's workstation:
    }
    ```
 
-   Run Caddy with local permission to bind TCP 443. Trust its temporary local CA
-   in the test browser only. This is not a cluster service or a production TLS
-   key export. The bind must remain loopback-only.
-3. Open that exact HTTPS hostname and sign in through Kanidm. The already
-   registered callback is `/api/auth/callback/oidc`. Remove the proxy, local
-   hostname override and temporary CA trust after verification.
+   From the directory containing this Caddyfile, use a fresh data directory.
+   Run with permission to bind TCP 443. Keep the bind loopback-only.
+
+   ```sh
+   PREVIEW_DATA=$(mktemp -d) && export PREVIEW_DATA &&
+     XDG_CONFIG_HOME="$PREVIEW_DATA" caddy run --config Caddyfile
+   ```
+
+   `skip_install_trust` prevents automatic host trust-store installation.
+   Import only `$PREVIEW_DATA/pki/authorities/local/root.crt` into a disposable
+   test browser profile. Never use a production TLS key or a shared local CA.
+3. Open that exact HTTPS hostname and sign in through Kanidm. The registered
+   callback is `/api/auth/callback/oidc`. After verification, stop Caddy,
+   discard the test profile and its CA trust, remove the local hostname
+   override and delete only this temporary data directory.
 
 ### Boards and permissions
 
@@ -145,11 +163,11 @@ repeat against both declared hostnames.
 | Identity/scenario | Expected result |
 | --- | --- |
 | Daniel / `homelab-admin` | OIDC succeeds; Infrastructure is home on desktop/mobile; both private boards usable; management available. |
-| Media-only / `jellyfin-users`, not admin | OIDC succeeds; Daniel+ Home is home on desktop/mobile; direct Infrastructure URL denied, absent from switcher; no edit, management, integration or request controls. |
+| Media-only / `jellyfin-users`, not admin | OIDC succeeds; Daniel+ Home is home on desktop/mobile. Infrastructure is absent from the switcher and denied by direct URL. **Management** may be visible, but lists only accessible boards. No board creation, editing, user administration, integration or request controls. |
 | Unrelated Kanidm account | Kanidm denies the Homarr authorization request; no portal grant. |
 | Unauthenticated/incognito | Neither private board renders via its direct URL; no operational data or onboarding claim after initialization. Login page or denial is acceptable. |
 | Family links | Jellyfin/Seerr require their own login and retain the user's permissions, quotas and approval workflow. No privileged API actions originate in Homarr. |
-| Membership change | Successful fresh login reconciles exact group names and removes absent memberships. An empty group array removes non-Everyone memberships. Check UI group membership after each login. |
+| Membership change | If access remains, check synchronized groups after a fresh login. After removing the last eligible group, verify Kanidm denies a new sign-in in a separate browser profile. An already-open Homarr session may still work. |
 
 Only after the private checks pass, set Homarr phase to `ready`, regenerate
 manifests and generated docs, review, and deploy through
@@ -213,18 +231,61 @@ matching configuration/image, and independently recoverable Kanidm identity.
 
 ### Full portable capture
 
-1. Hold automated sync for both the root `apps` Application and `homarr`, using
-   the same procedure as [identity recovery](identity.md#if-kanidm-sign-in-to-argo-cd-fails).
-   Record the prior sync policies so they can be restored exactly.
-2. Scale `statefulset/homarr` to zero and wait until `homarr-0` is deleted. Do not
-   copy a live SQLite database, omit WAL files, or allow Argo to restart writers.
+1. Pause manual syncs and merges before holding the root `apps` Application
+   and child `homarr`. Keep the freeze through restoration, except for the
+   policy-only correction in step 5. In Bash on the operator workstation,
+   save both exact policies outside the repository before changing either
+   Application. Hold the root first, then check the live child for drift:
 
-   ```sh
-   kubectl -n portal scale statefulset/homarr --replicas=0
-   kubectl -n portal wait --for=delete pod/homarr-0 --timeout=5m
+   ```bash
+   SYNC_POLICY_DIR=$(mktemp -d) && (
+     set -euo pipefail
+     umask 077
+     live() {
+       kubectl -n argocd get application "$1" -o json |
+         jq -sce --arg app "$1" '
+           if length != 1 then error("expected one Application") else .[0] end |
+           if .metadata.name != $app or (.metadata.resourceVersion | type) != "string"
+              or (.spec | type) != "object"
+              or (.spec | has("syncPolicy") and (.syncPolicy | type) != "object")
+              or .operation != null
+              or (.status.operationState != null and
+                  (.status.operationState.phase | IN("Succeeded","Failed","Error") | not))
+           then error("invalid or busy Application: " + $app) else
+             {version: .metadata.resourceVersion,
+              spec: (.spec | with_entries(select(.key == "syncPolicy")))}
+           end'
+     }
+     for app in apps homarr; do
+       live "$app" > "$SYNC_POLICY_DIR/$app.json"
+     done
+     for app in apps homarr; do
+       patch=$(live "$app" | jq -ce --slurpfile saved "$SYNC_POLICY_DIR/$app.json" '
+         if .spec != $saved[0].spec then error("policy changed before hold")
+         elif (.spec.syncPolicy | has("automated")) then
+           [{op:"test", path:"/metadata/resourceVersion", value:.version},
+            {op:"remove", path:"/spec/syncPolicy/automated"}]
+         else [] end')
+       if [ "$patch" != '[]' ]; then
+         kubectl -n argocd patch application "$app" --type=json -p "$patch"
+       fi
+     done
+     for app in apps homarr; do
+       live "$app" | jq -e --slurpfile saved "$SYNC_POLICY_DIR/$app.json" \
+         '.spec == ($saved[0].spec | del(.syncPolicy.automated))' >/dev/null
+     done
+     kubectl -n portal scale statefulset/homarr --replicas=0
+     kubectl -n portal wait --for=delete pod/homarr-0 --timeout=5m
+   )
    ```
 
-   Do not continue if the Pod remains or another writer is running.
+   Keep `SYNC_POLICY_DIR` and both files until sync is restored. An absent
+   `automated` field needs no patch. On any error, stop and inspect both
+   Applications. Preserve the original snapshots even if only one hold took
+   effect; do not resnapshot a partial hold or continue with a pending or
+   running operation.
+2. Confirm `homarr-0` is gone and no other writer is running. Do not copy a
+   live SQLite database, omit WAL files, or allow Argo to restart writers.
 3. On the host, stream the complete guest-visible directory to encrypted storage:
 
    Set `BACKUP_RECIPIENT` to the independently held recovery age recipient.
@@ -234,7 +295,7 @@ matching configuration/image, and independently recoverable Kanidm identity.
    ```sh
    set -o pipefail
    incus --project compute exec compute-1 -- \
-     tar -C /srv/state/homarr -czf - . |
+     tar --numeric-owner -C /srv/state/homarr -czf - . |
      age -r "$BACKUP_RECIPIENT" -o homarr-appdata.tgz.age
    ```
 
@@ -256,27 +317,113 @@ matching configuration/image, and independently recoverable Kanidm identity.
    kubectl -n portal rollout status statefulset/homarr --timeout=5m
    ```
 
+   From a clean checkout of the exact `main` revision `apps` will reconcile,
+   compare the declared Homarr policy with the saved one (Mike Farah's `yq`
+   v4 and `jq`). If they differ, keep both holds. The only permitted merge
+   during the freeze is a reviewed correction to the Homarr sync policy and
+   its regenerated manifest per [Deploy configuration](../operations.md#deploy-configuration).
+   Check out the merged `main` revision and rerun the comparison below before
+   restoring either policy. If they still differ, leave `apps` held so its
+   self-heal cannot overwrite the saved policy.
+
+   ```bash
+   (
+     set -euo pipefail
+     : "${SYNC_POLICY_DIR:?Use the directory saved before holding sync}"
+     desired=$(yq -o=json '.' generated/manifests/prod-home/apps/Application-homarr.yaml)
+     patches=$(jq -nce --argjson desired "$desired" \
+       --slurpfile child "$SYNC_POLICY_DIR/homarr.json" \
+       --slurpfile root "$SYNC_POLICY_DIR/apps.json" '
+       def snapshot:
+         if length == 1 and (.[0] | type) == "object" and
+            (.[0].spec | type) == "object" and
+            (.[0].spec | (has("syncPolicy") | not) or (.syncPolicy | type == "object"))
+         then .[0].spec else error("invalid policy snapshot") end;
+       def patch:
+         if has("syncPolicy") then [{op:"add", path:"/spec/syncPolicy", value:.syncPolicy}]
+         else [] end;
+       ($child | snapshot) as $h | ($root | snapshot) as $a |
+       if $desired.metadata.name != "homarr" or ($desired.spec | type) != "object"
+          or ($desired.spec | with_entries(select(.key == "syncPolicy"))) != $h
+       then error("check the declared Homarr policy; leave sync held") else . end |
+       {homarr: ($h | patch), apps: ($a | patch)}')
+     for app in homarr apps; do
+       policy=$(jq -ce --arg app "$app" '.[$app]' <<<"$patches")
+       if [ "$policy" != '[]' ]; then
+         kubectl -n argocd patch application "$app" --type=json -p "$policy"
+       fi
+     done
+   )
+   ```
+
+   Both snapshots must validate before either patch. An absent policy was
+   never modified by the hold, so it needs no patch. Verify both live policies
+   against the snapshots again after `apps` reconciles.
+
 ### Restore without old compute or Kubernetes state
+
+For a rehearsal, `KUBECONFIG` must select the isolated recovery cluster before
+any commands below or the sync-policy procedure above. Do not hold or scale
+production Applications for a rehearsal. The production capture remains a
+separate, explicitly scheduled operation.
 
 1. Keep Homarr at `initial`. Reconstruct storage, compute, Secrets and identity
    using [Compute-loss recovery](../operations.md#compute-loss-recovery) and
    [Identity operations](identity.md). Do not restore the old Kubernetes
-   datastore or object UIDs. Hold Homarr/root sync and keep its replica at zero
-   until the files are restored. Never initialize over a surviving state directory.
-2. Restore into a deliberately empty `/srv/state/homarr`; preserve the complete
-   contents and numeric guest ownership. For a replacement using a different host
-   ID map, extract through the new guest, not directly into the host-mapped path:
+   datastore or object UIDs. Hold `apps`/`homarr` sync using the saved-policy
+   procedure above and keep Homarr's replica at zero until the files are restored.
+   Never initialize over a surviving state directory.
+2. **Rehearsal is the default:** provision a separate, operator-only Incus
+   project and guest both named `homarr-rehearsal`, with independent storage and
+   no production mounts or ingress. Create an empty `/srv/state/homarr` there.
+   The literal target below is not the production `compute/compute-1` guest.
+   Extract through the guest so a different host ID map does not change numeric
+   guest ownership. In Bash on the host:
 
-   ```sh
-   set -o pipefail
-   age -d -i "$BACKUP_IDENTITY" homarr-appdata.tgz.age |
-     incus --project compute exec compute-1 -- \
-       tar -C /srv/state/homarr -xzpf -
+   ```bash
+   (
+     set -euo pipefail
+     age -d -i "$BACKUP_IDENTITY" homarr-appdata.tgz.age |
+       incus --project homarr-rehearsal exec homarr-rehearsal -- sh -eu -c '
+         target=/srv/state/homarr
+         test -d "$target"
+         test "$(realpath "$target")" = "$target"
+         contents=$(find "$target" -mindepth 1 -maxdepth 1 -print -quit)
+         test -z "$contents"
+         exec tar --numeric-owner -C "$target" -xzpf -
+       '
+   )
    ```
 
+   **Authorized production recovery only:** after the old writer is stopped,
+   sync is held, ingress is closed and replacement storage is deliberately
+   empty, use this separate production command instead. Never use it for a
+   rehearsal. Explicitly set `AUTHORIZE_PRODUCTION_RESTORE=compute/compute-1`
+   only for the approved recovery; the guard rejects an unset or different value.
+   Unset it again after the recovery command.
+
+   ```bash
+   (
+     set -euo pipefail
+     test "${AUTHORIZE_PRODUCTION_RESTORE:-}" = compute/compute-1
+     age -d -i "$BACKUP_IDENTITY" homarr-appdata.tgz.age |
+       incus --project compute exec compute-1 -- sh -eu -c '
+         target=/srv/state/homarr
+         test -d "$target"
+         test "$(realpath "$target")" = "$target"
+         contents=$(find "$target" -mindepth 1 -maxdepth 1 -print -quit)
+         test -z "$contents"
+         exec tar --numeric-owner -C "$target" -xzpf -
+       '
+   )
+   ```
+
+   Both commands refuse a missing, symlink-resolved or nonempty destination.
+   Any pipeline failure blocks restart; preserve the capture and investigate.
+
 3. Invalidate historical sessions **offline before starting the restored copy**.
-   With SQLite tooling, open the stopped guest's
-   `/srv/state/homarr/db/db.sqlite` and execute:
+   With SQLite tooling, open the **selected stopped recovery guest's**
+   `/srv/state/homarr/db/db.sqlite` (not the live guest during a rehearsal) and execute:
 
    ```sql
    DELETE FROM "session";
@@ -288,15 +435,20 @@ matching configuration/image, and independently recoverable Kanidm identity.
    unwanted keys separately before releasing ingress.
 4. Supply the **same encryption key** and start the **same pinned Homarr release**
    that made the capture. Reconstruct the static PV/PVC from declarations, pointing
-   at the restored retained path. Do not substitute a newly provisioned dynamic
-   volume. Restore outside the live installation for a rehearsal.
+   at the selected restored retained path. Do not substitute a newly provisioned
+   dynamic volume. A rehearsal's cluster, PV/PVC, mounts and private access path
+   must remain isolated from the live installation. In the isolated cluster,
+   the node hosting the restored path must have `kubernetes.io/hostname=compute-1`
+   to satisfy both PV node affinity and the StatefulSet node selector. Keep
+   the Incus guest named `homarr-rehearsal` and production declarations unchanged.
 5. Verify `/api/health/live` and repeat the full [access matrix](#verify-access)
    with fresh OIDC logins. Confirm both boards' titles, shortcuts, ACLs and
    desktop/mobile homes. A restored cookie must no longer authenticate; a new
    onboarding wizard, missing content, decryption errors or unexpected access
    means recovery has not passed. Keep ingress closed and retain the original
    capture while investigating.
-6. Restore previous sync settings. Return to `ready` only after acceptance.
+6. Restore previous sync settings with the saved-policy procedure above.
+   Return to `ready` only after acceptance; never publish a rehearsal.
    Upgrade forward only after a fresh capture and rehearsal. Automatic migrations
    do **not** establish downgrade compatibility; rollback means restoring the
    matching pre-upgrade data, configuration and key, not merely an older image.
