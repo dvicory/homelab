@@ -174,36 +174,57 @@ join.
 
 ## Check GitHub settings
 
-[OpenTofu](opentofu/github/) compares the repository's Actions
-permissions and selected branch protections with GitHub. Merging a PR
-does not apply settings. Run from reviewed main on the designated
-operator machine, never in PR CI. Use a token scoped to this repository
-with read-only administration access for plans.
+[OpenTofu](opentofu/github/) compares repository protections with GitHub.
+Merging does not apply settings. Run from reviewed main, not PR CI.
+
+Before the first import, create two private R2 Standard buckets. Keep
+`homelab-tofu-state` writable so OpenTofu can release its lock. On
+`homelab-tofu-backups` only, set a 90-day bucket lock and expire
+snapshots after 91 days. Disable public access on both. Test lock
+contention and recovery on disposable objects before adopting state.
+
+Generate a random 32-byte secret encoded as hex. Keep a recovery copy
+outside Cloudflare and the operator machine. Supply the same secret in
+`~/.config/homelab/opentofu/github.passphrase` (mode 0600). Losing it
+makes the state and backups unreadable. Never replace it to fix a
+decryption error.
+
+Set `AWS_ENDPOINT_URL_S3` to `https://<account-id>.r2.cloudflarestorage.com`
+and provide bucket-scoped Object Read & Write credentials through
+`AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. Set `GITHUB_TOKEN` and
+`REST_API_BEARER` to the same repository token with read-only
+administration access for plans.
 
 ```sh
-nix shell --inputs-from . nixpkgs#opentofu
+nix shell --inputs-from . nixpkgs#opentofu nixpkgs#awscli2 nixpkgs#jq
 cd opentofu/github
 umask 077
-mkdir -p ~/.local/state/homelab/opentofu/github
+: "${AWS_ENDPOINT_URL_S3:?Set the R2 endpoint}"
 tofu init -lockfile=readonly
 tofu plan -detailed-exitcode
 ```
 
-Set `GITHUB_TOKEN` and `REST_API_BEARER` to the same scoped token in
-the operator shell. Exit 0 means no changes, 1 means failure and 2
-means review the plan. The first plan should import two existing
+Exit 0 means no changes, 1 means failure and 2 means review the plan.
+The first plan should import two existing
 resources and propose two **disabled** controls, with no updates or
 deletions. Stop if either control already exists; recover its state
 rather than creating a duplicate. Keep the existing pull-request
 ruleset outside this root: the provider cannot represent all its rules.
 
-Use only the default workspace. The state directory above needs an
-encrypted disk and an encrypted off-machine backup before the first
-import. Keep plans private. If the machine is lost, stop all writers,
-restore the directory to the replacement machine and check a fresh
-plan before resuming. Local locks cannot coordinate two machines.
+Use the default workspace. Run `bash snapshot.sh` before and after
+each state change (after only for the first import). Stop on backup
+failure. The same command can run daily with R2 credentials alone;
+it copies ciphertext, not `tofu state pull` output. Keep an encrypted
+copy outside the account for account loss.
 
-Get approval before applying a reviewed plan and check for drift
+To recover, stop all writers. Preserve the current object. Download
+the selected snapshot to a private directory and verify it with
+`tofu show` using the original key. Compare lineage and serial against
+the last known good state. Restore the encrypted bytes to
+`homelab-tofu-state/github/terraform.tfstate` only with approval.
+Discard old plans. Check a fresh plan against GitHub before resuming.
+
+Get approval before applying a saved plan and check for drift
 afterward. Enable each control separately. For `Required CI`, first
 separate manual checks and bring PR branches up to date. For lockfile
 enforcement, verify all workflows on every ref still in use, including
