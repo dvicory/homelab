@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       check:
-        description: Optional registered check or native application; leave empty for all CI
+        description: Registered check, native application or heartbeat-pilot; leave empty for all CI
         type: string
         default: ""
       system:
@@ -30,13 +30,123 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
+  heartbeat-pilot:
+    name: Heartbeat VM pilot
+    if: github.event_name == 'workflow_dispatch' && inputs.check == 'heartbeat-pilot'
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - name: Identify hosted KVM hardware
+        id: cpu
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          test -c /dev/kvm
+          case "$(awk '/^vendor_id/ { print $3 }' /proc/cpuinfo | sort -u)" in
+            AuthenticAMD) vendor=amd ;;
+            GenuineIntel) vendor=intel ;;
+            *) echo 'Unsupported CPU vendor' >&2; exit 1 ;;
+          esac
+          /lib64/ld-linux-x86-64.so.2 --help | grep 'x86-64-v3 (supported, searched)'
+          echo "vendor=$vendor" >> "$GITHUB_OUTPUT"
+          lscpu | grep -E '^(Vendor ID|Model name):'
+
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Prepare compressed Nix storage
+        uses: wimpysworld/nothing-but-nix@b2574ec1cf1462bee0a34de0fb6ff11ad3c43cb2
+        with:
+          hatchet-protocol: carve
+          witness-carnage: true
+      - name: Keep build scratch non-CoW
+        run: sudo chattr +C /nix/build
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@448cde739abec1eaf0646249e3d25bb8d9bc7702 # v31.11.2
+        with:
+          enable_kvm: false
+          set_as_trusted_user: false
+          extra_nix_config: |
+            build-dir = /nix/build
+            sandbox = true
+            extra-system-features = kvm rewind-${{ steps.cpu.outputs.vendor }}
+
+      - name: Grant KVM access to Nix builders
+        run: |
+          sudo chgrp nixbld /dev/kvm
+          sudo chmod 0660 /dev/kvm
+          sudo -u nixbld1 python3 -I - <<'PY'
+          import fcntl, os
+          with open('/dev/kvm', 'r+b', buffering=0) as kvm:
+              os.close(fcntl.ioctl(kvm, 0xAE01, 0))  # KVM_CREATE_VM
+          PY
+
+      # One runner so both backends see the same hardware. The first build pays
+      # for common dependencies; compare the test derivations, not cold totals.
+      - name: Compare unchanged heartbeat tests
+        env:
+          VENDOR: ${{ steps.cpu.outputs.vendor }}
+        run: |
+          set -euo pipefail
+          log=$(mktemp "$RUNNER_TEMP/heartbeat.XXXXXX")
+          trap 'rm -f -- "$log"' EXIT
+          {
+            echo "Heartbeat on $VENDOR (Rewind: exits, seed 1)"
+            echo '| Backend | Scenario | Build incl. dependencies (s) | Test derivation (s) |'
+            echo '|---|---|---:|---:|'
+          } >> "$GITHUB_STEP_SUMMARY"
+          failed=0
+          for backend in rewind qemu; do
+            for scenario in ingestion-stop storage-read-only single-source-down; do
+              target="$backend.monitoring-heartbeat-$scenario"
+              echo "Building $target"
+              # nix build --json need not include startTime or stopTime.
+              # Stamp the actual root build, excluding evaluation and dependencies.
+              start=$EPOCHSECONDS
+              if nix build -L --no-link --print-out-paths --file .github/heartbeat-pilot.nix \
+                  --argstr vendor "$VENDOR" "$target" 2>&1 |
+                  while IFS= read -r line; do printf '%s %s\n' "$EPOCHSECONDS" "$line"; done > "$log"; then
+                stop=$EPOCHSECONDS
+                began=$(awk -v name="-test-run-monitoring-heartbeat-$scenario.drv" \
+                  '$2 == "building" && index($3, name) {print $1; exit}' "$log")
+                if [ -n "$began" ] && grep -q 'EVIDENCE .*pings in total' "$log"; then
+                  duration=$((stop-began))
+                else
+                  echo "::error::Missing local execution evidence for $target"
+                  duration=unmeasured
+                  failed=1
+                fi
+              else
+                stop=$EPOCHSECONDS
+                echo "::error::Failed to build $target"
+                duration=failed
+                failed=1
+              fi
+              echo "| $backend | $scenario | $((stop-start)) | $duration |" | tee -a "$GITHUB_STEP_SUMMARY"
+              # Only non-sensitive diagnostics from this synthetic fixture.
+              if [[ $duration == failed || $duration == unmeasured ]]; then
+                grep -Ei 'building .*/nix/store/|error:|Error:|assertionerror|failed to |iptables|timed out|exit code|no space left|killed|panic:|failed with|traceback' "$log" |
+                  tail -40 | cut -c1-360 || true
+              fi
+              grep -oE 'EVIDENCE [[:print:]]+' "$log" || true
+            done
+          done
+          exit "$failed"
+
   workflow-security:
+    if: github.event_name != 'workflow_dispatch' || inputs.check != 'heartbeat-pilot'
     name: Workflow security
     uses: ./.github/workflows/security.yml
     permissions:
       contents: read
 
   plan:
+    if: github.event_name != 'workflow_dispatch' || inputs.check != 'heartbeat-pilot'
     name: Inventory hosted checks
     runs-on: ${{ inputs.check != '' && inputs.system == 'aarch64-linux' && 'ubuntu-24.04-arm' || inputs.check != '' && inputs.system == 'aarch64-darwin' && 'macos-15' || 'ubuntu-24.04' }}
     outputs:
@@ -703,7 +813,7 @@ jobs:
   all-required:
     name: All required CI
     needs: [plan, bootstrap-darwin-builder, build, build-darwin-configuration, native-applications]
-    if: always()
+    if: always() && (github.event_name != 'workflow_dispatch' || inputs.check != 'heartbeat-pilot')
     runs-on: ubuntu-24.04
     steps:
       - name: Require full successful executor roles
