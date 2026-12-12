@@ -1,7 +1,7 @@
 # Host telemetry for the in-cluster collector.
 #
 # node_exporter serves host metrics on the private host–guest network only.
-# Two oneshot timers write ZFS pool and SMART disk status into its textfile
+# Oneshot timers write ZFS, SMART and Jellyfin status into its textfile
 # directory. Each file is replaced only after a complete run, so a failing or
 # stuck timer leaves an old modification time behind, which the cluster
 # alerts on.
@@ -144,6 +144,26 @@ in
             AccuracySec = "10s";
           };
         };
+        compute = host.settings.virtualization.compute;
+        jellyfinService =
+          name: args:
+          statusService "Write Jellyfin ${name} for host telemetry" {
+            ExecStart = "${tool} jellyfin-${name} --output ${directory}/jellyfin-${name}.prom ${args}";
+            CapabilityBoundingSet = [ "" ];
+            TimeoutStartSec = "1min";
+          }
+          // {
+            # Local Incus authority only. No kubeconfig on the host, no new
+            # cluster grants and no executable content taken from the guest.
+            path = [
+              config.virtualisation.incus.package.client
+              pkgs.bash
+            ];
+            environment = {
+              COMPUTE_PROJECT = compute.project;
+              COMPUTE_INSTANCE = compute.instance;
+            };
+          };
       in
       {
         systemd.tmpfiles.rules = [ "d ${directory} 0755 root root -" ];
@@ -227,6 +247,11 @@ in
               DeviceAllow = [ "block-* r" ];
             };
         systemd.timers.host-telemetry-smart-status = statusTimer "2min" "15min";
+
+        systemd.services.host-telemetry-jellyfin-acceleration = jellyfinService "acceleration" "--check ${../../../../docs/operations/jellyfin-acceleration-check.sh}";
+        systemd.timers.host-telemetry-jellyfin-acceleration = statusTimer "3min" "2min";
+        systemd.services.host-telemetry-jellyfin-cache = jellyfinService "cache" "";
+        systemd.timers.host-telemetry-jellyfin-cache = statusTimer "4min" "2min";
       };
   };
 }

@@ -297,6 +297,13 @@
         }).success;
       extraAppManagedRouteRejected = !(extraRoute "app-managed");
       extraAdminGatewayRouteAccepted = extraRoute "admin-gateway";
+      acquisitionRouteRejected =
+        !(mediaWithRoutes {
+          metrics = fixtureCluster.routes.radarr // {
+            service = "media-acquisition";
+            port = 9090;
+          };
+        }).success;
       # The Gateway policy of such a route must not also admit the whole
       # media namespace.
       namespaceWideRouteRejected =
@@ -321,15 +328,17 @@
         overrides:
         let
           target = fixtureClusterWith overrides;
-        in
-        {
-          ingress = (mediaManifests target).applications.media-ingress.objects;
-          configuration =
+          applications =
             (config.den.aspects.kubernetes.services.media.configuration."k8s-manifests" {
               cluster = target;
               routes = target.routes;
               computeResources = fixtureCompute;
-            }).applications.media-configuration.objects;
+            }).applications;
+        in
+        {
+          ingress = (mediaManifests target).applications.media-ingress.objects;
+          configuration = applications.media-configuration.objects;
+          acquisition = applications.media-acquisition.objects;
         };
       ingressFixtures = {
         roles = ingressFixture { };
@@ -421,6 +430,7 @@
         builtins.toJSON {
           inherit (compute) instance retainedPaths;
           media = "${compute.devices.media.path}/data";
+          inherit (cluster.settings.kubernetes.services.media) configurationSecret;
           mediaGid = config.den.groups.media.gid;
           mediaInstances = {
             radarr = builtins.attrNames cluster.settings.kubernetes.services.media.radarr;
@@ -454,6 +464,7 @@
             extraAppManagedRouteRejected
             extraAdminGatewayRouteAccepted
             namespaceWideRouteRejected
+            acquisitionRouteRejected
             ingressFixtures
             ;
           seerrRoleAccepted = (configurationWith { }).success;
@@ -529,11 +540,14 @@
       checks.media-contracts =
         pkgs.runCommand "media-contracts"
           {
+            # The acquisition test serves the native API cases on loopback.
+            __darwinAllowLocalNetworking = true;
             nativeBuildInputs = [
               python
             ];
           }
           ''
+            ${pkgs.nodejs_22}/bin/node ${./media-acquisition.mjs} ${../den/aspects/kubernetes/services/media-acquisition.mjs}
             python - ${environment} ${storage} ${providerContract} ${fixture} ${policyDirectory} <<'PY'
             import json
             import os
@@ -858,22 +872,26 @@
                 assert namespace == "media", url
                 return service, int(parts.port)
 
-            def declared_calls(configuration):
+            def declared_calls(configuration, acquisition):
                 """(client workload, server Service, port) for each in-cluster call."""
                 config = yaml.load(configuration["config.yml"], Loader=ConfigarrLoader)
                 seerr = json.loads(configuration["seerr.json"])
                 calls = set()
+                targets = {}
                 for kind in ("radarr", "sonarr"):
                     for instance in config[kind].values():
                         arr, port = endpoint(instance["base_url"])
+                        targets[arr] = (kind, instance["base_url"], instance["api_key"])
                         calls.add(("media-configarr", arr, port))
                         # The Arr instance calls its download client.
                         for client in instance["download_clients"]["data"]:
                             host, namespace, _ = client["fields"]["host"].split(".", 2)
                             assert namespace == "media", client
                             calls.add((arr, host, int(client["fields"]["port"])))
+                            targets[host] = ("sabnzbd", f"http://{client['fields']['host']}:{client['fields']['port']}", client["fields"]["api_key"])
                 prowlarr = config["prowlarr"]["main"]
                 indexer, port = endpoint(prowlarr["base_url"])
+                targets[indexer] = ("prowlarr", prowlarr["base_url"], prowlarr["api_key"])
                 calls.add(("media-configarr", indexer, port))
                 for application in prowlarr["applications"]["data"]:
                     # Prowlarr pushes indexers to the Arr instance, which then
@@ -888,6 +906,18 @@
                         arr, port = endpoint(fact["url"])
                         calls.add(("media-config-seerr", arr, port))
                         calls.add(("seerr", arr, port))
+                pod = acquisition["spec"]["template"]["spec"]
+                assert str(pod["automountServiceAccountToken"]).lower() == "false"
+                assert not pod.get("volumes") and not pod.get("initContainers")
+                container, = pod["containers"]
+                assert not container.get("envFrom")
+                expected_env = {key: {"name": storage["configurationSecret"], "key": key} for _, _, key in targets.values()}
+                assert {entry["name"]: entry["valueFrom"]["secretKeyRef"] for entry in container["env"]} == expected_env
+                sources = json.loads(container["command"][-1])
+                assert len(sources) == len(targets)
+                assert {s["service"]: (s["app"], s["url"], s["key"]) for s in sources} == targets
+                for source in sources:
+                    calls.add(("media-acquisition", *endpoint(source["url"])))
                 return calls
 
             def pod_templates(objects):
@@ -913,6 +943,13 @@
                     "gateway.envoyproxy.io/owning-gateway-namespace": "gateway",
                 }},
             }
+            metrics_peer = {
+                "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "monitoring"}},
+                "podSelector": {"matchLabels": {
+                    "app.kubernetes.io/name": "victoriametrics",
+                    "app.kubernetes.io/part-of": "monitoring",
+                }},
+            }
 
             def selects(selector, labels):
                 return all(labels.get(key) == value for key, value in selector.items())
@@ -931,14 +968,16 @@
                     assert set(policy["spec"]["podSelector"]) == {"matchLabels"}, name
                     assert "Ingress" in policy["spec"]["policyTypes"], name
                     for rule in policy["spec"].get("ingress", []):
-                        assert "from" in rule, f"{name} admits every source"
+                        assert rule.get("from"), f"{name} admits every source"
                         ports = rule.get("ports")
                         for port in ports or []:
                             assert port.get("protocol", "TCP") == "TCP" and "endPort" not in port, name
-                        port_values = [None] if ports is None else [int(port["port"]) for port in ports]
+                        port_values = [None] if not ports else [int(port["port"]) for port in ports]
                         for peer in rule["from"]:
                             if peer == gateway_peer:
                                 who = {"gateway"}
+                            elif peer == metrics_peer:
+                                who = {"victoriametrics"}
                             else:
                                 assert set(peer) == {"podSelector"} and set(peer["podSelector"]) == {"matchLabels"}, \
                                     f"{name}: {peer} admits more than named media workloads"
@@ -957,7 +996,7 @@
                 if item["kind"] in ("Deployment", "StatefulSet") and item["metadata"].get("namespace") == "media":
                     name = item["metadata"]["name"]
                     assert selects(app_labels(name), item["spec"]["template"]["metadata"]["labels"]), name
-            calls = declared_calls(find("ConfigMap", "media-configuration")["data"])
+            calls = declared_calls(find("ConfigMap", "media-configuration")["data"], find("Deployment", "media-acquisition"))
             loginless = {"radarr", "sonarr", "prowlarr", "sabnzbd"}
             assert {server for _, server, _ in calls} == loginless, calls
             media_policies = [r for r in resources if r["kind"] == "NetworkPolicy" and r["metadata"]["namespace"] == "media"]
@@ -969,6 +1008,14 @@
                 if backend.get("namespace") == "media"
             }
             assert loginless <= routed
+            assert "media-acquisition" not in routed and fixture["acquisitionRouteRejected"]
+            service = find("Service", "media-acquisition")["spec"]
+            assert service.get("type", "ClusterIP") == "ClusterIP" and not service.get("externalIPs")
+            assert service["selector"] == app_labels("media-acquisition")
+            port, = service["ports"]
+            assert int(port["port"]) == int(port.get("targetPort", port["port"])) == 9090
+            metrics_access = {("victoriametrics", 9090)}
+            assert admitted("media-acquisition", media_policies, templates) == metrics_access
             matrix = {}
             for server in sorted(loginless):
                 expected = {(client, port) for client, target, port in calls if target == server} | {("gateway", None)}
@@ -985,7 +1032,8 @@
                     item for item in data["configuration"]
                     if item["kind"] == "ConfigMap" and item["metadata"]["name"] == "media-configuration"
                 )["data"]
-                calls = declared_calls(configuration)
+                acquisition = next(item for item in data["acquisition"] if item["kind"] == "Deployment")
+                calls = declared_calls(configuration, acquisition)
                 servers = {"radarr", "radarr-remux", "sonarr", "sonarr-anime", "prowlarr", "sabnzbd"}
                 assert {server for _, server, _ in calls} == servers, (case, calls)
                 selected_sonarr = "sonarr-anime" if case == "animeStandard" else "sonarr"
@@ -997,6 +1045,8 @@
                 assert endpoint(seerr["arr"]["sonarr"]["standard"]["url"]) == (selected_sonarr, 8989), case
                 templates = pod_templates(data["configuration"])
                 assert set(templates) == {"media-configarr", "media-config-seerr"}, case
+                templates.update(pod_templates(data["acquisition"]))
+                assert admitted("media-acquisition", data["ingress"], templates) == metrics_access
                 for name in servers | {"seerr"}:
                     templates[name] = [app_labels(name)]
                 assert {item["kind"] for item in data["ingress"]} == {"NetworkPolicy"}

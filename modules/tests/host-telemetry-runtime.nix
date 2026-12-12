@@ -22,6 +22,8 @@ let
     "host-telemetry-node-exporter"
     "host-telemetry-zpool-status"
     "host-telemetry-smart-status"
+    "host-telemetry-jellyfin-acceleration"
+    "host-telemetry-jellyfin-cache"
   ];
   copyService = name: {
     inherit (hvnConfig.systemd.services.${name})
@@ -29,8 +31,12 @@ let
       wantedBy
       requires
       after
+      path
       serviceConfig
       ;
+    environment = lib.filterAttrs (
+      key: _: lib.hasPrefix "COMPUTE_" key
+    ) hvnConfig.systemd.services.${name}.environment;
   };
   copyTimer = name: { inherit (hvnConfig.systemd.timers.${name}) wantedBy timerConfig; };
 in
@@ -106,6 +112,8 @@ in
             systemd.timers = lib.genAttrs [
               "host-telemetry-zpool-status"
               "host-telemetry-smart-status"
+              "host-telemetry-jellyfin-acceleration"
+              "host-telemetry-jellyfin-cache"
             ] copyTimer;
           };
         testScript = ''
@@ -138,7 +146,8 @@ in
               machine.succeed("/run/current-system/bin/switch-to-configuration test >&2")
               failed = machine.succeed("systemctl list-units --state=failed --no-legend --plain").strip()
               assert failed == "", failed
-              for unit in ("host-telemetry-node-exporter.service", "host-telemetry-zpool-status.service", "host-telemetry-smart-status.service"):
+              for name in ${builtins.toJSON units}:
+                  unit = name + ".service"
                   wanted = machine.succeed(f"systemctl show -p WantedBy --value {unit}").strip()
                   assert wanted == "", f"{unit} is wanted by {wanted}"
               print("EVIDENCE activation exit 0 with no bridge; socket active; no failed units")
@@ -177,6 +186,13 @@ in
 
           with subtest("the status services write their files under their sandboxes"):
               machine.succeed("systemctl start host-telemetry-zpool-status.service host-telemetry-smart-status.service")
+              # No compute guest: both probes fail softly, not as a false
+              # degraded GPU or an empty cache.
+              for source in ("acceleration", "cache"):
+                  unit = f"host-telemetry-jellyfin-{source}.service"
+                  machine.succeed(f"systemctl start {unit}")
+                  assert machine.succeed(f"systemctl show -p ExecMainStatus --value {unit}").strip() == "75"
+                  machine.fail(f"test -e /run/host-telemetry/jellyfin-{source}.prom")
               text = scrape()
               assert metric(text, "homelab_zpool_present", pool="rpool") == 1
               assert metric(text, "homelab_zpool_healthy", pool="rpool") == 1

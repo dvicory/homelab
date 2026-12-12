@@ -26,28 +26,38 @@ let
     sonarr = 8989;
     prowlarr = 9696;
     sabnzbd = 8080;
+    media-acquisition = 9090;
   };
-  # The declared in-cluster clients of each app, besides the Gateway proxy.
+  # Each app admits only these clients; the collector excludes the Gateway.
   # media-contracts derives the same matrix from the media configuration.
   declared = {
+    media-acquisition = [ "victoriametrics" ];
     radarr = [
+      "gateway-proxy"
+      "media-acquisition"
       "media-configarr"
       "prowlarr"
       "seerr"
       "media-config-seerr"
     ];
     sonarr = [
+      "gateway-proxy"
+      "media-acquisition"
       "media-configarr"
       "prowlarr"
       "seerr"
       "media-config-seerr"
     ];
     prowlarr = [
+      "gateway-proxy"
+      "media-acquisition"
       "media-configarr"
       "radarr"
       "sonarr"
     ];
     sabnzbd = [
+      "gateway-proxy"
+      "media-acquisition"
       "radarr"
       "sonarr"
     ];
@@ -114,6 +124,9 @@ in
                   }
 
               pods = {}
+              vm = next(item for item in resources if item["kind"] == "Deployment"
+                        and item["metadata"]["name"] == "victoriametrics" and item["metadata"]["namespace"] == "monitoring")
+              vm_labels = vm["spec"]["template"]["metadata"]["labels"]
               for item in resources:
                   if item["metadata"].get("namespace") != "media":
                       continue
@@ -130,6 +143,10 @@ in
               items = [pod(name, "media", labels, servers.get(name, 9999)) for name, labels in sorted(pods.items())]
               items += [
                   pod("stranger", "media", {"app.kubernetes.io/name": "stranger"}, 9999),
+                  pod("victoriametrics", "monitoring", vm_labels, 9999),
+                  pod("other-monitor", "monitoring", {"app.kubernetes.io/name": "other"}, 9999),
+                  pod("wrong-owner", "monitoring", {"app.kubernetes.io/name": "victoriametrics"}, 9999),
+                  pod("wrong-namespace", "default", vm_labels, 9999),
                   pod("outsider", "default", {"app.kubernetes.io/name": "outsider"}, 9999),
                   pod("gateway-proxy", "gateway", {
                       "gateway.envoyproxy.io/owning-gateway-name": "household",
@@ -193,6 +210,8 @@ in
             cluster.wait_until_succeeds(f"{kubectl} get --raw=/readyz", timeout=300)
             cluster.succeed(f"{kubectl} create namespace media")
             cluster.succeed(f"{kubectl} create namespace gateway")
+            cluster.succeed(f"{kubectl} create namespace monitoring")
+            cluster.wait_until_succeeds(f"{kubectl} get serviceaccount default --namespace monitoring", timeout=60)
             cluster.wait_until_succeeds(f"{kubectl} get serviceaccount default --namespace media", timeout=60)
             cluster.wait_until_succeeds(f"{kubectl} get serviceaccount default --namespace gateway", timeout=60)
             cluster.succeed(f"{kubectl} apply -f ${inputs}/stand-ins.json")
@@ -227,13 +246,13 @@ in
 
             with subtest("the Gateway proxy and each declared client reach their apps"):
                 for server, clients in declared.items():
-                    for client in ["gateway-proxy"] + clients:
+                    for client in clients:
                         cluster.wait_until_succeeds(reach(client, server), timeout=60)
                         print(f"EVIDENCE admitted {client} -> {server}:{servers[server]}")
 
             with subtest("every other pod, in media or elsewhere, is refused"):
                 for server, clients in declared.items():
-                    for client in sorted(set(names) - set(clients) - {"gateway-proxy", server}):
+                    for client in sorted(set(names) - set(clients) - {server}):
                         cluster.fail(reach(client, server))
                         print(f"EVIDENCE refused {client} -> {server}:{servers[server]}")
 

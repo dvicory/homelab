@@ -162,6 +162,14 @@ in
                 assert basic == "401", basic
                 print("EVIDENCE the managed file seeded native initial admin credentials without a CLI reset; private form sign-in works and basic auth stays off")
 
+            with subtest("the administrator can open the provisioned media dashboard"):
+                media = json.loads(machine.wait_until_succeeds(
+                    f"curl -sf -H 'Cookie: {cookie}' http://127.0.0.1:3000/api/dashboards/uid/homelab-media",
+                    timeout=60,
+                ))["dashboard"]
+                assert media["panels"] and not media["editable"]
+                assert all(p["datasource"]["uid"] == "victoriametrics" for p in media["panels"])
+
             with subtest("Grafana manages a real external Alertmanager silence"):
                 machine.wait_until_succeeds(f"{kubectl} rollout status deployment/alertmanager --timeout=30s", timeout=300)
                 endpoint = "http://127.0.0.1:3000/api/alertmanager/alertmanager/api/v2/silences"

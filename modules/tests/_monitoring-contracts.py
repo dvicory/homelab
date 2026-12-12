@@ -95,12 +95,16 @@ def verified_kubelet_job(job):
     )
 
 
+monitoring_apps = {"monitoring", "monitoring-retained", "media-acquisition"}
 checks = dict(inputs["hostChecks"])
 checks.update({
     "a non-monitoring Application syncs at wave 5 or later, where a degraded monitoring child could block it":
-        all(name in ("monitoring", "monitoring-retained") or wave(app) < 5 for name, app in applications.items()),
+        all(name in monitoring_apps or wave(app) < 5 for name, app in applications.items()),
     "a monitoring Application syncs before wave 5":
-        all(wave(applications[name]) >= 5 for name in ("monitoring", "monitoring-retained")),
+        all(wave(applications[name]) >= 5 for name in monitoring_apps),
+    "the collector cannot scrape the media service without app credentials":
+        next(job for job in scrape_jobs if job["job_name"] == "media-acquisition") == {
+            "job_name": "media-acquisition", "static_configs": [{"targets": ["media-acquisition.media.svc:9090"]}]},
     "endpoint probes do not match published HTTP routes": sorted(probed_routes) == sorted(published_routes),
     "a scrape job has no TelemetrySourceDown alert": job_names <= source_down_jobs,
     "a Watchdog core source is not scraped": {"kubelet", "cadvisor", "kube-state-metrics", "host-node"} <= job_names,

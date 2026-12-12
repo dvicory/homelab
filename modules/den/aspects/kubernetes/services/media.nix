@@ -84,6 +84,7 @@ in
           seerrHelper."app.kubernetes.io/name" = "media-config-seerr";
           seerr = appPods seerr.service;
           prowlarr = appPods prowlarr.service;
+          acquisition = appPods "media-acquisition";
         };
         arrClients = map (instance: appPods instance.service) arrInstances;
         # Who calls whom, from the media configuration:
@@ -92,6 +93,7 @@ in
         # - Seerr and its helper use the Arr instances that have a Seerr role.
         # - Every Arr instance searches through Prowlarr and sends downloads
         #   to SABnzbd.
+        # - The acquisition collector reads each native API inside media.
         loginlessApps =
           map (instance: {
             inherit (instance) service port;
@@ -123,7 +125,7 @@ in
             && (route.auth != "admin-gateway" || route.sameNamespaceIngress)
           ) routes
         );
-        ingressPolicy = app: {
+        ingressPolicy = app: from: {
           apiVersion = "networking.k8s.io/v1";
           kind = "NetworkPolicy";
           metadata = {
@@ -135,7 +137,7 @@ in
             policyTypes = [ "Ingress" ];
             ingress = [
               {
-                from = map (labels: { podSelector.matchLabels = labels; }) app.consumers;
+                inherit from;
                 ports = [
                   {
                     protocol = "TCP";
@@ -289,6 +291,9 @@ in
       ) stateKeys) "Media instance state mappings may not reuse shared or fixed media claims.";
       assert lib.assertMsg sharedDataDeclared
         "Every media instance must declare its shared writable /data path.";
+      assert lib.assertMsg (lib.all (
+        route: route.namespace != "media" || route.service != "media-acquisition"
+      ) (builtins.attrValues routes)) "Media acquisition metrics must not be routed through the Gateway.";
       assert lib.assertMsg (openLoginlessRoutes == [ ])
         "Routes to media apps without their own login must use auth = \"admin-gateway\" and sameNamespaceIngress = false: ${lib.concatStringsSep ", " openLoginlessRoutes}";
       assert lib.assertMsg (
@@ -339,7 +344,30 @@ in
           media-ingress = {
             namespace = "media";
             annotations."argocd.argoproj.io/sync-wave" = "0";
-            objects = map ingressPolicy loginlessApps;
+            objects =
+              map (
+                app:
+                ingressPolicy app (
+                  map (labels: { podSelector.matchLabels = labels; }) (app.consumers ++ [ clients.acquisition ])
+                )
+              ) loginlessApps
+              ++ [
+                (ingressPolicy
+                  {
+                    service = "media-acquisition";
+                    port = 9090;
+                  }
+                  [
+                    {
+                      namespaceSelector.matchLabels."kubernetes.io/metadata.name" = "monitoring";
+                      podSelector.matchLabels = {
+                        "app.kubernetes.io/name" = "victoriametrics";
+                        "app.kubernetes.io/part-of" = "monitoring";
+                      };
+                    }
+                  ]
+                )
+              ];
           };
           media-storage = {
             namespace = "media";

@@ -480,7 +480,9 @@ def main():
     provisioner = one(pods["jellyfin"]["initContainers"], "name", "provision")
     jellarr_pod = fixture["jellarrPod"]
     jellarr_bootstrap = one(jellarr_pod["initContainers"], "name", "bootstrap")
-    for container in (*apps.values(), configarr, initial_configure, configure, periodic_configure, provisioner, jellarr_bootstrap):
+    collector_pod = pod("media-acquisition", "Deployment-media-acquisition.yaml")
+    collector, = collector_pod["containers"]
+    for container in (*apps.values(), collector, configarr, initial_configure, configure, periodic_configure, provisioner, jellarr_bootstrap):
         require("@sha256:" in container["image"], "native scenario requires digest-pinned images")
     identities = {}
     for app, container in apps.items():
@@ -701,6 +703,33 @@ for name in ['seerr-drift-inputs', 'seerr-failure-secrets']:
             ready(request, ports["sabnzbd"], "/api?" + urlencode({"mode": "version", "output": "json", "apikey": runtime["SABNZBD_API_KEY"]}))
             daemon_identity(docker, containers["sabnzbd"], "SABnzbd.py", identities["sabnzbd"])
             sab_config = request(ports["sabnzbd"], sab_query)["config"]
+            # Exercise the rendered collector inside the isolated app network,
+            # before Configarr adds a download client or any imports exist.
+            run("collector", collector["image"], *security_options(collector_pod, collector),
+                "--network-alias", "media-acquisition.media.svc", "--entrypoint", collector["command"][0],
+                argv=collector["command"][1:], detached=True,
+                environment={item["name"]: runtime[item["valueFrom"]["secretKeyRef"]["key"]] for item in collector["env"]})
+            metrics = ready(partial(request, binary=True), "media-acquisition.media.svc:9090", "/metrics").decode()
+            samples = set(metrics.splitlines())
+            for app in ("radarr", "sonarr", "prowlarr", "sabnzbd"):
+                labels = f'{{app="{app}",instance_name="{app}"}}'
+                require(f"homelab_media_source_up{labels} 1" in samples, f"{app} acquisition scrape failed")
+                if app in ("radarr", "sonarr"):
+                    for state in ("pending", "blocked"):
+                        require(f"homelab_media_import_{state}{labels} 0" in samples, f"{app} empty import queue misreported")
+                if app != "sabnzbd":
+                    require(f"homelab_media_indexer_unavailable{labels} 0" in samples, f"{app} unconfigured indexer reported down")
+            require(not any(value in metrics for value in runtime.values()), "acquisition scrape exposed credentials")
+            def sab_action(mode):
+                request(ports["sabnzbd"], "/api?" + urlencode({"mode": mode, "output": "json", "apikey": runtime["SABNZBD_API_KEY"]}))
+
+            sab_action("pause")
+            try:
+                paused = request("media-acquisition.media.svc:9090", "/metrics", binary=True)
+                require(b'homelab_media_download_paused{app="sabnzbd",instance_name="sabnzbd"} 1' in paused.splitlines(),
+                        "SAB pause not reflected in acquisition metrics")
+            finally:
+                sab_action("resume")
             require(sab_config["misc"]["download_dir"] == "/data/downloads/usenet/incomplete" and sab_config["misc"]["complete_dir"] == "/data/downloads/usenet/complete", "SAB native data paths differ")
             completed_downloads = {}
             for app in ("radarr", "sonarr"):

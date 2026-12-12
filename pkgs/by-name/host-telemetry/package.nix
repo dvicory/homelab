@@ -9,7 +9,7 @@ in
 runCommand "host-telemetry"
   {
     meta = {
-      description = "Write ZFS and SMART status as node_exporter textfile metrics";
+      description = "Write ZFS, SMART and Jellyfin status as node_exporter textfile metrics";
       mainProgram = "host-telemetry";
       platforms = lib.platforms.linux;
     };
@@ -17,6 +17,7 @@ runCommand "host-telemetry"
       cp -r ${./.} source
       chmod -R u+w source
       cd source
+      export ACCELERATION_CHECK=${../../../docs/operations/jellyfin-acceleration-check.sh}
       python3 -W error::ResourceWarning test_host_telemetry.py
       touch $out
     '';

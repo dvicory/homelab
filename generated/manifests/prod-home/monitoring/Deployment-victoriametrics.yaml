@@ -22,7 +22,7 @@ spec:
   template:
     metadata:
       annotations:
-        checksum/configMaps: 86d3d0c9f6afa4a2ba0e1bca79aa7b1d0a66ac72cf91a202687dffe8d70f71d9
+        checksum/configMaps: bc89f0683ffe896ebda408d65d98848a11e373893b545aba22b622a1ea8d4155
       labels:
         app.kubernetes.io/controller: main
         app.kubernetes.io/instance: victoriametrics

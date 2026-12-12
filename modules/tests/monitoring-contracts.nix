@@ -32,6 +32,8 @@ let
           "host-telemetry-node-exporter"
           "host-telemetry-zpool-status"
           "host-telemetry-smart-status"
+          "host-telemetry-jellyfin-acceleration"
+          "host-telemetry-jellyfin-cache"
         ];
   };
 in

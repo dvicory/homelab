@@ -3,8 +3,12 @@
 discovery cases. Fake zpool, smartctl and lsblk commands exercise real command
 handling, selection, exit statuses and atomic replacement without device reads."""
 
+import contextlib
+import io
 import json
 import os
+import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -466,6 +470,106 @@ class SmartTest(unittest.TestCase):
         self.assertEqual(missing, host_telemetry.COLLECTION_FAILED)
         self.assertEqual(os.stat(self.output).st_mtime, mtime)
         self.assertEqual(os.listdir(self.env.output_dir), ["smart.prom"])
+
+
+class JellyfinTest(unittest.TestCase):
+    def setUp(self):
+        self.env = Environment()
+        self.addCleanup(self.env.close)
+        self.output = os.path.join(self.env.output_dir, "status.prom")
+        self.check = os.environ.get("ACCELERATION_CHECK", os.path.join(
+            HERE, "../../../docs/operations/jellyfin-acceleration-check.sh"))
+        environment = mock.patch.dict(os.environ, COMPUTE_PROJECT="compute", COMPUTE_INSTANCE="compute-1",
+                                      PATH=self.env.dir + os.pathsep + os.environ["PATH"])
+        environment.start()
+        self.addCleanup(environment.stop)
+
+    def collect(self, source):
+        args = ["jellyfin-" + source, "--output", self.output]
+        if source == "acceleration":
+            args += ["--check", self.check]
+        with contextlib.redirect_stderr(io.StringIO()) as journal:
+            result = host_telemetry.main(args)
+        self.assertNotIn("private", journal.getvalue())
+        return result
+
+    def assert_stale(self, source):
+        before = read(self.output)
+        os.utime(self.output, (100, 100))
+        self.assertEqual(self.collect(source), host_telemetry.COLLECTION_FAILED)
+        self.assertEqual(read(self.output), before)
+        self.assertEqual(os.stat(self.output).st_mtime, 100)
+
+    def test_passive_probe_and_transport_failure(self):
+        # Exercise the real in-container shell against a harmless character
+        # device. No Incus, GPU, real configuration, or ffmpeg involved.
+        for name, body in {
+            "incus": r'''
+                echo private >&2
+                case "$*" in *"exec local:compute-1 "*) ;; *) exit 1 ;; esac
+                case "$*" in
+                  *"get configmap "*) printf '{"encoding":{"hardwareAccelerationType":"%s"}}' "$MODE" ;;
+                  *"exec deployment/jellyfin "*)
+                    [ "$MODE" = qsv ] && [ "$PROBE" != failed ] || exit 1
+                    while [ "$1" != "-c" ] || [ "$2" = jellyfin ]; do shift || exit 1; done
+                    sh -c "$2" sh /dev/null "$FAKE_BIN"
+                    ;;
+                  *) exit 1 ;;
+                esac''',
+            "stat": 'echo "506 660"',
+            "id": 'echo "751 506"',
+            "vainfo": '''if [ "$PROBE" = fallback ]; then
+                    echo "iHD initialization failed" >&2
+                    echo "Driver version: i965"
+                    echo VAEntrypointEncSlice
+                    exit 0
+                fi
+                echo "Driver version: private iHD"
+                [ "$PROBE" = usable ] && echo VAEntrypointEncSlice
+                exit 0''',
+        }.items():
+            path = os.path.join(self.env.dir, name)
+            with open(path, "w") as script:
+                script.write("#!" + shutil.which("bash") + "\n" + body + "\n")
+            os.chmod(path, 0o755)
+        os.environ.update(FAKE_BIN=self.env.dir, MODE="qsv", PROBE="usable")
+        required = "homelab_jellyfin_acceleration_required"
+        usable = "homelab_jellyfin_acceleration_usable"
+        self.assertEqual(self.collect("acceleration"), 0)
+        self.assertEqual(parse(self.output), {required: 1, usable: 1})
+        for probe in ("degraded", "fallback"):
+            os.environ["PROBE"] = probe
+            self.assertEqual(self.collect("acceleration"), 0)
+            self.assertEqual(parse(self.output), {required: 1, usable: 0})
+        os.environ["PROBE"] = "failed"
+        self.assert_stale("acceleration")
+        os.environ["MODE"] = "private"
+        self.assert_stale("acceleration")
+        os.environ["MODE"] = "none"
+        self.assertEqual(self.collect("acceleration"), 0)
+        self.assertEqual(parse(self.output), {required: 0})
+
+    def test_cache_volume_identity_and_freshness(self):
+        pod = {"metadata": {"uid": "current"}, "spec": {
+            "nodeName": "compute-1", "volumes": [{"name": "cache", "emptyDir": {}}],
+            "containers": [{"name": "jellyfin", "volumeMounts": [{"name": "cache", "mountPath": "/cache"}]}],
+        }}
+        volume = {"name": "cache", "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "usedBytes": 42}
+        stats = {"podRef": {"uid": "current"}, "volume": [volume],
+                 "containers": [{"rootfs": {"usedBytes": 123}}], "ephemeral-storage": {"usedBytes": 456}}
+        summary = {"pods": [{"podRef": {"uid": "old"}, "volume": [dict(volume, usedBytes=999)]}, stats]}
+        with mock.patch.object(host_telemetry, "jellyfin_command") as command:
+            command.side_effect = lambda *args: json.dumps(summary if "--raw" in args else {"items": [pod]})
+            self.assertEqual(self.collect("cache"), 0)
+            self.assertEqual(parse(self.output), {"homelab_jellyfin_cache_bytes": 42})
+            for change in ({"name": "config"}, {"usedBytes": -1}, {"usedBytes": None},
+                           {"time": "2000-01-01T00:00:00Z"}):
+                with mock.patch.dict(volume, change):
+                    self.assert_stale("cache")
+            del stats["volume"]
+            self.assert_stale("cache")
+            command.side_effect = subprocess.TimeoutExpired("private", 25)
+            self.assert_stale("cache")
 
 
 if __name__ == "__main__":
