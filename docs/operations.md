@@ -323,6 +323,95 @@ Once the new or replacement guest is Running, bootstrap it as root:
 ./bootstrap-bundle/bin/household-bootstrap-host /etc/homelab/compute.json --confirm compute-1
 ```
 
+## Private Dependency-Track
+
+### Trace a package or check stale counts
+
+In **Component Details → Properties**, look for `homelab` → `included-through`.
+The chain-link menu opens pinned sources for `environment.systemPackages`
+and `systemd.package`. **Nix packages** lists builds; **Contents scan**
+can include declarations for code that never runs.
+
+A failed refresh leaves the last good inventory visible. On the guest:
+
+```sh
+journalctl -u dependency-track-sync.service -n 50 --no-pager
+dependency-track-sync status --state-dir /srv/state/dependency-track-evidence
+```
+
+If the import failed, check the latest `main` inventory, artifact
+expiry and credentials. If individual findings appear but totals
+are zero, check feed completion, then refresh portfolio metrics.
+
+For an intentional removal or rename, verify the replacement first.
+Add the missing `source.id` to `retiredTargetIds` and remove it from
+`targetIds` if listed. Remove the approval once status shows `retired`.
+This deactivates projects without deleting their history.
+
+### Enroll a new instance
+
+1. Use encrypted storage and a trusted network: readiness gates do
+   not prevent direct Pod-IP access. Select a verified `main`
+   release of `kanidm-provision` with public-client support.
+2. Select `kubernetes.services.dependency-track` with `privateAccess=true`
+   and `workloads.dependency-track-sync.compute-guest` on the same guest.
+   Set `apiUrl` to `http://127.0.0.1:1022` and `onCalendar=null`.
+   Use `databasePhase=bootstrap` **only for an empty instance**.
+   Keep the generated encrypted database and administrator credentials.
+3. Switch to `databasePhase=restore`. Private routes require
+   `identity.phase=normal`. Confirm Kanidm administrator login and
+   rejection of the default password. If the API has no ready endpoint,
+   check `journalctl -u dependency-track-access-policy.service` on the guest.
+   Group removal blocks new logins, not existing sessions.
+4. Keep only NVD and OSV Go enabled. To restore that policy,
+   run these commands in separate terminals with a mode-0600
+   administrator session file, not the import key:
+
+   ```sh
+   kubectl -n dependency-track port-forward --address 127.0.0.1 service/dependency-track-api 18080:8080
+   dependency-track-sync configure --api-url http://127.0.0.1:18080 --admin-session-file "$DT_ADMIN_SESSION_FILE"
+   ```
+
+5. Drain work and take a recovery point. Set `initialMirror=true`
+   with `advisoryRefresh=false`. Wait for each mirror, including its
+   metrics step, to reach `COMPLETED`. If NVD fails or its state is
+   uncertain, stop and assess recovery before retrying. Do not edit
+   its watermarks. Set `initialMirror=false` before importing.
+6. Give a dedicated team only `VIEW_PORTFOLIO`, `PORTFOLIO_MANAGEMENT`
+   and `BOM_UPLOAD`. These grants cover the entire instance. Enroll
+   its API key and a read-only GitHub token through agenix as
+   `dependency-track--dependency-track-sync--api-key.age` and
+   `dependency-track--dependency-track-sync--github-token.age`.
+   Enable `automaticInventory` and start `dependency-track-sync.service`.
+   The default scope includes desired hosts and referenced images;
+   select exported packages separately.
+7. Run project analyses sequentially. Request
+   `GET /api/v1/metrics/portfolio/refresh` and wait for completion.
+   Verify counts before enabling `advisoryRefresh` and the daily timer.
+
+### Back up and restore
+
+1. Record and suspend automated Argo sync for **both** `apps` and
+   `dependency-track` as in [Homarr recovery](operations/homarr.md#full-portable-capture).
+   Stop the importer timer and service. Scale the API and PostgreSQL
+   Deployments to zero, in that order. Wait for all writers to exit.
+2. Capture the encrypted credentials and all three retained directories
+   together. Preserve mode `0700` and numeric ownership:
+   `dependency-track-postgres` (70:70), `dependency-track-api` (1000:0)
+   and `dependency-track-evidence` (705:705). Monitor space: evidence
+   is not pruned automatically.
+3. For recovery, restore that set on encrypted storage before rebuilding
+   compute. Reattach the existing claims. Never use `bootstrap` to
+   repair missing state. Keep the PostgreSQL 18 data and the exact API
+   keyset under `/data/.dependency-track/keys`. A different valid
+   keyset can pass startup but fail to decrypt secrets.
+4. Start PostgreSQL before the API. Verify login, access policy,
+   a fresh import and inclusion paths. Test any stored secret
+   through its consumer before resuming Argo and the importer timer.
+
+Upgrade the API and frontend together. Treat PostgreSQL major or
+image-variant changes as migrations, not automatic image updates.
+
 ## Verify
 
 With `KUBECONFIG` selecting the guest's cluster:
