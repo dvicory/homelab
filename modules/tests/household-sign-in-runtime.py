@@ -466,6 +466,7 @@ def main():
         (jellarr / path).mkdir(parents=True)
     (jellarr / "config/config.yml").write_text(jellarr_data["config.yml"])
     (jellarr / "config/bootstrap.mjs").write_text(jellarr_data["bootstrap.mjs"])
+    (jellarr / "config/jellarr.mjs").write_text(jellarr_data["jellarr.mjs"])
     run("chmod", "-R", "a+rX", str(jellarr / "config"))
     run("chown", "751:751", str(jellarr / "run"))
     bootstrap = container(jellarr_pod, "bootstrap", init=True)
@@ -481,7 +482,9 @@ def main():
             "-v", f"{jellarr}/config:/config:ro", "-v", f"{jf}/secrets/password:/run/secrets/password:ro",
             "-v", f"{pod_run}:/run/jellarr", "--entrypoint", bootstrap["command"][0], bootstrap["image"], *bootstrap["args"])
         result = run("docker", "run", "--rm", "--network", "household", "--user", uid,
-                     "-v", f"{jellarr}/config:/config:ro", "-v", f"{pod_run}:/run/jellarr:ro", main_container["image"])
+                     *environment(main_container), "-v", f"{jellarr}/config:/config:ro",
+                     "-v", f"{pod_run}:/run/jellarr:ro", "--entrypoint", main_container["command"][0],
+                     main_container["image"], *main_container["args"])
         lines = [line for line in result.stdout.splitlines() if "plugin" in line]
         evidence(f"jellarr-{label}", lines)
         return lines

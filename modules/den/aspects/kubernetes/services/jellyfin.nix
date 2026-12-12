@@ -245,6 +245,94 @@ in
           }
         ];
       };
+      # Jellarr f94c24f accepts only pathInfos and creates missing libraries.
+      # Keep it as the sole creator; extend its one-shot run with the one
+      # library option its strict schema cannot express.
+      enableRealtimeMonitor = "true";
+      # Fail the Job rather than automatically retrying a partially saved repair.
+      incompleteDiscoveryExit = 42;
+      jellarrData = {
+        "config.yml" = jellarrConfig;
+        "bootstrap.mjs" = bootstrapScript;
+        "jellarr.mjs" = ''
+          import { execFileSync } from "node:child_process";
+          import fs from "node:fs";
+
+          execFileSync("/bin/jellarr", { stdio: "inherit" });
+
+          const config = JSON.parse(fs.readFileSync("/config/config.yml", "utf8"));
+          const enabled = JSON.parse(process.env.ENABLE_REALTIME_MONITOR);
+          const key = fs.readFileSync("/run/jellarr/api-key", "utf8").trim();
+          async function request(path, options = {}) {
+            const response = await fetch(config.base_url + path, {
+              headers: {
+                "Content-Type": "application/json",
+                Authorization: 'MediaBrowser Client="jellarr", Device="cli", DeviceId="jellarr", Version="0.1.0", Token="' + key + '"',
+              },
+              ...options,
+            });
+            if (!response.ok) throw new Error(path + " failed: " + response.status);
+            if (response.status !== 204) return response.json();
+          }
+
+          // Library creation starts an asynchronous scan. It can take its
+          // watcher snapshot between two option writes. Serialize the repair
+          // with that scan, under the Job's deadline, without cancelling it.
+          for (;;) {
+            // Re-read after waiting: preserve edits made while a scan ran.
+            const folders = await request("/Library/VirtualFolders");
+            const managed = config.library.virtualFolders.map(({ name, collectionType, libraryOptions }) => {
+              const matches = folders.filter(folder => folder.Name === name);
+              const folder = matches[0];
+              if (matches.length !== 1 || !folder.ItemId || !folder.LibraryOptions ||
+                  folder.CollectionType !== collectionType ||
+                  folder.Locations.length !== libraryOptions.pathInfos.length ||
+                  !libraryOptions.pathInfos.every(({ path }) => folder.Locations.includes(path))) {
+                throw new Error("Expected a unique Jellarr library with declared type and paths: " + name);
+              }
+              return folder;
+            });
+            const drift = managed.filter(folder => folder.LibraryOptions.EnableRealtimeMonitor !== enabled);
+            const tasks = await request("/ScheduledTasks");
+            const scan = tasks.find(task => task.Key === "RefreshLibrary");
+            if (scan.State === "Running") {
+              await new Promise(resolve => setTimeout(resolve, 5000));
+              continue;
+            }
+            if (scan.State !== "Idle") throw new Error("Library scan is not available");
+            // A rejected start leaves the *previous* successful result intact.
+            // Every one-shot run must witness a new scan, even on retry.
+            try {
+              for (const { ItemId, LibraryOptions } of drift) {
+                await request("/Library/VirtualFolders/LibraryOptions", {
+                  method: "POST",
+                  body: JSON.stringify({ Id: ItemId, LibraryOptions: { ...LibraryOptions, EnableRealtimeMonitor: enabled } }),
+                });
+              }
+              // A 204 only acknowledges the request. Take the baseline after
+              // the writes so an intervening scan cannot count as our repair.
+              const taskPath = "/ScheduledTasks/" + scan.Id;
+              const before = await request(taskPath);
+              if (before.State !== "Idle") throw new Error("Library scan started during repair");
+              await request("/ScheduledTasks/Running/" + scan.Id, { method: "POST" });
+              for (;;) {
+                const current = await request(taskPath);
+                const result = current.LastExecutionResult;
+                if (current.State === "Idle" && result?.EndTimeUtc &&
+                    result.EndTimeUtc !== before.LastExecutionResult?.EndTimeUtc) {
+                  if (result.Status !== "Completed") throw new Error("Library scan did not complete successfully");
+                  break;
+                }
+                await new Promise(resolve => setTimeout(resolve, 5000));
+              }
+            } catch (error) {
+              console.error("Discovery update incomplete. Check libraries and run Scan Media Library before retrying.", error.message);
+              process.exitCode = ${toString incompleteDiscoveryExit};
+            }
+            break;
+          }
+        '';
+      };
       bootstrapScript = ''
         import fs from "node:fs";
 
@@ -782,10 +870,7 @@ in
               inherit namespace;
               annotations."homelab.danielvicory/helper-image" = jellarrImage;
             };
-            data = {
-              "config.yml" = jellarrConfig;
-              "bootstrap.mjs" = bootstrapScript;
-            };
+            data = jellarrData;
           }
           {
             apiVersion = "batch/v1";
@@ -797,12 +882,24 @@ in
               annotations = {
                 "argocd.argoproj.io/hook" = "PostSync";
                 "argocd.argoproj.io/hook-delete-policy" = "BeforeHookCreation";
-                "homelab.danielvicory/jellarr-config" = builtins.hashString "sha256" jellarrConfig;
+                "homelab.danielvicory/jellarr-config" = builtins.hashString "sha256" (
+                  builtins.toJSON { inherit enableRealtimeMonitor jellarrData; }
+                );
               };
             };
             spec = {
               backoffLimit = 4;
               activeDeadlineSeconds = 600;
+              podFailurePolicy.rules = [
+                {
+                  action = "FailJob";
+                  onExitCodes = {
+                    containerName = "jellarr";
+                    operator = "In";
+                    values = [ incompleteDiscoveryExit ];
+                  };
+                }
+              ];
               template = {
                 metadata.labels = configurationLabels;
                 spec = {
@@ -866,6 +963,14 @@ in
                       name = "jellarr";
                       image = jellarrImage;
                       imagePullPolicy = "IfNotPresent";
+                      command = [ "node" ];
+                      args = [ "/config/jellarr.mjs" ];
+                      env = [
+                        {
+                          name = "ENABLE_REALTIME_MONITOR";
+                          value = enableRealtimeMonitor;
+                        }
+                      ];
                       resources = {
                         requests = {
                           cpu = "10m";

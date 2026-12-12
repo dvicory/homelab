@@ -4,7 +4,7 @@ metadata:
   annotations:
     argocd.argoproj.io/hook: PostSync
     argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
-    homelab.danielvicory/jellarr-config: a9b46c7b84daf11c9094a906bbfd445330e37f865896742c587c9487e77a882f
+    homelab.danielvicory/jellarr-config: 2678a21f5e0dc6cdecbe1715f2601c31bfc1fb3bd2e3b0501858b41c3fd1d4b8
   labels:
     app.kubernetes.io/instance: jellyfin-configuration
     app.kubernetes.io/name: jellarr
@@ -13,6 +13,14 @@ metadata:
 spec:
   activeDeadlineSeconds: 600
   backoffLimit: 4
+  podFailurePolicy:
+    rules:
+      - action: FailJob
+        onExitCodes:
+          containerName: jellarr
+          operator: In
+          values:
+            - 42
   template:
     metadata:
       labels:
@@ -21,7 +29,14 @@ spec:
     spec:
       automountServiceAccountToken: false
       containers:
-        - image: ghcr.io/dvicory/homelab/jellarr@sha256:ad2cb13fc89dc1dfe9e9d6713dc23f2e7edcd4ccff1bf3fea5f21d5b89bd2be9
+        - args:
+            - /config/jellarr.mjs
+          command:
+            - node
+          env:
+            - name: ENABLE_REALTIME_MONITOR
+              value: "true"
+          image: ghcr.io/dvicory/homelab/jellarr@sha256:ad2cb13fc89dc1dfe9e9d6713dc23f2e7edcd4ccff1bf3fea5f21d5b89bd2be9
           imagePullPolicy: IfNotPresent
           name: jellarr
           resources:

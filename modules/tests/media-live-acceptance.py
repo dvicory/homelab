@@ -97,13 +97,16 @@ def pod(group, name):
     return manifest(group, name)["spec"]["template"]["spec"]
 
 
-def request_from_container(docker, client, endpoint, path, *, key=None, method="GET", body=None, jellyfin=False, binary=False):
+def request_from_container(docker, client, endpoint, path, *, key=None, method="GET", body=None,
+                           jellyfin=False, binary=False, session=None, device="fixture"):
     headers = {"Content-Type": "application/json"}
+    if session and "cookie" in session:
+        headers["Cookie"] = session["cookie"]
     if key:
         headers["X-Api-Key"] = key
     if jellyfin:
         headers["Authorization"] = (
-            'MediaBrowser Client="homelab-acceptance", Device="Fixture", DeviceId="fixture", Version="1"'
+            f'MediaBrowser Client="homelab-acceptance", Device="Fixture", DeviceId="{device}", Version="1"'
             + (f', Token="{key}"' if key else "")
         )
         headers.pop("X-Api-Key", None)
@@ -121,7 +124,8 @@ try:
     except HTTPError as error:
         response = error
     with response:
-        print(json.dumps({"status": response.status, "body": base64.b64encode(response.read()).decode()}))
+        print(json.dumps({"status": response.status, "cookie": response.headers.get("Set-Cookie"),
+                          "body": base64.b64encode(response.read()).decode()}))
 except (URLError, OSError):
     print(json.dumps({"transportError": True}))
 ''', json.dumps({"url": f"http://{endpoint}{path}", "headers": headers, "method": method, "body": body})))
@@ -129,6 +133,8 @@ except (URLError, OSError):
         raise OSError("isolated native API transport unavailable")
     if result["status"] >= 400:
         raise HTTPError("http://fixture", result["status"], "native API refused request", {}, None)
+    if session is not None and result.get("cookie"):
+        session["cookie"] = result["cookie"].split(";", 1)[0]
     raw = base64.b64decode(result["body"])
     return raw if binary else (json.loads(raw) if raw else None)
 
@@ -442,6 +448,8 @@ def daemon_identity(docker, container, marker, expected):
 
 
 def main():
+    from media_request import request_media, start_catalog
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--docker-host", required=True, help="explicit local unix:// Docker socket")
     parser.add_argument("--platform", default="linux/amd64", choices=("linux/amd64", "linux/arm64"))
@@ -550,7 +558,8 @@ def main():
                 # Kubernetes volumes do not copy image-directory contents or ownership.
                 return ("--mount", f"type=volume,src={volume},dst={target},volume-subpath={subpath},volume-nocopy" + (",readonly" if readonly else ""))
 
-            def run(name, image, *options, argv=(), environment=None, detached=False, failure=False, timeout=900, diagnostic_secrets=None):
+            def run(name, image, *options, argv=(), environment=None, detached=False, failure=False,
+                    timeout=900, diagnostic_secrets=None, stdin=None):
                 container = network + "-" + name
                 owned_containers.append(container)  # Register before run: timeouts must not orphan containers.
                 parameters = [*docker_prefix, "run", "--name", container, "--platform", args.platform, "--network", network]
@@ -564,7 +573,8 @@ def main():
                 env = {**docker_env, **(environment or {})}
                 for key in environment or {}:
                     parameters += ["-e", key]
-                result = subprocess.run([*parameters, image, *argv], capture_output=True, text=True, timeout=timeout, env=env)
+                result = subprocess.run([*parameters, image, *argv], input=stdin, capture_output=True,
+                                        text=True, timeout=timeout, env=env)
                 require_container_exit(result, failure, name, diagnostic_secrets=diagnostic_secrets)
                 return container
 
@@ -614,11 +624,14 @@ for name in ['seerr-drift-inputs', 'seerr-failure-secrets']:
             copy_text("config/invalid.yml", "radarr: [broken\n")
             copy_text("config/previous-pin.yml", cm["config.yml"].replace(
                 policy_source["templateRevision"], previous_template_revision))
+            catalog_options = start_catalog(root, command, copy_text, run, mount, apps["sabnzbd"]["image"])
             ports, containers = {}, {}
 
             def start(app, port, restart=False):
                 hostname = policy["jellyfin"]["ip"] if app == "jellyfin" else app + ".media.svc"
                 options = [*mount(app, "/app/config" if app == "seerr" else "/config"), "--network-alias", hostname]
+                if app in catalog_options:
+                    options += catalog_options[app]
                 if app in ("radarr", "sonarr", "sabnzbd"):
                     options += mount("data", "/data")
                 if app == "jellyfin":
@@ -1217,7 +1230,44 @@ server.serve_forever()
             require(seerr_api("/settings/public")["initialized"] is False and
                     partial_owner["id"] == 1 and partial_owner["jellyfinUsername"] == administrator,
                     "missing native library must leave the valid first owner claimed but Seerr uninitialized")
-            add_library(libraries[-1])
+            # One drifted library and one absent library. The isolated fixture
+            # has no LDAP server; leave plugin installation to household-sign-in.
+            config = json.loads(fixture["jellarrData"]["config.yml"])
+            config.pop("plugins")
+            copy_text("jellarr-inputs/config.yml", json.dumps(config))
+            copy_text("jellarr-inputs/jellarr.mjs", fixture["jellarrData"]["jellarr.mjs"])
+            jellarr = one(jellarr_pod["containers"], "name", "jellarr")
+            def configure_libraries(label):
+                run("jellarr-" + label, jellarr["image"], *security_options(jellarr_pod, jellarr),
+                    *mount("jellarr-inputs", "/config", True), "-i",
+                    "--tmpfs", "/run/jellarr:uid=751,gid=751,mode=0700,size=1m",
+                    "--entrypoint", jellarr["command"][0],
+                    argv=("-e", '''
+const fs = require("node:fs");
+fs.writeFileSync("/run/jellarr/api-key", fs.readFileSync(0), { mode: 0o400 });
+import(process.argv[1]);
+''', *jellarr["args"]), stdin=jellarr_key + "\n",
+                    environment={item["name"]: item["value"] for item in jellarr["env"]})
+
+            folders = jellyfin("/Library/VirtualFolders", key=owner_token)
+            existing = one(folders, "Name", "Movies")
+            unmanaged = one(folders, "Name", unmanaged_library["name"])["LibraryOptions"]
+            jellyfin("/Library/VirtualFolders/LibraryOptions", "POST", {
+                "Id": existing["ItemId"], "LibraryOptions": {
+                    **existing["LibraryOptions"], "EnableRealtimeMonitor": False, "PreferredMetadataLanguage": "fr",
+                },
+            }, key=owner_token)
+            configure_libraries("repair")
+            folders = jellyfin("/Library/VirtualFolders", key=owner_token)
+            for library in libraries:
+                require(one(folders, "Name", library["name"])["LibraryOptions"]["EnableRealtimeMonitor"],
+                        library["name"] + " lost automatic discovery")
+            repaired = one(folders, "Name", "Movies")
+            require(repaired["ItemId"] == existing["ItemId"] and
+                    repaired["LibraryOptions"]["PreferredMetadataLanguage"] == "fr",
+                    "discovery repair replaced Movies or reset unrelated options")
+            require(one(folders, "Name", unmanaged_library["name"])["LibraryOptions"] == unmanaged,
+                    "managed discovery changed an unrelated library")
             library_ids = verify_libraries()
             reconcile_seerr(initial=True)
             claimed_owner = seerr_api("/auth/me")
@@ -1504,6 +1554,136 @@ console.log(queued);''', waiter_pid)
                 reconcile_seerr(periodic=True)
                 require(seerr_api("/settings/main")["applicationUrl"] == policy["seerr"]["applicationUrl"], "ordinary periodic reconciliation did not restore declared settings")
                 require(verify_seerr() == seerr_baseline, "post-contention reconciliation lost native idempotence")
+
+            # The explicit household requests below may trigger searches. Keep
+            # them after the checks that reconciliation alone never does so.
+            user_token, requested = request_media(
+                ports, request, api, owner_token, seerr_api, seerr_write, policy, require, denied)
+
+            def completed_scan(previous=None):
+                deadline = time.monotonic() + 180
+                while time.monotonic() < deadline:
+                    task = one(jellyfin("/ScheduledTasks", key=owner_token), "Key", "RefreshLibrary")
+                    result = task.get("LastExecutionResult") or {}
+                    if (task["State"] == "Idle" and result.get("Status") == "Completed"
+                            and result["EndTimeUtc"] != previous):
+                        return task
+                    time.sleep(2)
+                raise AssertionError("Jellyfin library scan did not finish before import")
+
+            def import_download(app, title, scan, files):
+                before = completed_scan()
+                record = requested[app]
+                desired = policy["arr"][app]["standard"]
+                require(record["path"].startswith(desired["root"] + "/"),
+                        app + " selected the wrong library")
+                require(not api(app, files), app + " request already has an imported file")
+                # Both importers reject samples and files with no audio track.
+                # A static frame per second and silent AAC keep direct play small.
+                source = f"/data/{app}.mp4"
+                color = "blue" if app == "radarr" else "green"
+                run("encode-" + app, apps["jellyfin"]["image"], *mount("data", "/data"),
+                    "--entrypoint", "/usr/lib/jellyfin-ffmpeg/ffmpeg",
+                    argv=("-nostdin", "-f", "lavfi", "-i", f"color=c={color}:s=1920x1080:r=1:d=610",
+                          "-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono:d=610", "-c:a", "aac",
+                          "-c:v", "libx264", "-preset", "ultrafast", "-threads", "2", source))
+                # Substitute only the provider payload. SAB's native directory
+                # and permission code runs as the real service user.
+                release = title + ".1080p.WEB-DL.H264-Homelab"
+                directory = f'{sab_config["misc"]["complete_dir"]}/{desired["category"]}/{release}'
+                digest = docker("exec", containers["sabnzbd"], "/command/s6-setuidgid", "abc",
+                                "/lsiopy/bin/python", "-c", '''
+import hashlib, shutil, sys
+from pathlib import Path
+sys.path.insert(0, "/app/sabnzbd")
+import sabnzbd.cfg
+from sabnzbd.filesystem import create_all_dirs, set_permissions
+source, directory, permissions, gid = sys.argv[1:]
+sabnzbd.cfg.permissions.set(permissions)
+assert create_all_dirs(directory, apply_permissions=True)
+video = Path(directory) / (Path(directory).name + ".mp4")
+shutil.copyfile(source, video)
+set_permissions(directory)
+assert video.stat().st_gid == int(gid) and video.stat().st_mode & 0o777 == 0o660
+print(hashlib.sha256(video.read_bytes()).hexdigest())
+''', source, directory, str(sab_config["misc"]["permissions"]), str(media_gid))
+                command_id = api(app, "/command", "POST", {"name": scan, "path": directory})["id"]
+                deadline = time.monotonic() + 120
+                while time.monotonic() < deadline:
+                    status = api(app, "/command/" + str(command_id))["status"]
+                    require(status not in ("failed", "aborted", "cancelled"), app + " rejected import")
+                    if status == "completed":
+                        break
+                    time.sleep(1)
+                else:
+                    raise AssertionError(app + " import timed out")
+                imported = api(app, files)
+                require(len(imported) == 1, app + " did not import the requested file")
+                path = imported[0]["path"]
+                require(path.startswith(record["path"] + "/"), app + " imported outside requested directory")
+                path = "/media/" + path.removeprefix("/data/library/")
+                deadline = time.monotonic() + 180
+                while time.monotonic() < deadline:
+                    items = jellyfin("/Items?Recursive=true&Fields=Path&IncludeItemTypes=Movie,Episode",
+                                     key=owner_token)["Items"]
+                    if any(item.get("Path") == path for item in items):
+                        break
+                    time.sleep(2)
+                else:
+                    raise AssertionError("automatic discovery missed " + app + " import")
+                after = one(jellyfin("/ScheduledTasks", key=owner_token), "Key", "RefreshLibrary")
+                require(after["State"] == "Idle" and
+                        after["LastExecutionResult"]["EndTimeUtc"] == before["LastExecutionResult"]["EndTimeUtc"],
+                        "a full library scan overlapped import; watcher-only discovery was not proven")
+                return one(items, "Path", path)["Id"], digest
+
+            # Exercise the repaired watcher before any scheduled recovery.
+            movie = import_download("radarr", "Fixture.Harbor.2024", "DownloadedMoviesScan",
+                                    "/moviefile?movieId=" + str(requested["radarr"]["id"]))
+
+            # Jellyfin 12.1 skips completely empty roots. Prove that its own
+            # periodic scan picks up the first episode, then restore the normal
+            # schedule so a scan cannot stand in for either import watcher.
+            cold = completed_scan()
+            trigger_path = f"/ScheduledTasks/{cold['Id']}/Triggers"
+            interval = one(cold["Triggers"], "Type", "IntervalTrigger")
+            docker("exec", keeper, "/lsiopy/bin/python", "-c", '''
+import os, shutil, sys
+series = "/fixture/data/library/tv/Scan Fixture"
+os.mkdir(series, 0o750)
+os.chown(series, 0, int(sys.argv[1]))
+episode = series + "/Scan Fixture S01E01.mp4"
+shutil.copyfile("/fixture/data/library/movies-ui/Fixture.mp4", episode)
+os.chown(episode, 0, int(sys.argv[1]))
+os.chmod(episode, 0o660)
+''', str(media_gid))
+            jellyfin(trigger_path, "POST", [{**interval, "IntervalTicks": 10_000_000}], key=owner_token)
+            completed_scan(cold["LastExecutionResult"]["EndTimeUtc"])
+            jellyfin(trigger_path, "POST", cold["Triggers"], key=owner_token)
+            episodes = jellyfin("/Items?Recursive=true&Fields=Path&IncludeItemTypes=Episode", key=owner_token)
+            one(episodes["Items"], "Path", "/media/tv/Scan Fixture/Scan Fixture S01E01.mp4")
+
+            episode = import_download("sonarr", "Fixture.Valley.S01E01", "DownloadedEpisodesScan",
+                                      "/episodefile?seriesId=" + str(requested["sonarr"]["id"]))
+
+            def check_playback():
+                visible = request(ports["jellyfin"], "/Items?Recursive=true&IncludeItemTypes=Movie,Episode",
+                                  jellyfin=True, key=user_token, device="household")["Items"]
+                for kind, (item_id, digest) in (("Movie", movie), ("Episode", episode)):
+                    require(one(visible, "Id", item_id)["Type"] == kind, "wrong household media type")
+                    content = request(ports["jellyfin"], f"/Videos/{item_id}/stream.mp4?Static=true",
+                                      jellyfin=True, key=user_token, device="household", binary=True)
+                    require(hashlib.sha256(content).hexdigest() == digest, kind + " playback differs from download")
+
+            check_playback()
+            docker("restart", containers["jellyfin"])
+            ready(request, ports["jellyfin"], "/Users/Public")
+            configure_libraries("repeat")
+            reconcile_configarr(periodic=True, fetch=False)
+            reconcile_seerr(periodic=True)
+            require(verify_seerr() == seerr_baseline, "reconciliation changed request targets")
+            check_playback()
+            print("media-live-acceptance: household movie and episode imported, discovered and streamed before and after restart")
         finally:
             # Register resources before creation; exhaust cleanup even on timeout.
             first_error = sys.exc_info()[1]

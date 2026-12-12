@@ -86,6 +86,31 @@ The directory K3s/kernel VM gate separately proves NetworkPolicy enforcement;
 Docker success cannot prove that boundary. Neither fixture replaces
 owner-approved deployment and real-device household acceptance.
 
+## Library discovery
+
+Jellarr creates Movies (`/media/movies`) and Shows (`/media/tv`). The same
+Job enables **real-time monitoring** on both, including existing libraries.
+It preserves other library options and ignores libraries created separately.
+If a library has an extra folder, the wrong path or the wrong type, correct
+it in Jellyfin before rerunning the Job. Each configuration run waits for
+any active scan to finish, updates only changed options, then starts one
+scan and waits for it to succeed. Even a retry needs a new scan: Jellyfin
+can still show an old success after rejecting a scan request. This runs
+on configuration, not on each download.
+
+If the Job exits with code 42 or hits its ten-minute deadline, check the
+libraries and **Scan Media Library** in Dashboard → Scheduled Tasks.
+Let an active scan finish and correct any reported errors before rerunning
+the Job. A saved option alone does not prove an active watcher.
+
+Import through the shared MergerFS mount. Writes directly to a backing disk
+bypass its filesystem notifications. Events can also be missed during scans
+or while Jellyfin is down. Keep **Scan Media Library** scheduled in Dashboard
+→ Scheduled Tasks (default: every 12 hours). The Job leaves that schedule
+alone. For a missed import, check the file is readable under `/media` and
+run that task once. Check the Jellyfin logs for `Watching directory` on
+both paths or watcher errors if new imports still do not appear.
+
 ## Storage
 
 - `/config` is the retained `jellyfin-config` volume. It holds users,
