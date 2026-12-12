@@ -101,6 +101,8 @@ let
         routes.jellyfin = cluster.routes.jellyfin;
         routes.home = cluster.routes.home;
         settings.kubernetes.services.identity.phase = phase;
+        # The fixture omits both Dependency-Track routes and their OIDC client.
+        settings.kubernetes.services.dependency-track.privateAccess = false;
       };
     in
     identity.k8s-manifests {
