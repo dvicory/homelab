@@ -129,15 +129,22 @@ let
         fi
       done
 
-      # clients.json declares the sole eligible group for each client's scopes
-      # and the name-scoped Secrets that receive its generated credential.
+      # clients.json declares the sole eligible group for each client's scopes.
+      # Only confidential clients have name-scoped Secret publication targets.
       client_count=$(jq -er 'length' /desired/clients.json)
       : > secret-data.json
       for ((index = 0; index < client_count; index++)); do
         jq -e --argjson index "$index" '.[$index]' /desired/clients.json > client-spec.json
         client=$(jq -er '.name | select(test("^[a-z0-9_-]+$"))' client-spec.json)
+        public=$(jq -er 'if has("public") then .public | select(type == "boolean") | tostring else "false" end' client-spec.json)
         printf '%s' '{"attrs":{"oauth2_strict_redirect_uri":["true"]}}' > request.json
         api PATCH "/v1/oauth2/$client" --data-binary @request.json
+
+        # Only confidential clients participate in the shared Secret apply.
+        if [[ "$public" == true ]]; then
+          jq -e '.secrets == []' client-spec.json > /dev/null
+          continue
+        fi
 
         # Unpatched Kanidm generates this secret; the Job is its only Kubernetes
         # publisher. Never put a configured basicSecretFile into the state.
@@ -154,7 +161,7 @@ let
       jq -s '{apiVersion:"v1",kind:"List",items:
         (group_by([.metadata.namespace,.metadata.name])
         | map(.[0] + {data:(map(.data) | add)}))}' secret-data.json > client-secret.json
-      if (( client_count > 0 )) && ! kubectl apply --server-side --field-manager=identity-provisioner -f client-secret.json > secret-publish.log 2>&1; then
+      if [[ -s secret-data.json ]] && ! kubectl apply --server-side --field-manager=identity-provisioner -f client-secret.json > secret-publish.log 2>&1; then
         echo 'Kanidm client Secret publication failed (credential-bearing diagnostics withheld)' >&2
         exit 1
       fi
