@@ -101,6 +101,11 @@ in
       routeUrls =
         route:
         map (hostname: "https://${hostname}${lib.removeSuffix "/" route.pathPrefix}") route.hostnames;
+      dependencyTrackApiRoute = routes.dependency-track-api;
+      dependencyTrackActive = (import ./_dependency-track.nix { inherit lib; }).active {
+        inherit config routes;
+        inherit (cluster.settings.kubernetes) services;
+      };
       gatewaySecret = name: {
         namespace = "gateway";
         name = "oidc-${name}";
@@ -111,6 +116,9 @@ in
         lib.mapAttrsToList (_: app: lib.nameValuePair app.routeKey app) config.oidcClients
       );
       clients =
+        assert lib.assertMsg (
+          (config.oidcClients ? dependency-track) == dependencyTrackActive
+        ) "Dependency-Track sign-in requires private access, restored state and normal identity";
         assert lib.assertMsg (
           lib.length (lib.unique (map (app: app.clientID) (lib.attrValues config.oidcClients)))
           == lib.length (lib.attrValues config.oidcClients)
@@ -298,6 +306,25 @@ in
       );
       provisioning = selected.artifacts.kanidm-provision-image;
       provisioningImage = "${provisioning.repository}@${provisioning.digest}";
+      provisioningSourceMatches =
+        assert lib.assertMsg
+          (
+            builtins.match "[0-9a-f]{40}" (selected.sourceSha or "") != null
+            && builtins.match "sha256-[A-Za-z0-9+/]{43}=" (selected.sourceNarHash or "") != null
+          )
+          "Private Dependency-Track requires a verified helper receipt with full sourceSha and sourceNarHash";
+        let
+          source = builtins.fetchTree {
+            type = "github";
+            owner = "dvicory";
+            repo = "homelab";
+            rev = selected.sourceSha;
+            narHash = selected.sourceNarHash;
+          };
+          wrapper = "/pkgs/by-name/kanidm-provision-image/package.nix";
+        in
+        builtins.hashFile "sha256" (source.outPath + wrapper)
+        == builtins.hashFile "sha256" (inputs.self + wrapper);
       registry = flakeConfig.den.users.registry;
       administrators = lib.filterAttrs (
         name: _:
@@ -755,6 +782,21 @@ in
                     ];
                   }
                 ]
+                # The API, not the browser frontend, needs discovery and signing keys.
+                ++ lib.optional dependencyTrackActive {
+                  from = [
+                    {
+                      namespaceSelector.matchLabels."kubernetes.io/metadata.name" = dependencyTrackApiRoute.namespace;
+                      podSelector.matchLabels = dependencyTrackApiRoute.backendPodSelector;
+                    }
+                  ];
+                  ports = [
+                    {
+                      protocol = "TCP";
+                      port = 8443;
+                    }
+                  ];
+                }
                 # Browser clients redeem their own codes. Only confidential
                 # apps need a backchannel from the callback route's backend.
                 ++ lib.optionals normal (
@@ -837,7 +879,10 @@ in
                     containers = [
                       {
                         name = "provision";
-                        image = provisioningImage;
+                        image =
+                          assert lib.assertMsg (!dependencyTrackActive || provisioningSourceMatches)
+                            "Private Dependency-Track requires a verified release of the current public-client provisioning wrapper";
+                          provisioningImage;
                         imagePullPolicy = "IfNotPresent";
                         resources = {
                           requests = {
