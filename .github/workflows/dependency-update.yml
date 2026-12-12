@@ -1,0 +1,96 @@
+name: Dependency update preview
+
+on:
+  schedule:
+    - cron: "17 9 * * 1"
+  pull_request:
+    paths:
+      - ".github/dependency-update.*"
+      - ".github/workflows/dependency-update.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dependency-update
+  cancel-in-progress: false
+
+jobs:
+  nix-lock:
+    name: Prepare ordinary Nix input update and generated outputs
+    if: github.repository == 'dvicory/homelab'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    steps:
+      - name: Check out source declarations and current lock
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Nix
+        uses: cachix/install-nix-action@448cde739abec1eaf0646249e3d25bb8d9bc7702 # v31.11.2
+        with:
+          github_access_token: ${{ github.token }}
+      - name: Refresh root channel, floating inputs and tracked branches
+        id: preview
+        run: |
+          nix flake update --flake path:.
+          python3 .github/dependency-update.py --preview-lock "$RUNNER_TEMP/dependency-update.patch"
+          echo "### Nix preview against \`$GITHUB_SHA\`" >> "$GITHUB_STEP_SUMMARY"
+          if test -s "$RUNNER_TEMP/dependency-update.patch"; then
+            echo 'changed=true' >> "$GITHUB_OUTPUT"
+            git apply --stat "$RUNNER_TEMP/dependency-update.patch" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'No Nix input or generated output changes.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Save validated Nix patch for review
+        if: steps.preview.outputs.changed == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dependency-update-nix-candidate
+          path: ${{ runner.temp }}/dependency-update.patch
+          if-no-files-found: error
+          retention-days: 7
+
+  declarations:
+    name: Prepare declarations with read-only upstream Renovate
+    if: github.repository == 'dvicory/homelab'
+    runs-on: ubuntu-26.04
+    # Each branch regenerates manifests in its own Nix store, sequentially.
+    timeout-minutes: 180
+    permissions:
+      contents: read
+      pull-requests: read # Inspect existing updater PRs during preparation.
+      checks: read # Inspect existing branch check runs without changing them.
+      statuses: read # Inspect commit statuses without publishing a status.
+    steps:
+      - name: Check out trusted updater configuration
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Nix
+        uses: cachix/install-nix-action@448cde739abec1eaf0646249e3d25bb8d9bc7702 # v31.11.2
+      - name: Validate native configuration and prepare complete candidates
+        env:
+          RENOVATE_TOKEN: ${{ github.token }}
+          RENOVATE_CONFIG_FILE: ${{ github.workspace }}/.github/dependency-update.cjs
+          RENOVATE_REPOSITORIES: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          python3 .github/dependency-update.py --self-test
+          # Start with an empty export directory, never data from the checkout.
+          mkdir .github/dependency-update-candidates
+          # Candidate Nix sees only a disposable writable copy and private store.
+          nix shell --inputs-from path:. nixpkgs#renovate nixpkgs#kubernetes-helm nixpkgs#skopeo nixpkgs#python3 --command \
+            bash -eu <<'PREPARE'
+          renovate-config-validator "$RENOVATE_CONFIG_FILE"
+          renovate --dry-run=full
+          python3 "$GITHUB_WORKSPACE/.github/dependency-update.py" --seal-candidates >> "$GITHUB_STEP_SUMMARY"
+          PREPARE
+      - name: Save validated declaration patches for review
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dependency-update-declaration-candidates
+          path: .github/dependency-update-candidates/
+          if-no-files-found: error
+          retention-days: 7

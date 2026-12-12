@@ -157,6 +157,24 @@ in
         apply the normal generation and repeat inspection with autostart enabled.
         On mismatch, stop the guest and keep the hold. Do not chown retained data.
 
+        ## Software inventories and updates
+
+        In GitHub Actions, open **Software vulnerability inventory** on
+        `main`. Download `security-plan` and find the host, package or image
+        in `security-plan.json`. Match its ID to `security-inventory-v1-<id>-<key>`
+        in the same run. The inventory is public for 14 days (one day on PRs).
+        It describes builds and image references, not running software.
+
+        If a target is missing, check `unsupported` in the plan and the
+        target's inventory job. Check the deployed digest or derivation
+        and any backported fixes before acting on a match.
+
+        **Dependency update preview** produces patches, not branches or PRs.
+        Review `dependency-update.patch` against the workflow revision.
+        For individual updates, use the job summary to match each patch to
+        its base revision. Run Nix CI and review generated manifests before
+        merging: Argo can roll them out on merge. Host activation is separate.
+
         ## Declared routes
 
         | Service | Exposure | Canonical URL | Secondary URL | Backend | Gateway sign-in |
