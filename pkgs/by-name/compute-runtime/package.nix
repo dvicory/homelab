@@ -2,6 +2,8 @@
   lib,
   stdenv,
   buildGoModule,
+  go,
+  fetchurl,
   makeWrapper,
   kubectl,
   yq-go,
@@ -9,11 +11,25 @@
   openssh,
   util-linux,
 }:
-buildGoModule {
+let
+  # Keep a security-fixed compiler without overriding newer fleet versions.
+  securityGo =
+    if lib.versionAtLeast go.version "1.26.12" then
+      go
+    else
+      go.overrideAttrs {
+        version = "1.26.12";
+        src = fetchurl {
+          url = "https://go.dev/dl/go1.26.12.src.tar.gz";
+          hash = "sha256-e6hJwtfQxIXHm+RGcKNpMQbmwWrbNz2NUPkvW9EAPAE=";
+        };
+      };
+in
+(buildGoModule.override { go = securityGo; }) {
   pname = "compute-runtime";
   version = "0-unstable";
   src = lib.cleanSource ./.;
-  vendorHash = "sha256-ZvluqlCu8Y6S/byXKRJBPxhUbrP54tb7leRXSRyH0i4=";
+  vendorHash = "sha256-+MXuXtjld1pcCGtjsQxKvlwimxLfOoInsHl9IP8T0u8=";
 
   subPackages = [
     "cmd/household-bootstrap"
