@@ -63,6 +63,11 @@
               type = types.strMatching "/.*";
               default = "/";
             };
+            public = mkOption {
+              type = types.bool;
+              default = false;
+              description = "Native PKCE client without a client secret. Not valid for Gateway authentication.";
+            };
             secret = mkOption {
               type = types.nullOr (
                 types.submodule {
