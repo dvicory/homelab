@@ -4,7 +4,18 @@ metadata:
   name: homarr-ingress
   namespace: portal
 spec:
-  ingress: []
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: gateway
+          podSelector:
+            matchLabels:
+              gateway.envoyproxy.io/owning-gateway-name: household
+              gateway.envoyproxy.io/owning-gateway-namespace: gateway
+      ports:
+        - port: 7575
+          protocol: TCP
   podSelector:
     matchLabels:
       app.kubernetes.io/controller: main

@@ -1,9 +1,11 @@
 # Homarr operations
 
 Homarr runs in the `portal` namespace. It is an application start page, not an
-authorization proxy for linked services. Use the current `home` hostnames in
-[Declared routes](../operations.md#declared-routes); Jellyfin still needs its
-normal LAN/Tailscale access.
+authorization proxy for linked services. On the LAN or Tailscale, open the
+primary `home` URL in [Declared routes](../operations.md#declared-routes)
+and choose **Login with Homelab**. Both Home hostnames use the private
+household Gateway, not the public edges. Jellyfin and Seerr still enforce
+their own sign-in and permissions.
 
 ## Prerequisites
 
