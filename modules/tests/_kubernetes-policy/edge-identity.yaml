@@ -1002,11 +1002,16 @@ spec:
     # A route with sameNamespaceIngress false leaves its in-cluster clients to
     # the backend owner's own NetworkPolicy, so the Gateway policy admits only
     # the proxy.
-    - name: expectedIngress
+    - name: sources
       variable:
         jmesPath: >-
           [facts."route.{{ routeName }}.sameNamespaceIngress" == 'true' && sameNamespaceSources || `[]`,
           proxySources][]
+    - name: expectedIngress
+      variable:
+        jmesPath: >-
+          routeName == 'jellyfin' && sources[].{from: from, ports: [{protocol: 'TCP',
+          port: to_number('{{ facts.jellyfinPort }}')}]} || sources
     validate:
       failureAction: Enforce
       message: backend isolation shape
@@ -1119,7 +1124,9 @@ spec:
             in e.values : e.operator == 'NotIn' ? !(variables.inventory[n].backendPodSelector[e.key] in
             e.values) : e.operator == 'Exists'))))).all(p, !has(p.spec.ingress) || p.spec.ingress.all(i,
             has(i.from) && i.from.size() > 0 && i.from.all(f,
-            ((n != 'idm' || (has(i.ports) && i.ports.size() > 0 && i.ports.all(port,
+            ((n != 'jellyfin' || (has(i.ports) && i.ports.size() > 0 && i.ports.all(port,
+            port.port == variables.inventory[n].port && (!has(port.protocol) || port.protocol == 'TCP') && !has(port.endPort))))
+            && (n != 'idm' || (has(i.ports) && i.ports.size() > 0 && i.ports.all(port,
             port.port == 8443 && (!has(port.protocol) || port.protocol == 'TCP') && !has(port.endPort)))) &&
             ((n != 'grafana' && ((!has(f.namespaceSelector) && has(f.podSelector) && !has(f.ipBlock)) ||
             (has(f.namespaceSelector) && f.namespaceSelector == {'matchLabels':{'kubernetes.io/metadata.name':variables.inventory[n].namespace}}
@@ -1143,6 +1150,9 @@ spec:
             in ['seerr', 'media-config-seerr'] && !has(f.ipBlock) && has(i.ports) && i.ports.size() >
             0 && i.ports.all(port, port.port == variables.inventory[n].port && (!has(port.protocol) ||
             port.protocol == 'TCP') && !has(port.endPort))))) ||
+            (n == 'jellyfin' && f == {'namespaceSelector':{'matchLabels':{'kubernetes.io/metadata.name':'monitoring'}},
+            'podSelector':{'matchLabels':{'app.kubernetes.io/name':'victoriametrics','app.kubernetes.io/part-of':'monitoring'}}}
+            && i.ports == [{'protocol':dyn('TCP'),'port':dyn(9707)}]) ||
             (n == 'idm' && has(f.namespaceSelector) && f.namespaceSelector ==
             {'matchLabels':{'kubernetes.io/metadata.name':variables.inventory['jellyfin'].namespace}}
             && has(f.podSelector.matchLabels) && f.podSelector.matchLabels == variables.inventory['jellyfin'].backendPodSelector

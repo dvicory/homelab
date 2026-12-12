@@ -165,6 +165,12 @@
         routeSet:
         lib.mapAttrsToList (
           name: route:
+          let
+            # Jellyfin also serves private diagnostics on a different Pod port.
+            backend = lib.optionalAttrs (name == "jellyfin") {
+              ports = [ { protocol = "TCP"; inherit (route) port; } ];
+            };
+          in
           object "networking.k8s.io/v1" "NetworkPolicy" "gateway-${name}-backend-ingress" route.namespace {
             podSelector.matchLabels = route.backendPodSelector;
             policyTypes = [ "Ingress" ];
@@ -173,18 +179,18 @@
             # usually run. A route with sameNamespaceIngress = false leaves
             # those clients to the backend owner's own policy.
             ingress =
-              lib.optional route.sameNamespaceIngress {
+              lib.optional route.sameNamespaceIngress (backend // {
                 from = [ { namespaceSelector.matchLabels."kubernetes.io/metadata.name" = route.namespace; } ];
-              }
+              })
               ++ [
-                {
+                (backend // {
                   from = [
                     {
                       namespaceSelector.matchLabels."kubernetes.io/metadata.name" = namespace;
                       podSelector = proxySelector;
                     }
                   ];
-                }
+                })
               ];
           }
         ) (lib.filterAttrs (_: route: route.manageBackendIngress) routeSet);

@@ -807,9 +807,14 @@ spec:
         - expression: variables.grants.all(g, g.devices.all(v, v.hostPath == {'path':'/dev/dri','type':'Directory'}))
           message: A device grant mounts only the /dev/dri directory.
         - expression: >-
-            variables.grants.all(g, g.containers.all(c, (g.owner == variables.holder && c.name == variables.holderContainer)
-            || !(has(c.volumeMounts) && c.volumeMounts.exists(m, g.devices.exists(v, v.name == m.name)))))
-          message: Only the declared holder's container mounts a device volume.
+            variables.grants.all(g, g.containers.all(c, !has(c.volumeMounts)
+            || !c.volumeMounts.exists(m, g.devices.exists(v, v.name == m.name))
+            || (g.owner == variables.holder && (c.name == variables.holderContainer ||
+            (c.name == 'jellyfin-diagnostics' && g.containers.exists(r, r.name == variables.holderContainer && r.image == c.image)
+            && c.volumeMounts.all(m, (m.name == 'dri' && m.mountPath == '/dev/dri' && m.readOnly)
+            || (m.name == 'cache' && m.mountPath == '/cache' && m.readOnly)
+            || (m.name == 'diagnostics' && m.mountPath == '/diagnostics' && !g.devices.exists(v, v.name == m.name))))))))
+          message: Only the Jellyfin runtime and its read-only driver probe can mount a device volume.
         - expression: >-
             variables.grants.all(g, g.owner == variables.holder || (!g.podClaims && size(g.devices) == 0 && g.containers.all(c,
             !(has(c.securityContext) && has(c.securityContext.runAsGroup) && int(c.securityContext.runAsGroup)

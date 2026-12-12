@@ -95,12 +95,47 @@ def verified_kubelet_job(job):
     )
 
 
+monitoring_apps = {"monitoring", "monitoring-retained", "media-acquisition"}
+acquisition = next(job for job in scrape_jobs if job["job_name"] == "media-acquisition")
+media_objects = objects("media-acquisition")
+exporters = {obj["metadata"]["name"]: obj for obj in media_objects if obj["kind"] == "Deployment"}
+
+
+def exporter_app(deployment):
+    return deployment["spec"]["template"]["spec"]["containers"][0]["args"][0]
+
+
+def isolated_before_start(deployment):
+    labels = deployment["spec"]["template"]["metadata"]["labels"]
+    return any(obj["kind"] == "NetworkPolicy" and wave(obj) < wave(deployment)
+               and obj["spec"]["podSelector"] == {"matchLabels": labels}
+               and set(obj["spec"]["policyTypes"]) == {"Ingress", "Egress"}
+               for obj in media_objects)
+
+
+diagnostics = find(objects("jellyfin"), "Service", "jellyfin-diagnostics")
+diagnostic_port, = diagnostics["spec"]["ports"]
+diagnostic_target = f'{diagnostics["metadata"]["name"]}.{diagnostics["metadata"]["namespace"]}.svc:{diagnostic_port["port"]}'
 checks = dict(inputs["hostChecks"])
 checks.update({
     "a non-monitoring Application syncs at wave 5 or later, where a degraded monitoring child could block it":
-        all(name in ("monitoring", "monitoring-retained") or wave(app) < 5 for name, app in applications.items()),
+        all(name in monitoring_apps or wave(app) < 5 for name, app in applications.items()),
     "a monitoring Application syncs before wave 5":
-        all(wave(applications[name]) >= 5 for name in ("monitoring", "monitoring-retained")),
+        all(wave(applications[name]) >= 5 for name in monitoring_apps),
+    "a credentialed exporter can sync before its own isolation policy":
+        bool(exporters) and all(map(isolated_before_start, exporters.values())),
+    "monitoring must scrape each Exportarr instance without credentials":
+        set(acquisition) == {"job_name", "static_configs", "metric_relabel_configs"}
+        and set(map(exporter_app, exporters.values())) == {"radarr", "sonarr", "prowlarr", "sabnzbd"}
+        and sorted(acquisition["static_configs"], key=lambda target: target["targets"]) == [
+            {"targets": [f"{name}.media.svc:9707"],
+             "labels": {"app": exporter_app(deployment), "instance_name": name.removeprefix("exportarr-")}}
+            for name, deployment in sorted(exporters.items())],
+    "monitoring must read only Jellyfin's private diagnostic port":
+        diagnostics["spec"]["selector"] == routes["jellyfin"]["backendPodSelector"]
+        and int(diagnostic_port["targetPort"]) != int(routes["jellyfin"]["port"])
+        and next(job for job in scrape_jobs if job["job_name"] == "jellyfin-diagnostics") == {
+            "job_name": "jellyfin-diagnostics", "static_configs": [{"targets": [diagnostic_target]}]},
     "endpoint probes do not match published HTTP routes": sorted(probed_routes) == sorted(published_routes),
     "a scrape job has no TelemetrySourceDown alert": job_names <= source_down_jobs,
     "a Watchdog core source is not scraped": {"kubelet", "cadvisor", "kube-state-metrics", "host-node"} <= job_names,

@@ -36,9 +36,8 @@ in
       }:
       let
         settings = cluster.settings.kubernetes.services.media;
-        prowlarr = cluster.settings.kubernetes.services.prowlarr.integration;
-        sabnzbd = cluster.settings.kubernetes.services.sabnzbd.integration;
-        seerr = cluster.settings.kubernetes.services.seerr.integration;
+        inherit (import ./_media-endpoints.nix { inherit cluster routes lib; })
+          appPods exporters prowlarr seerr;
         instances = lib.concatLists [
           (builtins.attrValues settings.radarr)
           (builtins.attrValues settings.sonarr)
@@ -80,12 +79,6 @@ in
         # a route to one of them must be an administrator route whose Gateway
         # policy admits only the proxy, and media-ingress below admits only
         # the in-cluster clients each app is configured to serve.
-        arrInstances = map (cfg: cfg.integration // { inherit cfg; }) instances;
-        appPods = service: {
-          "app.kubernetes.io/controller" = "main";
-          "app.kubernetes.io/instance" = service;
-          "app.kubernetes.io/name" = service;
-        };
         # Pod labels of the in-cluster clients; the Job labels come from
         # media-configuration.nix.
         clients = {
@@ -94,36 +87,31 @@ in
           seerr = appPods seerr.service;
           prowlarr = appPods prowlarr.service;
         };
-        arrClients = map (instance: appPods instance.service) arrInstances;
+        arrClients = map (cfg: appPods cfg.integration.service) instances;
         # Who calls whom, from the media configuration:
         # - Configarr writes every Arr instance and Prowlarr.
         # - Prowlarr pushes indexers to every Arr instance (fullSync).
         # - Seerr and its helper use the Arr instances that have a Seerr role.
         # - Every Arr instance searches through Prowlarr and sends downloads
         #   to SABnzbd.
-        loginlessApps =
-          map (instance: {
-            inherit (instance) service port;
-            consumers = [
+        # - Each Exportarr reads only its own instance's native API.
+        consumers =
+          exporter:
+          if exporter.app == "sabnzbd" then
+            arrClients
+          else if exporter.app == "prowlarr" then
+            [ clients.configarr ] ++ arrClients
+          else
+            [
               clients.configarr
               clients.prowlarr
             ]
-            ++ lib.optionals (instance.cfg.role != null) [
+            ++ lib.optionals (exporter.target.role != null) [
               clients.seerr
               clients.seerrHelper
             ];
-          }) arrInstances
-          ++ [
-            {
-              inherit (prowlarr) service port;
-              consumers = [ clients.configarr ] ++ arrClients;
-            }
-            {
-              inherit (sabnzbd) service port;
-              consumers = arrClients;
-            }
-          ];
-        loginlessServices = map (app: app.service) loginlessApps;
+        loginlessServices = map (source: source.target.service) exporters;
+        exporterServices = map (source: source.service) exporters;
         openLoginlessRoutes = builtins.attrNames (
           lib.filterAttrs (
             _: route:
@@ -132,7 +120,7 @@ in
             && (route.auth != "admin-gateway" || route.sameNamespaceIngress)
           ) routes
         );
-        ingressPolicy = app: {
+        ingressPolicy = app: from: {
           apiVersion = "networking.k8s.io/v1";
           kind = "NetworkPolicy";
           metadata = {
@@ -144,7 +132,7 @@ in
             policyTypes = [ "Ingress" ];
             ingress = [
               {
-                from = map (labels: { podSelector.matchLabels = labels; }) app.consumers;
+                inherit from;
                 ports = [
                   {
                     protocol = "TCP";
@@ -298,6 +286,9 @@ in
       ) stateKeys) "Media instance state mappings may not reuse shared or fixed media claims.";
       assert lib.assertMsg sharedDataDeclared
         "Every media instance must declare its shared writable /data path.";
+      assert lib.assertMsg (lib.all (
+        route: route.namespace != "media" || !(lib.elem route.service exporterServices)
+      ) (builtins.attrValues routes)) "Media acquisition metrics must not be routed through the Gateway.";
       assert lib.assertMsg (openLoginlessRoutes == [ ])
         "Routes to media apps without their own login must use auth = \"admin-gateway\" and sameNamespaceIngress = false: ${lib.concatStringsSep ", " openLoginlessRoutes}";
       assert lib.assertMsg (
@@ -348,7 +339,6 @@ in
           media-ingress = {
             namespace = "media";
             annotations."argocd.argoproj.io/sync-wave" = "0";
-            objects = map ingressPolicy loginlessApps;
             resources.networkPolicies.seerr-local-ingress.spec = {
               podSelector.matchLabels = routes.requests.backendPodSelector;
               policyTypes = [ "Ingress" ];
@@ -360,6 +350,14 @@ in
                 }
               ];
             };
+            objects = map (
+              source:
+              ingressPolicy source.target (
+                map (labels: { podSelector.matchLabels = labels; }) (
+                  consumers source ++ [ (appPods source.service) ]
+                )
+              )
+            ) exporters;
           };
           media-storage = {
             namespace = "media";

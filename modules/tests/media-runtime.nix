@@ -105,6 +105,7 @@ in
                 ../../assets/media-policy/source.json
                 ../../assets/media-policy/required-formats.json
                 (manifests + "/media-configuration")
+                (manifests + "/media-acquisition")
               ]
               ++ lib.concatLists (
                 lib.mapAttrsToList (

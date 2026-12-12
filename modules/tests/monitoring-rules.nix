@@ -5,6 +5,7 @@
 # Alert cases pin a time bound from the fleet-monitoring spec: the alert is
 # expected to fire by the bound and, where the spec says so, not before.
 {
+  config,
   lib,
   self,
   ...
@@ -54,6 +55,8 @@ let
     "cadvisor"
     "argocd"
     "cert-manager"
+    "media-acquisition"
+    "jellyfin-diagnostics"
     "kube-state-metrics"
     "blackbox"
     "victoriametrics"
@@ -75,9 +78,149 @@ let
     pod = name;
   };
   container = name: pod name // { container = "jellyfin"; };
+  # Exercise the queries Grafana actually runs, not copies of the rule names.
+  mediaPanels = (builtins.fromJSON (builtins.readFile ../../assets/monitoring/dashboards/media.json)).panels;
+  panelReading =
+    time: title: ref: value:
+    let
+      panel = lib.findFirst (p: p.title == title) (throw "Missing media panel ${title}") mediaPanels;
+      target = lib.findFirst (t: t.refId == ref) (throw "Missing ${title} query ${ref}") panel.targets;
+    in
+    {
+      eval_time = time;
+      expr = "max(${target.expr})";
+      exp_samples = lib.optional (value != null) {
+        labels = "{}";
+        inherit value;
+      };
+    };
   dashboardTestName = "the upstream pod CPU dashboard selects the cluster-labeled recording rule";
 
+  # Sample at 30-second intervals, including minute zero. Mark a vanished
+  # metric "stale" once, then use "_" while no sample arrives.
+  overMinutes =
+    duration: reading:
+    lib.concatMapStringsSep " " (step: toString (reading (step / 2.0))) (lib.range 0 (duration * 2));
+
   tests = [
+    (
+      let
+        source = app: {
+          job = "media-acquisition";
+          instance = "exportarr-${app}.media.svc:9707";
+          instance_name = app;
+          inherit app;
+        };
+        fault = app: [ (source app // { severity = "warning"; }) ];
+        check = time: name: expect time "media" name;
+        timeline = overMinutes 50;
+      in
+      {
+        name = "media: transient delays, sustained faults, incomplete endpoints and recovery";
+        interval = "30s";
+        input_series = [
+          (series "up" (source "radarr") (timeline (minute: if minute >= 13.5 && minute < 16 then 0 else 1)))
+          (series "up" (source "sonarr") (timeline (_: 1)))
+          (series "up" (source "prowlarr") (timeline (_: 1)))
+          (series "up" (source "sabnzbd") (timeline (_: 1)))
+          (series "radarr_system_health_issues" (source "radarr") (timeline (_: 0)))
+          # Queue fails at minute seven, followed by a full scrape outage.
+          (series "radarr_queue_total" (source "radarr" // { download_state = "importBlocked"; }) (
+            timeline (minute: if minute < 7 then 1 else if minute == 7 then "stale" else "_")
+          ))
+          (series "radarr_queue_total" (source "radarr") (timeline (minute: if minute < 16 then "_" else 0)))
+          # Sonarr's queue proves a client fault despite the missing health
+          # response. The release disappears before health recovers at 12:30.
+          (series "sonarr_queue_total" (source "sonarr" // { status = "downloadClientUnavailable"; }) (
+            timeline (minute: if minute < 11.5 then 2 else if minute == 11.5 then "stale" else "_")
+          ))
+          (series "sonarr_system_health_issues" (source "sonarr") (timeline (minute: if minute < 12.5 then "_" else 0)))
+          (series "sonarr_queue_total" (source "sonarr" // { download_state = "importPending"; }) (
+            timeline (minute: if minute < 3 || (minute >= 16 && minute < 49) then 3 else 0)
+          ))
+          # Distinct status buckets for the same import state must add up.
+          (series "sonarr_queue_total" (source "sonarr" // { download_state = "importPending"; status = "completed"; }) (
+            timeline (minute: if minute >= 16 && minute < 49 then 2 else 0)
+          ))
+          (series "prowlarr_system_health_issues" (source "prowlarr" // { check = "IndexerStatusCheck"; }) (
+            timeline (minute: if minute < 33 then 1 else 0)
+          ))
+          (series "sabnzbd_paused" (source "sabnzbd") (
+            timeline (minute: if minute >= 16 && minute < 49 then 1 else 0)
+          ))
+        ];
+        metricsql_expr_test = [
+          (check "4m30s" "MediaImportBlocked" [ ])
+          (check "6m" "MediaImportBlocked" (fault "radarr"))
+          (check "13m" "MediaImportBlocked" (fault "radarr"))
+          (check "15m" "MediaImportBlocked" (fault "radarr"))
+          (check "6m" "MediaTelemetryUnavailable" (fault "sonarr"))
+          (check "13m" "MediaTelemetryUnavailable" (fault "radarr"))
+          (check "15m" "MediaTelemetryUnavailable" (fault "radarr"))
+          (check "17m" "MediaTelemetryUnavailable" [ ])
+          (check "17m" "MediaImportBlocked" [ ])
+          (check "11m" "MediaDownloadClientUnavailable" (fault "sonarr"))
+          (check "12m" "MediaDownloadClientUnavailable" (fault "sonarr"))
+          (check "13m" "MediaDownloadClientUnavailable" [ ])
+          (check "32m" "MediaIndexerUnavailable" (fault "prowlarr"))
+          (check "34m" "MediaIndexerUnavailable" [ ])
+          (check "45m" "MediaImportPending" [ ])
+          (check "47m" "MediaImportPending" (fault "sonarr"))
+          (panelReading "47m" "Queue items awaiting import" "A" 5)
+          (panelReading "6m" "Queue items awaiting import" "B" 1)
+          (panelReading "47m" "SABnzbd queue" "A" 1)
+          (panelReading "50m" "SABnzbd queue" "A" 0)
+          (check "47m" "MediaDownloadPaused" (fault "sabnzbd"))
+          (check "50m" "MediaImportPending" [ ])
+          (check "50m" "MediaDownloadPaused" [ ])
+        ];
+      }
+    )
+    (
+      let
+        diagnostics = {
+          job = "jellyfin-diagnostics";
+          instance = "jellyfin-diagnostics.jellyfin.svc:9707";
+        };
+        warning = diagnostics // { severity = "warning"; };
+        check = time: name: expect time "media" name;
+        timeline = overMinutes 15;
+      in
+      {
+        name = "media: software is healthy, stale acceleration does not clear degradation, cache is independent";
+        interval = "30s";
+        input_series = [
+          (series "up" diagnostics (timeline (_: 1)))
+          (series "homelab_jellyfin_cache_observed_timestamp_seconds" diagnostics (
+            timeline (minute: start + builtins.floor (minute * 60))
+          ))
+          # The sampler stalls after a confirmed fault; software mode
+          # resumes at 12:30. A frozen timestamp must not clear the fault.
+          (series "homelab_jellyfin_acceleration_observed_timestamp_seconds" diagnostics (
+            timeline (minute: if minute >= 4 && minute < 12.5 then start + 240 else start + builtins.floor (minute * 60))
+          ))
+          (series "homelab_jellyfin_acceleration_required" diagnostics (timeline (minute: if minute < 12.5 then 1 else 0)))
+          (series "homelab_jellyfin_acceleration_usable" diagnostics (
+            timeline (minute: if minute < 12.5 then 0 else if minute == 12.5 then "stale" else "_")
+          ))
+          (series "homelab_jellyfin_cache_bytes" diagnostics (timeline (minute: if minute < 6.5 then gib 51 else 0)))
+        ];
+        metricsql_expr_test = [
+          (check "1m30s" "JellyfinCachePressure" [ ])
+          (check "3m" "JellyfinCachePressure" [ warning ])
+          (check "4m" "JellyfinAccelerationDegraded" [ warning ])
+          (check "11m" "JellyfinCachePressure" [ ])
+          (check "11m" "JellyfinAccelerationDegraded" [ warning ])
+          (check "11m" "JellyfinTelemetryUnavailable" [ (warning // { signal = "acceleration"; }) ])
+          (check "14m" "JellyfinAccelerationDegraded" [ ])
+          (check "14m" "JellyfinTelemetryUnavailable" [ ])
+          (panelReading "3m" "Jellyfin cache · 64 GiB limit" "A" (gib 51))
+          (panelReading "4m" "Jellyfin acceleration" "A" 0)
+          (panelReading "11m" "Jellyfin acceleration" "A" null)
+          (panelReading "14m" "Jellyfin acceleration" "A" 2)
+        ];
+      }
+    )
     {
       name = dashboardTestName;
       interval = "30s";
@@ -1650,6 +1793,7 @@ in
                 (aspect.den.aspects.kubernetes.services.monitoring.alerting.k8s-manifests {
                   cluster = {
                     inherit hostName;
+                    inherit (config.den.clusters.prod-home) settings;
                   };
                   routes = { };
                   computeResources.instance = "compute-1";

@@ -21,38 +21,53 @@ let
   clusters = config.den.clusters;
   nodeAddress = "10.0.0.10";
   # App ports, as in the media aspects.
+  apps = [
+    "radarr"
+    "sonarr"
+    "prowlarr"
+    "sabnzbd"
+  ];
+  exporters = map (app: "exportarr-${app}") apps;
   servers = {
     radarr = 7878;
     sonarr = 8989;
     prowlarr = 9696;
     sabnzbd = 8080;
     seerr = 5055;
-  };
-  # The declared in-cluster clients of each app, besides the Gateway proxy.
+  } // lib.genAttrs exporters (_: 9707);
+  # Each app admits its own exporter; only VictoriaMetrics scrapes them.
   # media-contracts derives the same matrix from the media configuration.
   declared = {
     radarr = [
+      "gateway-proxy"
+      "exportarr-radarr"
       "media-configarr"
       "prowlarr"
       "seerr"
       "media-config-seerr"
     ];
     sonarr = [
+      "gateway-proxy"
+      "exportarr-sonarr"
       "media-configarr"
       "prowlarr"
       "seerr"
       "media-config-seerr"
     ];
     prowlarr = [
+      "gateway-proxy"
+      "exportarr-prowlarr"
       "media-configarr"
       "radarr"
       "sonarr"
     ];
     sabnzbd = [
+      "gateway-proxy"
+      "exportarr-sabnzbd"
       "radarr"
       "sonarr"
     ];
-  };
+  } // lib.genAttrs exporters (_: [ "victoriametrics" ]);
 in
 {
   den.aspects.tests.${suite}.verification.clusterSuites = [ suite ];
@@ -93,11 +108,13 @@ in
             select =
               {
                 kind,
+                name,
                 namespace,
                 workload,
                 ...
               }:
-              (workload || kind "NetworkPolicy") && namespace "media";
+              ((workload || kind "NetworkPolicy" || kind "Service") && namespace "media")
+              || (kind "Deployment" && namespace "monitoring" && name "victoriametrics");
           };
           inherit (fixture) inputs;
           mkInputs =
@@ -141,6 +158,9 @@ in
                     }
 
                 pods = {}
+                vm = next(item for item in resources if item["kind"] == "Deployment"
+                          and item["metadata"]["name"] == "victoriametrics" and item["metadata"]["namespace"] == "monitoring")
+                vm_labels = vm["spec"]["template"]["metadata"]["labels"]
                 for item in resources:
                     if item["metadata"].get("namespace") != "media":
                         continue
@@ -157,13 +177,22 @@ in
                 items = [pod(name, "media", labels, servers.get(name, 9999)) for name, labels in sorted(pods.items())]
                 items += [
                     pod("stranger", "media", {"app.kubernetes.io/name": "stranger"}, 9999),
+                    pod("victoriametrics", "monitoring", vm_labels, 9999),
+                    pod("other-monitor", "monitoring", {"app.kubernetes.io/name": "other"}, 9999),
+                    pod("wrong-owner", "monitoring", {"app.kubernetes.io/name": "victoriametrics"}, 9999),
+                    pod("wrong-namespace", "default", vm_labels, 9999),
                     pod("outsider", "default", {"app.kubernetes.io/name": "outsider"}, 9999),
                     pod("gateway-proxy", "gateway", {
                         "gateway.envoyproxy.io/owning-gateway-name": "household",
                         "gateway.envoyproxy.io/owning-gateway-namespace": "gateway",
                     }, 9999),
                 ]
-                (out / "stand-ins.json").write_text(json.dumps({"apiVersion": "v1", "kind": "List", "items": items}))
+                services = [
+                    item for item in resources if item["kind"] == "Service"
+                    and item["metadata"].get("namespace") == "media" and item["metadata"]["name"] in servers
+                ]
+                assert {s["metadata"]["name"] for s in services} == set(servers)
+                (out / "stand-ins.json").write_text(json.dumps({"apiVersion": "v1", "kind": "List", "items": items + services}))
                 (out / "names.json").write_text(json.dumps({item["metadata"]["name"]: item["metadata"]["namespace"] for item in items}))
                 policies = [
                     item for item in resources
@@ -222,6 +251,8 @@ in
               cluster.succeed(f"{kubectl} apply -f ${enforcer}")
               cluster.succeed(f"{kubectl} create namespace media")
               cluster.succeed(f"{kubectl} create namespace gateway")
+              cluster.succeed(f"{kubectl} create namespace monitoring")
+              cluster.wait_until_succeeds(f"{kubectl} get serviceaccount default --namespace monitoring", timeout=60)
               cluster.wait_until_succeeds(f"{kubectl} get serviceaccount default --namespace media", timeout=60)
               cluster.wait_until_succeeds(
                   f"{kubectl} get serviceaccount default --namespace gateway && "
@@ -242,13 +273,14 @@ in
                   for server in servers
               }
 
-              def probe(client, server, *, refused=False):
+              def probe(client, server, *, refused=False, service=False):
+                  host = f"{server}.media.svc" if service else address[server]
                   # Require a successful exec and the expected BusyBox wget exit.
                   return (
                       f"result=$({kubectl} exec {client} --namespace {names[client]} -- "
                       "sh -c 'command -v wget >/dev/null || exit 127; "
                       'wget -q -O /dev/null -T 3 "$1"; echo "wget-exit:$?"'
-                      f"' probe http://{address[server]}:{servers[server]}/) && "
+                      f"' probe http://{host}:{servers[server]}/) && "
                       f'test "$result" = wget-exit:{int(refused)}'
                   )
 
@@ -256,6 +288,10 @@ in
                   for server in servers:
                       cluster.wait_until_succeeds(probe("stranger", server), timeout=120)
                       cluster.succeed(probe("outsider", server))
+
+              with subtest("before isolation each exporter reaches Seerr"):
+                  for app in ${builtins.toJSON apps}:
+                      cluster.succeed(probe(f"exportarr-{app}", "seerr"))
 
               cluster.succeed(f"{kubectl} apply -f ${inputs}/policies.json")
 
@@ -268,19 +304,27 @@ in
                       cluster.succeed(probe("stranger", "seerr"))
                       cluster.succeed(probe("outsider", "seerr", refused=True))
 
+              with subtest("VictoriaMetrics resolves exporters and exporters resolve their designated APIs"):
+                  for app in ${builtins.toJSON apps}:
+                      exporter = f"exportarr-{app}"
+                      cluster.wait_until_succeeds(probe(exporter, app, service=True), timeout=120)
+                      cluster.wait_until_succeeds(probe("victoriametrics", exporter, service=True), timeout=120)
+                      # Seerr accepts media clients, so only exporter egress can block this.
+                      cluster.succeed(probe(exporter, "seerr", refused=True))
+
               with subtest("an undeclared media client is refused at each loginless app port"):
                   for server in declared:
                       cluster.wait_until_succeeds(probe("stranger", server, refused=True), timeout=120)
 
               with subtest("the Gateway proxy and each declared client reach their apps"):
                   for server, clients in declared.items():
-                      for client in ["gateway-proxy"] + clients:
+                      for client in clients:
                           cluster.wait_until_succeeds(probe(client, server), timeout=60)
                           print(f"EVIDENCE admitted {client} -> {server}:{servers[server]}")
 
               with subtest("every other pod, in media or elsewhere, is refused"):
                   for server, clients in declared.items():
-                      for client in sorted(set(names) - set(clients) - {"gateway-proxy", server}):
+                      for client in sorted(set(names) - set(clients) - {server}):
                           cluster.succeed(probe(client, server, refused=True))
                           print(f"EVIDENCE refused {client} -> {server}:{servers[server]}")
 

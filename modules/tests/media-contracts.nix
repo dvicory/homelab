@@ -297,6 +297,13 @@
         }).success;
       extraAppManagedRouteRejected = !(extraRoute "app-managed");
       extraAdminGatewayRouteAccepted = extraRoute "admin-gateway";
+      acquisitionRouteRejected =
+        !(mediaWithRoutes {
+          metrics = fixtureCluster.routes.radarr // {
+            service = "exportarr-radarr-remux";
+            port = 9707;
+          };
+        }).success;
       # The Gateway policy of such a route must not also admit the whole
       # media namespace.
       namespaceWideRouteRejected =
@@ -321,15 +328,17 @@
         overrides:
         let
           target = fixtureClusterWith overrides;
-        in
-        {
-          ingress = (mediaManifests target).applications.media-ingress.objects;
-          configuration =
+          applications =
             (config.den.aspects.kubernetes.services.media.configuration."k8s-manifests" {
               cluster = target;
               routes = target.routes;
               computeResources = fixtureCompute;
-            }).applications.media-configuration.objects;
+            }).applications;
+        in
+        {
+          ingress = (mediaManifests target).applications.media-ingress.objects;
+          configuration = applications.media-configuration.objects;
+          acquisition = applications.media-acquisition.objects;
         };
       ingressFixtures = {
         roles = ingressFixture { };
@@ -421,6 +430,7 @@
         builtins.toJSON {
           inherit (compute) instance retainedPaths;
           media = "${compute.devices.media.path}/data";
+          inherit (cluster.settings.kubernetes.services.media) configurationSecret;
           mediaGid = config.den.groups.media.gid;
           mediaInstances = {
             radarr = builtins.attrNames cluster.settings.kubernetes.services.media.radarr;
@@ -454,6 +464,7 @@
             extraAppManagedRouteRejected
             extraAdminGatewayRouteAccepted
             namespaceWideRouteRejected
+            acquisitionRouteRejected
             ingressFixtures
             ;
           seerrRoleAccepted = (configurationWith { }).success;
@@ -538,6 +549,7 @@
             import json
             import os
             import pathlib
+            import re
             import sys
             import tempfile
             from configobj import ConfigObj
@@ -858,22 +870,26 @@
                 assert namespace == "media", url
                 return service, int(parts.port)
 
-            def declared_calls(configuration):
+            def declared_calls(configuration, acquisition, policies, templates):
                 """(client workload, server Service, port) for each in-cluster call."""
                 config = yaml.load(configuration["config.yml"], Loader=ConfigarrLoader)
                 seerr = json.loads(configuration["seerr.json"])
                 calls = set()
+                targets = {}
                 for kind in ("radarr", "sonarr"):
                     for instance in config[kind].values():
                         arr, port = endpoint(instance["base_url"])
+                        targets[arr] = (kind, instance["base_url"], instance["api_key"])
                         calls.add(("media-configarr", arr, port))
                         # The Arr instance calls its download client.
                         for client in instance["download_clients"]["data"]:
                             host, namespace, _ = client["fields"]["host"].split(".", 2)
                             assert namespace == "media", client
                             calls.add((arr, host, int(client["fields"]["port"])))
+                            targets[host] = ("sabnzbd", f"http://{client['fields']['host']}:{client['fields']['port']}", client["fields"]["api_key"])
                 prowlarr = config["prowlarr"]["main"]
                 indexer, port = endpoint(prowlarr["base_url"])
+                targets[indexer] = ("prowlarr", prowlarr["base_url"], prowlarr["api_key"])
                 calls.add(("media-configarr", indexer, port))
                 for application in prowlarr["applications"]["data"]:
                     # Prowlarr pushes indexers to the Arr instance, which then
@@ -888,6 +904,78 @@
                         arr, port = endpoint(fact["url"])
                         calls.add(("media-config-seerr", arr, port))
                         calls.add(("seerr", arr, port))
+                exporters = {
+                    (item["kind"], item["metadata"]["name"]): item["spec"]
+                    for item in acquisition
+                    if item["metadata"].get("namespace") == "media"
+                    and item["metadata"]["name"].startswith("exportarr-")
+                    and item["kind"] in ("Deployment", "Service")
+                }
+                assert len({key for _, _, key in targets.values()}) == len(targets)
+                for server, (app, url, key) in targets.items():
+                    name = "exportarr-" + server
+                    labels = app_labels(name)
+                    service = exporters.pop(("Service", name))
+                    assert service.get("type", "ClusterIP") == "ClusterIP" and not service.get("externalIPs")
+                    assert service["selector"] == labels
+                    port, = service["ports"]
+                    assert int(port["port"]) == int(port.get("targetPort", port["port"])) == 9707
+                    deployment = exporters.pop(("Deployment", name))
+                    assert deployment["selector"] == {"matchLabels": labels}
+                    assert templates[name] == [labels]
+                    pod = deployment["template"]["spec"]
+                    for field in ("automountServiceAccountToken", "enableServiceLinks"):
+                        assert str(pod[field]).lower() == "false", name
+                    for field in ("volumes", "initContainers", "hostNetwork", "hostPID", "hostIPC"):
+                        assert not pod.get(field), name
+                    security = pod["securityContext"]
+                    assert str(security["runAsNonRoot"]).lower() == "true"
+                    assert int(security["runAsUser"]) > 0 and int(security["runAsGroup"]) > 0
+                    assert security["seccompProfile"]["type"] == "RuntimeDefault"
+                    container, = pod["containers"]
+                    assert container["name"] == "exportarr" and container["args"] == [app]
+                    assert re.fullmatch(r"ghcr\.io/onedr0p/exportarr@sha256:[0-9a-f]{64}", container["image"])
+                    assert not any(container.get(k) for k in ("command", "envFrom", "volumeMounts", "volumeDevices"))
+                    security = container["securityContext"]
+                    assert str(security["allowPrivilegeEscalation"]).lower() == "false"
+                    assert str(security["readOnlyRootFilesystem"]).lower() == "true"
+                    assert security["capabilities"] == {"drop": ["ALL"]}
+                    assert not security.get("privileged")
+                    assert int(security.get("runAsUser", pod["securityContext"]["runAsUser"])) > 0
+                    env = {entry["name"]: entry for entry in container["env"]}
+                    assert len(env) == len(container["env"])
+                    assert env.pop("API_KEY") == {"name": "API_KEY", "valueFrom": {"secretKeyRef": {
+                        "name": storage["configurationSecret"], "key": key,
+                    }}}
+                    # No second Secret/config source. Pin security boundaries,
+                    # not the exporter's full list of performance switches.
+                    assert all(set(item) == {"name", "value"} for item in env.values())
+                    assert env["URL"]["value"] == url and int(env["PORT"]["value"]) == int(port["port"])
+                    assert env["LOG_LEVEL"]["value"] == "ERROR+1"
+                    if app in ("radarr", "sonarr"):
+                        assert env["ENABLE_UNKNOWN_QUEUE_ITEMS"]["value"] == "true"
+                    assert admitted(name, policies, templates) == {("victoriametrics", 9707)}
+                    policy, = [p["spec"] for p in policies if selects(p["spec"]["podSelector"]["matchLabels"], labels)]
+                    assert set(policy["policyTypes"]) == {"Ingress", "Egress"}
+                    _, target_port = endpoint(url)
+                    allowed = set()
+                    for rule in policy["egress"]:
+                        peer, = rule["to"]
+                        if peer == {"podSelector": {"matchLabels": app_labels(server)}}:
+                            destination = server
+                        else:
+                            assert peer == {
+                                "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "kube-system"}},
+                                "podSelector": {"matchLabels": {"k8s-app": "kube-dns"}},
+                            }, name
+                            destination = "dns"
+                        assert rule["ports"]
+                        for port in rule["ports"]:
+                            assert "endPort" not in port
+                            allowed.add((destination, port["protocol"], int(port["port"])))
+                    assert allowed == {(server, "TCP", target_port), ("dns", "TCP", 53), ("dns", "UDP", 53)}, name
+                    calls.add((name, server, target_port))
+                assert not exporters, exporters.keys()
                 return calls
 
             def pod_templates(objects):
@@ -911,6 +999,13 @@
                 "podSelector": {"matchLabels": {
                     "gateway.envoyproxy.io/owning-gateway-name": "household",
                     "gateway.envoyproxy.io/owning-gateway-namespace": "gateway",
+                }},
+            }
+            metrics_peer = {
+                "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "monitoring"}},
+                "podSelector": {"matchLabels": {
+                    "app.kubernetes.io/name": "victoriametrics",
+                    "app.kubernetes.io/part-of": "monitoring",
                 }},
             }
 
@@ -941,6 +1036,8 @@
                                 who = {"gateway"}
                             elif server == "seerr" and peer == {"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "media"}}}:
                                 who = {"media"}
+                            elif peer == metrics_peer:
+                                who = {"victoriametrics"}
                             else:
                                 assert set(peer) == {"podSelector"} and set(peer["podSelector"]) == {"matchLabels"}, \
                                     f"{name}: {peer} admits more than named media workloads"
@@ -959,10 +1056,10 @@
                 if item["kind"] in ("Deployment", "StatefulSet") and item["metadata"].get("namespace") == "media":
                     name = item["metadata"]["name"]
                     assert selects(app_labels(name), item["spec"]["template"]["metadata"]["labels"]), name
-            calls = declared_calls(find("ConfigMap", "media-configuration")["data"])
+            media_policies = [r for r in resources if r["kind"] == "NetworkPolicy" and r["metadata"]["namespace"] == "media"]
+            calls = declared_calls(find("ConfigMap", "media-configuration")["data"], resources, media_policies, templates)
             loginless = {"radarr", "sonarr", "prowlarr", "sabnzbd"}
             assert {server for _, server, _ in calls} == loginless, calls
-            media_policies = [r for r in resources if r["kind"] == "NetworkPolicy" and r["metadata"]["namespace"] == "media"]
             routed = {
                 backend["name"]
                 for route in routes.values()
@@ -977,6 +1074,7 @@
             if "seerr" in routed:
                 expected.add(("gateway", None))
             assert admitted("seerr", media_policies, templates) == expected
+            assert not any(name.startswith("exportarr-") for name in routed) and fixture["acquisitionRouteRejected"]
             matrix = {}
             for server in sorted(loginless):
                 expected = {(client, port) for client, target, port in calls if target == server} | {("gateway", None)}
@@ -993,7 +1091,11 @@
                     item for item in data["configuration"]
                     if item["kind"] == "ConfigMap" and item["metadata"]["name"] == "media-configuration"
                 )["data"]
-                calls = declared_calls(configuration)
+                templates = pod_templates(data["configuration"])
+                assert set(templates) == {"media-configarr", "media-config-seerr"}, case
+                templates.update(pod_templates(data["acquisition"]))
+                policies = data["ingress"] + [r for r in data["acquisition"] if r["kind"] == "NetworkPolicy"]
+                calls = declared_calls(configuration, data["acquisition"], policies, templates)
                 servers = {"radarr", "radarr-remux", "sonarr", "sonarr-anime", "prowlarr", "sabnzbd"}
                 assert {server for _, server, _ in calls} == servers, (case, calls)
                 selected_sonarr = "sonarr-anime" if case == "animeStandard" else "sonarr"
@@ -1003,14 +1105,12 @@
                 seerr = json.loads(configuration["seerr.json"])
                 assert all(set(seerr["arr"][kind]) == {"standard"} for kind in ("radarr", "sonarr")), case
                 assert endpoint(seerr["arr"]["sonarr"]["standard"]["url"]) == (selected_sonarr, 8989), case
-                templates = pod_templates(data["configuration"])
-                assert set(templates) == {"media-configarr", "media-config-seerr"}, case
                 for name in servers | {"seerr"}:
                     templates[name] = [app_labels(name)]
                 assert {item["kind"] for item in data["ingress"]} == {"NetworkPolicy"}
                 for server in sorted(servers):
                     expected = {(client, port) for client, target, port in calls if target == server}
-                    actual = admitted(server, data["ingress"], templates)
+                    actual = admitted(server, policies, templates)
                     assert actual == expected, (case, server, sorted(actual), sorted(expected))
             PY
             touch "$out"

@@ -18,6 +18,8 @@ spec:
     type: Recreate
   template:
     metadata:
+      annotations:
+        kubectl.kubernetes.io/default-container: jellyfin
       labels:
         app.kubernetes.io/controller: main
         app.kubernetes.io/instance: jellyfin
@@ -78,6 +80,130 @@ spec:
             - mountPath: /dev/dri
               mountPropagation: HostToContainer
               name: dri
+        - args:
+            - |
+              publish() {
+                now=$(date +%s) &&
+                  printf '%s %s\n' "$now" "$2" > "/diagnostics/$1.tmp" &&
+                  mv "/diagnostics/$1.tmp" "/diagnostics/$1"
+              }
+              node=/dev/dri/renderD128
+              usable() {
+                [ -c "$node" ] && [ "$(stat -c '%g %a' "$node")" = "506 660" ] || return 1
+                info=$(timeout -k 2 10 /usr/lib/jellyfin-ffmpeg/vainfo --display drm --device "$node" 2>&1) || return 1
+                printf '%s\n' "$info" | grep -Eq '^vainfo: Driver version: Intel iHD driver ' &&
+                  printf '%s\n' "$info" | grep -Eq '^[[:space:]]*VAProfile[[:alnum:]_]+[[:space:]]*:[[:space:]]+VAEntrypointEncSlice(LP)?[[:space:]]*$'
+              }
+
+              tab=$(printf '\t')
+              while :; do
+                result=0
+                if usable; then result=1; fi
+                publish acceleration "$result"
+                if usage=$(timeout -k 2 30 du -sx -B1 /cache 2>/dev/null); then
+                  bytes=${usage%%[[:space:]]*}
+                  case "$bytes" in
+                    ""|*[!0-9]*) ;;
+                    *) [ "$usage" = "$bytes$tab"/cache ] && publish cache "$bytes" ;;
+                  esac
+                fi
+                sleep 60
+              done
+          command:
+            - /bin/sh
+            - -c
+          image: docker.io/jellyfin/jellyfin:12.1@sha256:78d3ea1207d1322471fcac39a614f004f2ccf7e878f95ab2977d752f07e4dd7e
+          imagePullPolicy: IfNotPresent
+          name: jellyfin-diagnostics
+          resources:
+            limits:
+              cpu: 250m
+              memory: 128Mi
+            requests:
+              cpu: 10m
+              memory: 32Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            readOnlyRootFilesystem: true
+            runAsGroup: 751
+            runAsNonRoot: true
+            runAsUser: 751
+            seccompProfile:
+              type: RuntimeDefault
+          volumeMounts:
+            - mountPath: /diagnostics
+              name: diagnostics
+            - mountPath: /cache
+              name: cache
+              readOnly: true
+            - mountPath: /dev/dri
+              mountPropagation: HostToContainer
+              name: dri
+              readOnly: true
+        - args:
+            - |
+              const fs = require('node:fs');
+              const required = 1;
+              function read(name) {
+                let text;
+                try {
+                  text = fs.readFileSync('/diagnostics/' + name, 'utf8');
+                } catch (error) {
+                  if (error.code !== 'ENOENT') console.error(name, error.code);
+                  return;
+                }
+                const sample = /^([1-9]\d*) (0|[1-9]\d*)\n$/.exec(text);
+                if (!sample) return;
+                const timestamp = Number(sample[1]), value = Number(sample[2]);
+                if (Number.isSafeInteger(value) && timestamp <= Date.now() / 1000) return {timestamp, value};
+              }
+              const server = require('node:http').createServer((req, res) => {
+                if (req.method !== 'GET' || req.url !== '/metrics') return res.writeHead(404).end();
+                const gpu = read('acceleration'), cache = read('cache');
+                res.writeHead(200, {'Content-Type': 'text/plain; version=0.0.4; charset=utf-8'});
+                res.write('homelab_jellyfin_acceleration_required ' + required + '\n');
+                if (gpu && gpu.value <= required) {
+                  if (required) res.write('homelab_jellyfin_acceleration_usable ' + gpu.value + '\n');
+                  res.write('homelab_jellyfin_acceleration_observed_timestamp_seconds ' + gpu.timestamp + '\n');
+                }
+                if (cache) {
+                  res.write('homelab_jellyfin_cache_bytes ' + cache.value + '\n');
+                  res.write('homelab_jellyfin_cache_observed_timestamp_seconds ' + cache.timestamp + '\n');
+                }
+                res.end();
+              });
+              server.listen(9707);
+          command:
+            - node
+            - -e
+          image: ghcr.io/dvicory/homelab/jellarr@sha256:ad2cb13fc89dc1dfe9e9d6713dc23f2e7edcd4ccff1bf3fea5f21d5b89bd2be9
+          imagePullPolicy: IfNotPresent
+          name: diagnostic-metrics
+          resources:
+            limits:
+              cpu: 250m
+              memory: 128Mi
+            requests:
+              cpu: 10m
+              memory: 32Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            readOnlyRootFilesystem: true
+            runAsGroup: 751
+            runAsNonRoot: true
+            runAsUser: 751
+            seccompProfile:
+              type: RuntimeDefault
+          volumeMounts:
+            - mountPath: /diagnostics
+              name: diagnostics
+              readOnly: true
       enableServiceLinks: false
       initContainers:
         - command:
@@ -161,6 +287,10 @@ spec:
         - emptyDir:
             sizeLimit: 64Gi
           name: cache
+        - emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+          name: diagnostics
         - hostPath:
             path: /srv/media/data/library
             type: Directory

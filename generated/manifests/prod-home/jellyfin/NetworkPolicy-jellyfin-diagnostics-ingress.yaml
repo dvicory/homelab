@@ -1,0 +1,25 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: jellyfin-diagnostics-ingress
+  namespace: jellyfin
+spec:
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: victoriametrics
+              app.kubernetes.io/part-of: monitoring
+      ports:
+        - port: 9707
+          protocol: TCP
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/controller: main
+      app.kubernetes.io/instance: jellyfin
+      app.kubernetes.io/name: jellyfin
+  policyTypes:
+    - Ingress

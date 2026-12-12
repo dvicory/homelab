@@ -27,6 +27,10 @@ positive:
     apps/v1/Deployment/jellyfin/jellyfin: [pod-secret-readable, pod-pvc-no-fsgroup, jellyfin-runtime, jellyfin-provisioner,
       jellyfin-media, jellyfin-cache, jellyfin-runtime-credentials]
     apps/v1/Deployment/local-path-storage/local-path-provisioner: [pod-secret-readable, pod-pvc-no-fsgroup]
+    apps/v1/Deployment/media/exportarr-prowlarr: [pod-secret-readable, pod-pvc-no-fsgroup]
+    apps/v1/Deployment/media/exportarr-radarr: [pod-secret-readable, pod-pvc-no-fsgroup]
+    apps/v1/Deployment/media/exportarr-sabnzbd: [pod-secret-readable, pod-pvc-no-fsgroup]
+    apps/v1/Deployment/media/exportarr-sonarr: [pod-secret-readable, pod-pvc-no-fsgroup]
     apps/v1/Deployment/media/prowlarr: [pod-secret-readable, pod-pvc-no-fsgroup]
     apps/v1/Deployment/media/radarr: [pod-secret-readable, pod-pvc-no-fsgroup, media-acquisition-mounts]
     apps/v1/Deployment/media/sabnzbd: [pod-secret-readable, pod-pvc-no-fsgroup, media-acquisition-mounts, media-acquisition-identity]
@@ -681,7 +685,7 @@ scenarios:
   fail: [jellyfin-media]
 - name: jellyfin-media-path-not-library
   base: apps/v1/Deployment/jellyfin/jellyfin
-  mutate: .spec.template.spec.volumes[2].hostPath.path = "/srv/media/data"
+  mutate: (.spec.template.spec.volumes[] | select(.name == "media")).hostPath.path = "/srv/media/data"
   fail: [jellyfin-media]
 - name: jellyfin-provisioner-media-access
   base: apps/v1/Deployment/jellyfin/jellyfin
@@ -1454,7 +1458,13 @@ scenarios:
   fail: [media-configuration-inventory]
   applies:
     batch/v1/Job/default/maintenance: [pod-secret-readable, pod-pvc-no-fsgroup]
-# Only the declared holder (the Jellyfin runtime) mounts /dev/dri or holds gpu-render.
+# Only Jellyfin's runtime and its read-only local probe mount /dev/dri.
+- name: accelerator-diagnostics-writable-device
+  mutate: '(.bundle.resources[] | select(.object.kind == "Deployment" and .object.metadata.name == "jellyfin")
+    | .object.spec.template.spec.containers[] | select(.name == "jellyfin-diagnostics")
+    | .volumeMounts[] | select(.name == "dri")).readOnly = false'
+  scope: population
+  fail: [accelerator-grant]
 - name: accelerator-device-outside-grant
   mutate: '(.bundle.resources[] | select(.object.kind == "Deployment" and .object.metadata.name == "argocd-redis"
     and .object.metadata.namespace == "argocd")) |= (.object.spec.template.spec.volumes += [{"name": "dri", "hostPath": {"path": "/dev/dri",

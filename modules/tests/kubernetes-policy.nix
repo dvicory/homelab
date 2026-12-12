@@ -64,6 +64,9 @@
                   settings.kubernetes.services.seerr.phase = lib.mkForce item.seerr;
                   # Cover every Homarr/identity pair by reusing Seerr's two states.
                   settings.kubernetes.services.homarr.phase = lib.mkForce item.seerr;
+                  # Exercise Jellyfin's proxy-only and namespace-plus-proxy
+                  # policies without adding another axis to the render matrix.
+                  routes.jellyfin.sameNamespaceIngress = lib.mkForce (item.seerr == "ready");
                   ingress.mode = lib.mkForce item.mode;
                   ingress.trustedProxyCIDRs = lib.mkForce (
                     lib.optionals (item.mode == "trustedEdges") [

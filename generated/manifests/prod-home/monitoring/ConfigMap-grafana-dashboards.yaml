@@ -3327,6 +3327,77 @@ data:
        "title": "Kubernetes / Compute Resources / Pod",
        "uid": "6581e46e4e5c7ba40a07646395ef7b23"
     }
+  media.json: |
+    {
+      "uid": "homelab-media",
+      "title": "Household media",
+      "tags": ["homelab"],
+      "timezone": "browser",
+      "schemaVersion": 39,
+      "version": 1,
+      "editable": false,
+      "refresh": "30s",
+      "time": {"from": "now-6h", "to": "now"},
+      "panels": [
+        {
+          "id": 1, "title": "Acquisition APIs", "type": "stat",
+          "description": "A failed or incomplete API read is unknown, not an empty queue.",
+          "gridPos": {"x": 0, "y": 0, "w": 12, "h": 4},
+          "datasource": {"type": "prometheus", "uid": "victoriametrics"},
+          "targets": [{"refId": "A", "expr": "homelab_media_source_up{job=\"media-acquisition\"} and on(job,instance) (up{job=\"media-acquisition\"} == 1)", "instant": true, "range": false, "legendFormat": "{{instance_name}}"}],
+          "fieldConfig": {"defaults": {"mappings": [{"type": "value", "options": {"0": {"text": "Unknown", "color": "orange"}, "1": {"text": "Reporting", "color": "green"}}}]}, "overrides": []},
+          "options": {"graphMode": "none", "textMode": "value_and_name"}
+        },
+        {
+          "id": 2, "title": "SABnzbd queue", "type": "stat",
+          "gridPos": {"x": 12, "y": 0, "w": 6, "h": 4},
+          "datasource": {"type": "prometheus", "uid": "victoriametrics"},
+          "targets": [{"refId": "A", "expr": "homelab_media_download_paused{job=\"media-acquisition\"} and (homelab_media_source_up == 1)", "instant": true, "range": false}],
+          "fieldConfig": {"defaults": {"mappings": [{"type": "value", "options": {"0": {"text": "Not paused", "color": "green"}, "1": {"text": "Paused", "color": "orange"}}}]}, "overrides": []},
+          "options": {"graphMode": "none", "textMode": "value"}
+        },
+        {
+          "id": 3, "title": "Jellyfin acceleration", "type": "stat",
+          "description": "Device access and driver capabilities, not a test encode. Direct play can work without the GPU.",
+          "gridPos": {"x": 18, "y": 0, "w": 6, "h": 4},
+          "datasource": {"type": "prometheus", "uid": "victoriametrics"},
+          "targets": [{"refId": "A", "expr": "homelab:jellyfin_acceleration:state", "instant": true, "range": false}],
+          "fieldConfig": {"defaults": {"mappings": [{"type": "value", "options": {"0": {"text": "Degraded", "color": "red"}, "1": {"text": "Usable", "color": "green"}, "2": {"text": "Software", "color": "blue"}}}]}, "overrides": []},
+          "options": {"graphMode": "none", "textMode": "value"}
+        },
+        {
+          "id": 4, "title": "Queue items awaiting import", "type": "timeseries",
+          "gridPos": {"x": 0, "y": 4, "w": 12, "h": 8},
+          "datasource": {"type": "prometheus", "uid": "victoriametrics"},
+          "targets": [
+            {"refId": "A", "expr": "homelab_media_import_pending{job=\"media-acquisition\"}", "legendFormat": "{{instance_name}} pending"},
+            {"refId": "B", "expr": "homelab_media_import_blocked{job=\"media-acquisition\"}", "legendFormat": "{{instance_name}} blocked"}
+          ],
+          "fieldConfig": {"defaults": {"min": 0, "decimals": 0}, "overrides": []},
+          "options": {"tooltip": {"mode": "multi"}}
+        },
+        {
+          "id": 5, "title": "Jellyfin cache · 64 GiB limit", "type": "timeseries",
+          "description": "All cache volume usage, including transcode segments. The pod can be evicted at the limit.",
+          "gridPos": {"x": 12, "y": 4, "w": 12, "h": 8},
+          "datasource": {"type": "prometheus", "uid": "victoriametrics"},
+          "targets": [{"refId": "A", "expr": "homelab:jellyfin_cache_bytes:fresh", "legendFormat": "Used"}],
+          "fieldConfig": {"defaults": {"min": 0, "unit": "bytes", "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "orange", "value": 54760833024}, {"color": "red", "value": 68719476736}]}, "custom": {"thresholdsStyle": {"mode": "dashed"}}}, "overrides": []},
+          "options": {}
+        },
+        {
+          "id": 6, "title": "Acquisition problems reported by applications", "type": "state-timeline",
+          "gridPos": {"x": 0, "y": 12, "w": 24, "h": 7},
+          "datasource": {"type": "prometheus", "uid": "victoriametrics"},
+          "targets": [
+            {"refId": "A", "expr": "homelab_media_download_client_unavailable{job=\"media-acquisition\"}", "legendFormat": "{{instance_name}} · download client"},
+            {"refId": "B", "expr": "homelab_media_indexer_unavailable{job=\"media-acquisition\"}", "legendFormat": "{{instance_name}} · indexers"}
+          ],
+          "fieldConfig": {"defaults": {"mappings": [{"type": "value", "options": {"0": {"text": "No fault reported", "color": "green"}, "1": {"text": "Check application", "color": "orange"}}}]}, "overrides": []},
+          "options": {"mergeValues": true, "showValue": "never"}
+        }
+      ]
+    }
   node-exporter-full.json: |-
     {
       "__requires": [

@@ -52,46 +52,8 @@
       requiredFormats = localPolicy "required-formats";
       preferredProfile = localPolicy "hd-preferred";
       profileData = kind: key: policySource.profiles.${kind}.${key};
-      routePrefix =
-        route:
-        if route == null || route.pathPrefix == "/" then "" else lib.removeSuffix "/" route.pathPrefix;
-      factFor =
-        {
-          namespace,
-          service,
-          port,
-          routeKey,
-          apiSecretKey ? null,
-        }:
-        let
-          route = if routeKey == null then null else builtins.getAttr routeKey routes;
-          prefix = routePrefix route;
-        in
-        {
-          inherit
-            namespace
-            service
-            port
-            routeKey
-            apiSecretKey
-            ;
-          routePrefix = prefix;
-          externalUrl = if route == null then null else "https://${builtins.head route.hostnames}${prefix}";
-        };
-      arrFacts = kind: lib.mapAttrs (_: cfg: factFor cfg.integration) settings.${kind};
-      services = {
-        prowlarr = factFor (
-          cluster.settings.kubernetes.services.prowlarr.integration // { routeKey = "prowlarr"; }
-        );
-        sabnzbd = factFor (
-          cluster.settings.kubernetes.services.sabnzbd.integration // { routeKey = "sabnzbd"; }
-        );
-        seerr = factFor (
-          cluster.settings.kubernetes.services.seerr.integration // { routeKey = "requests"; }
-        );
-        radarr = arrFacts "radarr";
-        sonarr = arrFacts "sonarr";
-      };
+      services = import ./_media-endpoints.nix { inherit cluster routes lib; };
+      inherit (services) routePrefix;
       apps = {
         jellyfin = cluster.settings.kubernetes.services.jellyfin.integration;
         inherit (services) prowlarr sabnzbd seerr;
@@ -486,13 +448,10 @@
         };
       };
 
-      secretName = cluster.settings.kubernetes.services.media.configurationSecret;
-      arrSecretKeys = lib.unique (
-        map (cfg: cfg.apiSecretKey) (
-          builtins.attrValues cluster.settings.kubernetes.services.media.radarr
-          ++ builtins.attrValues cluster.settings.kubernetes.services.media.sonarr
-        )
-      );
+      secretName = settings.configurationSecret;
+      arrSecretKeys = lib.unique (map (cfg: cfg.apiSecretKey) (
+        builtins.attrValues settings.radarr ++ builtins.attrValues settings.sonarr
+      ));
       generatedPolicy = policyConfig cluster routes;
       configurationData = {
         "config.yml" = configarrConfig cluster;
@@ -828,6 +787,136 @@
         }
       ];
       seerrScript = builtins.readFile ./seerr.mjs;
+      exporter =
+        source:
+        let
+          inherit (source) app namespace port;
+          name = source.service;
+          metadata = {
+            inherit namespace name;
+            labels = services.appPods name;
+          };
+          env = {
+            URL = endpoint source.target;
+            PORT = toString port;
+            REQUEST_TIMEOUT = "5s";
+            # Redirect errors may include SAB's query key. Suppress slog
+            # through ERROR and rely on the collector error metrics.
+            LOG_LEVEL = "ERROR+1";
+          }
+          // lib.optionalAttrs (app != "sabnzbd") {
+            DISABLE_HISTORY_METRICS = "true";
+          }
+          // lib.optionalAttrs (app == "radarr" || app == "sonarr") {
+            ENABLE_UNKNOWN_QUEUE_ITEMS = "true";
+            DISABLE_WANTED_METRICS = "true";
+          }
+          // lib.optionalAttrs (app == "sonarr") {
+            DISABLE_EPISODE_METRICS = "true";
+            DISABLE_QUALITY_METRICS = "true";
+          };
+        in
+        [
+          # The same Application installs each policy before its credentialed
+          # Pod and prunes it last. Sibling Applications can sync independently.
+          {
+            apiVersion = "networking.k8s.io/v1";
+            kind = "NetworkPolicy";
+            metadata = {
+              inherit namespace;
+              name = "media-${name}-ingress";
+              annotations."argocd.argoproj.io/sync-wave" = "-1";
+            };
+            spec = {
+              podSelector.matchLabels = metadata.labels;
+              policyTypes = [ "Ingress" "Egress" ];
+              ingress = [
+                {
+                  from = [ cluster.settings.kubernetes.services.monitoring.integration.scraper ];
+                  ports = [ { protocol = "TCP"; inherit port; } ];
+                }
+              ];
+              egress = [
+                {
+                  to = [ { podSelector.matchLabels = services.appPods source.target.service; } ];
+                  ports = [ { protocol = "TCP"; inherit (source.target) port; } ];
+                }
+                {
+                  to = [
+                    {
+                      namespaceSelector.matchLabels."kubernetes.io/metadata.name" = "kube-system";
+                      podSelector.matchLabels."k8s-app" = "kube-dns";
+                    }
+                  ];
+                  ports = map (protocol: { inherit protocol; port = 53; }) [ "TCP" "UDP" ];
+                }
+              ];
+            };
+          }
+          {
+            apiVersion = "v1";
+            kind = "Service";
+            inherit metadata;
+            spec = {
+              selector = metadata.labels;
+              ports = [
+                {
+                  name = "metrics";
+                  inherit port;
+                }
+              ];
+            };
+          }
+          {
+            apiVersion = "apps/v1";
+            kind = "Deployment";
+            inherit metadata;
+            spec = {
+              selector.matchLabels = metadata.labels;
+              template = {
+                metadata.labels = metadata.labels;
+                spec = {
+                  automountServiceAccountToken = false;
+                  enableServiceLinks = false;
+                  securityContext = {
+                    runAsUser = 1000;
+                    runAsGroup = 1000;
+                    runAsNonRoot = true;
+                    seccompProfile.type = "RuntimeDefault";
+                  };
+                  containers = [
+                    {
+                      name = "exportarr";
+                      # Upstream linux/amd64, revision 88b9d3d0. v2.3 mislabels
+                      # mixed queues and emits no sample for an empty one.
+                      image = "ghcr.io/onedr0p/exportarr@sha256:6c0bcd481705f85ea71d698c4d876afc708cfbc2a2a62cfba5e256eda9260d5e";
+                      args = [ app ];
+                      env = lib.mapAttrsToList (name: value: { inherit name value; }) env ++ [
+                        ((secretEnv secretName source.target.apiSecretKey) // { name = "API_KEY"; })
+                      ];
+                      securityContext = {
+                        allowPrivilegeEscalation = false;
+                        readOnlyRootFilesystem = true;
+                        capabilities.drop = [ "ALL" ];
+                      };
+                      resources = {
+                        requests = {
+                          cpu = "25m";
+                          memory = "64Mi";
+                        };
+                        limits = {
+                          cpu = "500m";
+                          memory = "256Mi";
+                        };
+                      };
+                      readinessProbe.tcpSocket.port = port;
+                    }
+                  ];
+                };
+              };
+            };
+          }
+        ];
     in
     assert lib.assertMsg (
       coordination.uid == 1000
@@ -897,6 +986,12 @@
           (periodic "media-configarr" 7 configarrJob)
           (periodic "media-config-seerr" 37 (seerrJob false))
         ];
+      };
+      # Independent of configuration hooks: a failed collector must not gate provisioning.
+      applications.media-acquisition = {
+        namespace = "media";
+        annotations."argocd.argoproj.io/sync-wave" = "5";
+        objects = lib.concatMap exporter services.exporters;
       };
     };
 }
