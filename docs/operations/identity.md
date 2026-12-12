@@ -46,17 +46,19 @@ Kanidm tile starts the application's sign-in directly.
 Provisioning owns every Kanidm OAuth2 client and deletes undeclared
 clients, including manually created ones. Declare new clients in Nix.
 
-Use separate Secrets for different clients until the fixed image is
-selected through the [helper release procedure](jellyfin.md#deliver-helper-images).
-Even then, every client needs its own key.
+Prefer a separate Secret for each client. Anyone who can read a Secret
+can read all its keys. If clients share one, give each a distinct key
+and use compatible labels. Before rolling back the [provisioning helper](jellyfin.md#deliver-helper-images),
+check that it preserves every key or move the clients to separate Secrets.
 
 Administrator clients must use `homelab-admin` as their `eligibleGroup`.
 See [Homarr operations](homarr.md#prerequisites) for portal eligibility and
 board permissions.
 
-Provisioning revokes and restores client grants one client at a time. If
-the Job fails, access may be revoked for some apps but not others. Check
-the `kanidm-provision` Job logs, fix the failure, and rerun provisioning.
+Provisioning revokes client grants before publishing Secrets and restores
+them only after all Secrets are published. A failed run can leave some or
+all apps inaccessible. Check the `kanidm-provision` Job logs, fix the
+failure, and rerun provisioning.
 
 ### Verify application upgrades
 
