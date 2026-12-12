@@ -375,6 +375,14 @@ in
             unknown["encoding"]["enableToneMapping"] = True
             pathlib.Path("jellarr-unknown-key.yml").write_text(yaml.safe_dump(unknown))
             pathlib.Path("bootstrap.mjs").write_text(configuration["data"]["bootstrap.mjs"])
+            job = yaml.safe_load(
+                (environment / "jellyfin-configuration" / "Job-jellyfin-configuration.yaml").read_text()
+            )
+            container, = job["spec"]["template"]["spec"]["containers"]
+            script, = container["args"]
+            pathlib.Path("jellarr.mjs").write_text(configuration["data"][pathlib.Path(script).name])
+            pathlib.Path("config.yml").write_text(configuration["data"]["config.yml"])
+            pathlib.Path("env.json").write_text(json.dumps({e["name"]: e["value"] for e in container["env"]}))
 
             PY
 
@@ -394,7 +402,7 @@ in
               grep -q "Configuration validation failed" jellarr-unknown-key.yml.out \
                 || { cat jellarr-unknown-key.yml.out >&2; exit 1; }
             ''}
-            node ${./jellyfin-bootstrap.mjs} bootstrap.mjs
+            node ${./jellyfin-bootstrap.mjs} bootstrap.mjs jellarr.mjs config.yml env.json
 
             # Partial-state preflight: run the script the provisioner image runs
             # against empty, initialized and partial /config fixtures.

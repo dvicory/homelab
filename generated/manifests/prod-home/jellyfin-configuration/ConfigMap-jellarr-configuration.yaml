@@ -79,6 +79,83 @@ data:
       }
     }
   config.yml: '{"base_url":"http://jellyfin.jellyfin.svc.cluster.local:8096","encoding":{"allowAv1Encoding":false,"allowHevcEncoding":false,"enableDecodingColorDepth10Hevc":true,"enableDecodingColorDepth10HevcRext":true,"enableDecodingColorDepth10Vp9":true,"enableDecodingColorDepth12HevcRext":true,"enableHardwareEncoding":true,"hardwareAccelerationType":"qsv","hardwareDecodingCodecs":["h264","hevc","mpeg2video","vc1","vp9","av1"],"qsvDevice":"/dev/dri/renderD128","vaapiDevice":"/dev/dri/renderD128"},"library":{"virtualFolders":[{"collectionType":"movies","libraryOptions":{"pathInfos":[{"path":"/media/movies"}]},"name":"Movies"},{"collectionType":"tvshows","libraryOptions":{"pathInfos":[{"path":"/media/tv"}]},"name":"Shows"}]},"plugins":[{"configuration":{"AllowPassChange":false,"CreateUsersFromLdap":true,"EnableAllFolders":true,"EnableLdapAdminFilterMemberUid":false,"EnableLdapProfileImageSync":false,"LdapAdminBaseDn":"","LdapAdminFilter":"(&(class=person)(memberof=spn=homelab-admin@id.bzfx.net,dc=id,dc=bzfx,dc=net))","LdapBaseDn":"dc=id,dc=bzfx,dc=net","LdapBindPassword":"","LdapBindUser":"","LdapPort":3636,"LdapRootCaPath":"","LdapSearchAttributes":"name","LdapSearchFilter":"(&(class=person)(|(memberof=spn=jellyfin-users@id.bzfx.net,dc=id,dc=bzfx,dc=net)(memberof=spn=homelab-admin@id.bzfx.net,dc=id,dc=bzfx,dc=net)))","LdapServer":"id.bzfx.net","LdapUidAttribute":"uuid","LdapUsernameAttribute":"name","SkipSslVerify":false,"UseSsl":true,"UseStartTls":false},"name":"LDAP-Auth"}],"system":{"enableMetrics":true},"version":1}'
+  jellarr.mjs: |
+    import { execFileSync } from "node:child_process";
+    import fs from "node:fs";
+
+    execFileSync("/bin/jellarr", { stdio: "inherit" });
+
+    const config = JSON.parse(fs.readFileSync("/config/config.yml", "utf8"));
+    const enabled = JSON.parse(process.env.ENABLE_REALTIME_MONITOR);
+    const key = fs.readFileSync("/run/jellarr/api-key", "utf8").trim();
+    async function request(path, options = {}) {
+      const response = await fetch(config.base_url + path, {
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: 'MediaBrowser Client="jellarr", Device="cli", DeviceId="jellarr", Version="0.1.0", Token="' + key + '"',
+        },
+        ...options,
+      });
+      if (!response.ok) throw new Error(path + " failed: " + response.status);
+      if (response.status !== 204) return response.json();
+    }
+
+    // Library creation starts an asynchronous scan. It can take its
+    // watcher snapshot between two option writes. Serialize the repair
+    // with that scan, under the Job's deadline, without cancelling it.
+    for (;;) {
+      // Re-read after waiting: preserve edits made while a scan ran.
+      const folders = await request("/Library/VirtualFolders");
+      const managed = config.library.virtualFolders.map(({ name, collectionType, libraryOptions }) => {
+        const matches = folders.filter(folder => folder.Name === name);
+        const folder = matches[0];
+        if (matches.length !== 1 || !folder.ItemId || !folder.LibraryOptions ||
+            folder.CollectionType !== collectionType ||
+            folder.Locations.length !== libraryOptions.pathInfos.length ||
+            !libraryOptions.pathInfos.every(({ path }) => folder.Locations.includes(path))) {
+          throw new Error("Expected a unique Jellarr library with declared type and paths: " + name);
+        }
+        return folder;
+      });
+      const drift = managed.filter(folder => folder.LibraryOptions.EnableRealtimeMonitor !== enabled);
+      const tasks = await request("/ScheduledTasks");
+      const scan = tasks.find(task => task.Key === "RefreshLibrary");
+      if (scan.State === "Running") {
+        await new Promise(resolve => setTimeout(resolve, 5000));
+        continue;
+      }
+      if (scan.State !== "Idle") throw new Error("Library scan is not available");
+      // A rejected start leaves the *previous* successful result intact.
+      // Every one-shot run must witness a new scan, even on retry.
+      try {
+        for (const { ItemId, LibraryOptions } of drift) {
+          await request("/Library/VirtualFolders/LibraryOptions", {
+            method: "POST",
+            body: JSON.stringify({ Id: ItemId, LibraryOptions: { ...LibraryOptions, EnableRealtimeMonitor: enabled } }),
+          });
+        }
+        // A 204 only acknowledges the request. Take the baseline after
+        // the writes so an intervening scan cannot count as our repair.
+        const taskPath = "/ScheduledTasks/" + scan.Id;
+        const before = await request(taskPath);
+        if (before.State !== "Idle") throw new Error("Library scan started during repair");
+        await request("/ScheduledTasks/Running/" + scan.Id, { method: "POST" });
+        for (;;) {
+          const current = await request(taskPath);
+          const result = current.LastExecutionResult;
+          if (current.State === "Idle" && result?.EndTimeUtc &&
+              result.EndTimeUtc !== before.LastExecutionResult?.EndTimeUtc) {
+            if (result.Status !== "Completed") throw new Error("Library scan did not complete successfully");
+            break;
+          }
+          await new Promise(resolve => setTimeout(resolve, 5000));
+        }
+      } catch (error) {
+        console.error("Discovery update incomplete. Check libraries and run Scan Media Library before retrying.", error.message);
+        process.exitCode = 42;
+      }
+      break;
+    }
 kind: ConfigMap
 metadata:
   annotations:

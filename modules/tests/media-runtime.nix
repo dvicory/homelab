@@ -73,6 +73,8 @@
         root = ../..;
         fileset = lib.fileset.unions [
           ./media-live-acceptance.py
+          ./media_request.py
+          ./media_catalog.py
           ../../generated/manifests/prod-home
           ../../assets/media-policy
         ];
