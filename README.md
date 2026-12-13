@@ -34,7 +34,7 @@ NixOS homelab and nix-darwin workstation configuration, composed with
 | `media/sabnzbd` | [`sabnzbd.plus2.danielvicory.dev`](https://sabnzbd.plus2.danielvicory.dev/) | `public` | Admin required | yes |
 | `media/sonarr` | [`sonarr.plus2.danielvicory.dev`](https://sonarr.plus2.danielvicory.dev/) | `public` | Admin required | yes |
 
-Routes reflect generated manifests, not live health.
+The routes listed here come from generated manifests, not live health checks.
 See the [route inventory](docs/operations.md#declared-routes) for secondary hostnames and publication gates.
 
 ## Operate and recover
