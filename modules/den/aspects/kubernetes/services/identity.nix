@@ -370,7 +370,7 @@ in
         tls_key = "/etc/kanidm/tls/tls.key"
         domain = "${domain}"
         origin = "https://${domain}"
-        ldapbindaddress = "127.0.0.1:${toString directory.port}"
+        ldapbindaddress = "0.0.0.0:${toString directory.port}"
       '';
       # A missing revision must block startup, never bind an older subPath file.
       serverConfigName = "kanidm-config-${builtins.hashString "sha256" serverConfig}";
