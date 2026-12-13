@@ -123,7 +123,7 @@ jobs:
           } >> "$GITHUB_ENV"
       - &runner-fingerprint
         name: Identify the disposable Docker runner
-        if: runner.os == 'Linux' && runner.arch == 'X64' && (github.job == 'native-applications' || env.PROOF_DIGEST != '')
+        if: runner.os == 'Linux' && (github.job == 'native-applications' || (runner.arch == 'X64' && env.PROOF_DIGEST != ''))
         run: |
           set -euo pipefail
           docker_version=$(docker --host unix:///var/run/docker.sock version --format '{{.Server.Version}}')
@@ -830,7 +830,7 @@ jobs:
             printf 'runner_image=%s\nrunner_image_version=%s\n' "${ImageOS:-unknown}" "${ImageVersion:-unknown}"
             uname -a
             nix --version
-            git rev-parse HEAD HEAD:generated/manifests/prod-home
+            git rev-parse HEAD HEAD^{tree}
             sha256sum flake.lock
             if [ "$(jq -r .requirements.ownedStorage <<< "$APPLICATION")" = true ]; then
               df -h / /nix

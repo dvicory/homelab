@@ -161,10 +161,9 @@ in
         also rebuilds the registered hosted checks, including VM tests, even
         when a signed result exists. It cannot publish to Cachix or release helpers.
 
-        PR checks start alongside the inventory. When signed Darwin chart
-        inputs are available, a hosted Linux runner can evaluate the current
-        Darwin check graph. macOS still builds any missing checks. Missing
-        inputs or a new chart send evaluation back to macOS.
+        PR checks start alongside the inventory. A hosted Linux runner can
+        evaluate the Darwin check graph using signed evaluation inputs.
+        Missing inputs send evaluation back to macOS. Darwin builds run on macOS.
 
         For remaining x86 Linux runtime checks the PR plan verifies signed
         results from Homelab Cachix before scheduling misses. Each platform renders and
@@ -192,11 +191,17 @@ in
         hints, not a root-cause diagnosis; unavailable or unclassified results
         remain unresolved. A witness does not replace the failed acceptance.
 
-        Keep output selection, capabilities and registration decisions in
-        [`modules/flake/ci.nix`](modules/flake/ci.nix), not check-name branches in
-        the workflow. [The workflow](.github/workflows/ci.yml) owns dispatch and
-        artifacts; [`required-ci.py`](.github/required-ci.py) owns their final
-        join. Maintainers must require the final `Required CI` status in branch
+        CI discovers hosts, packages, development outputs and checks on the
+        configured flake systems. Register native acceptance with the app's
+        `perSystem.hostedNativeApplications`, not by editing the workflow.
+        Inspect `nix eval --json .#hostedCiPlan` when changing coverage.
+        [CI policy](modules/flake/ci.nix) protects mandatory checks against
+        accidental deletion. A new platform needs a supported runner; a check
+        with no capable executor fails planning.
+
+        [The workflow](.github/workflows/ci.yml) dispatches jobs and collects
+        artifacts. [`required-ci.py`](.github/required-ci.py) verifies coverage.
+        Maintainers must require the final `Required CI` status in branch
         protection; repository source alone cannot configure that protection.
 
         ## Update workflow dependencies

@@ -11,6 +11,20 @@ in
   perSystem =
     { pkgs, system, ... }:
     lib.optionalAttrs (system == "x86_64-linux") {
+      hostedNativeApplications = [
+        {
+          name = "household-sign-in-runtime";
+          arguments = [ ];
+          timeoutSeconds = 3000;
+          requirements = {
+            docker = true;
+            root = true;
+            ownedStorage = true;
+          };
+          loopbackHost = domain;
+          cleanupPrefix = "household";
+        }
+      ];
       apps.household-sign-in-runtime = {
         type = "app";
         program = lib.getExe self.packages.${system}.household-sign-in-runtime;
