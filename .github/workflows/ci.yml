@@ -161,13 +161,15 @@ jobs:
           fi
           cat "$RUNNER_TEMP/check-inventory.json"
           echo '{}' > "$RUNNER_TEMP/reuse.json"
+          echo '[]' > "$RUNNER_TEMP/runtime-reuse.json"
           if [ -n "$PROOF_DIGEST" ]; then
             nix eval --json .#hostedCiArtifacts.x86_64-linux.nativeApplications > "$RUNNER_TEMP/native-artifacts.json"
             gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -p "executor-*-$GITHUB_RUN_ATTEMPT" -D "$RUNNER_TEMP/runners"
-            python3 .github/ci/verify.py --plan-native "$RUNNER_TEMP"
+            python3 .github/ci/verify.py --plan-reuse "$RUNNER_TEMP"
             echo "executor_attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
           fi
           jq -ce --arg check "$CHECK" --arg system "$system" --arg event "$GITHUB_EVENT_NAME" \
+            --slurpfile prior "$RUNNER_TEMP/runtime-reuse.json" \
             --slurpfile reuse "$RUNNER_TEMP/reuse.json" '
             def check_row($system):
               {system: $system, group: (if .runtime then "runtime" else "checks" end),
@@ -193,6 +195,7 @@ jobs:
                     select($event != "pull_request" or $platform.key != "x86_64-linux") |
                     $platform.value.inventory.runtime |
                     sort_by(.name as $name | $platform.value.priority | index($name) // length)[] |
+                    select(.name as $name | all($prior[0][]; .system != $platform.key or .check != $name)) |
                     check_row($platform.key)]
                  + [to_entries[] as $platform | $platform.value.groups[] as $group |
                     select($event != "pull_request" and $group != "checks" and ($platform.key != "aarch64-darwin" or $group != "darwinConfigurations")) |
@@ -219,32 +222,7 @@ jobs:
           path: |
             ${{ runner.temp }}/check-inventory.json
             ${{ runner.temp }}/reuse.json
-          if-no-files-found: error
-
-  runtime-plan:
-    needs: baseline
-    env: *evidence
-    name: Resolve signed runtime results
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
-    outputs:
-      matrix: ${{ steps.runtime.outputs.matrix }}
-      dispatch: ${{ steps.runtime.outputs.dispatch }}
-    steps:
-      - *checkout
-      - *runner-fingerprint
-      - *share-runner
-      - *download-proof
-      - *install-nix
-      - *shared-public-caches
-      - name: Realize exact cached results without running VMs
-        id: runtime
-        run: python3 .github/ci/plan_runtime.py "$RUNNER_TEMP"
-      - name: Upload actual substituted outputs and remaining declarations
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: runtime-plan-${{ github.run_id }}
-          path: ${{ runner.temp }}/runtime-plan.json
+            ${{ runner.temp }}/runtime-reuse.json
           if-no-files-found: error
 
   bootstrap-darwin-builder:
@@ -363,7 +341,8 @@ jobs:
           witness-carnage: true
       - *build-scratch
 
-      - name: Install Nix on Linux
+      - &install-linux
+        name: Install Nix on Linux
         if: runner.os == 'Linux'
         uses: cachix/install-nix-action@448cde739abec1eaf0646249e3d25bb8d9bc7702 # v31.11.2
         with:
@@ -630,6 +609,36 @@ jobs:
             ${{ runner.temp }}/base-plan.json
           if-no-files-found: error
 
+  runtime-plan:
+    needs: baseline
+    env: *evidence
+    name: Resolve signed runtime results
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.runtime.outputs.matrix }}
+      dispatch: ${{ steps.runtime.outputs.dispatch }}
+    steps:
+      - *checkout
+      - *runner-fingerprint
+      - *share-runner
+      - *download-proof
+      - name: Enable KVM when available for an in-place test
+        run: if [ -c /dev/kvm ]; then sudo chmod a+rw /dev/kvm; fi
+      - *linux-storage
+      - *build-scratch
+      - *install-linux
+      - *shared-public-caches
+      - name: Resolve runtime results and execute a single eligible VM miss
+        id: runtime
+        run: python3 .github/ci/plan_runtime.py "$RUNNER_TEMP"
+      - name: Upload actual substituted outputs and remaining declarations
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: runtime-plan-${{ github.run_id }}
+          path: ${{ runner.temp }}/runtime-plan.json
+          if-no-files-found: error
+
   darwin-plan:
     needs: baseline
     env: *evidence
@@ -640,6 +649,7 @@ jobs:
       digest: ${{ steps.graph.outputs.digest }}
       archive: ${{ steps.graph.outputs.archive }}
       matrix: ${{ steps.groups.outputs.matrix }}
+      dispatch: ${{ steps.groups.outputs.dispatch }}
     steps:
       - *checkout
       - *download-proof
@@ -654,8 +664,13 @@ jobs:
         run: |
           echo "archive=darwin-checks-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
           bash .github/ci/prepare_darwin.sh
+      - name: Select Darwin builds
+        id: groups
+        env:
+          SYSTEM: aarch64-darwin
+        run: python3 .github/ci/plan_outputs.py
       - name: Transfer current check derivation and sources
-        if: steps.graph.outputs.digest != ''
+        if: steps.graph.outputs.digest != '' && steps.groups.outputs.transfer == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: ${{ steps.graph.outputs.archive }}
@@ -663,15 +678,11 @@ jobs:
           compression-level: 0
           retention-days: 1
           if-no-files-found: error
-      - name: Select Darwin builds
-        id: groups
-        env:
-          SYSTEM: aarch64-darwin
-        run: python3 .github/ci/plan_outputs.py
       - *group-receipts
 
   darwin-checks:
     needs: [baseline, darwin-plan, bootstrap-darwin-builder]
+    if: needs.darwin-plan.outputs.dispatch == 'true'
     name: ${{ matrix.group }} (${{ matrix.system }})
     runs-on: *hosted-runner
     env:
@@ -1029,6 +1040,7 @@ jobs:
                 or (.key == "build-darwin-configuration" and $event == "pull_request")
                 or (($topology.darwin | not) and (.key == "bootstrap-darwin-builder" or .key == "build-darwin-configuration" or .key == "darwin-plan" or .key == "darwin-checks"))
                 or (.key == "build" and $jobs.plan.outputs.build == "false")
+                or (.key == "darwin-checks" and $jobs["darwin-plan"].outputs.dispatch == "false")
                 or (.key == "runtime-build" and $jobs["runtime-plan"].outputs.dispatch != "true")
                 or (.key == "native-applications" and $jobs.plan.outputs.native == "false")
                 then "skipped" else "success" end))' <<< "$RESULTS"
