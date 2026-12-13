@@ -1,5 +1,14 @@
-{ ... }:
+{ lib, ... }:
 {
+  perSystem =
+    { system, ... }:
+    {
+      verificationRequirements = lib.optionalAttrs (system == "x86_64-linux") {
+        public-edge-runtime = "vm";
+        verify-kubernetes-api-gateway = "native";
+      };
+    };
+
   den.aspects.kubernetes.services.gateway.k8s-manifests =
     {
       cluster,
