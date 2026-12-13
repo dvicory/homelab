@@ -202,28 +202,40 @@ let
     in
     lib.filterAttrs (name: _: lib.elem name names) (checksFor system);
 
-  ciJobs = lib.genAttrs ciSystems (
-    system:
+  ciEntries = lib.genAttrs ciSystems (system: {
+    packages = project system "packages" ((self.packages or { }).${system} or { });
+    checks = project system "checks" (checksFor system);
+    devShells = project system "development" ((self.devShells or { }).${system} or { });
+    formatters = project system "development" {
+      default = (self.formatter or { }).${system} or null;
+    };
+    nixosConfigurations = configurationsFor system "nixosConfigurations" (
+      configuration: configuration.config.system.build.toplevel
+    );
+    darwinConfigurations = configurationsFor system "darwinConfigurations" (
+      configuration: configuration.system
+    );
+    homeConfigurations = configurationsFor system "homeConfigurations" (
+      configuration: configuration.activationPackage
+    );
+  });
+
+  ciJobs = lib.mapAttrs (
+    system: groups:
     withSystem system (
-      { pkgs, ... }:
-      lib.mapAttrs (name: entries: pkgs.linkFarm "ci-${name}" entries) {
-        packages = project system "packages" ((self.packages or { }).${system} or { });
-        checks = project system "checks" (checksFor system);
-        devShells = project system "development" ((self.devShells or { }).${system} or { });
-        formatters = project system "development" {
-          default = (self.formatter or { }).${system} or null;
-        };
-        nixosConfigurations = configurationsFor system "nixosConfigurations" (
-          configuration: configuration.config.system.build.toplevel
-        );
-        darwinConfigurations = configurationsFor system "darwinConfigurations" (
-          configuration: configuration.system
-        );
-        homeConfigurations = configurationsFor system "homeConfigurations" (
-          configuration: configuration.activationPackage
-        );
-      }
+      { pkgs, ... }: lib.mapAttrs (name: entries: pkgs.linkFarm "ci-${name}" entries) groups
     )
+  ) ciEntries;
+
+  # Configuration keys are already flat. Never inspect their toplevel or activation package.
+  outputMembers = lib.mapAttrs (
+    group: entries:
+    if lib.hasSuffix "Configurations" group then
+      builtins.attrNames entries
+    else
+      lib.collect builtins.isString (
+        lib.mapAttrsRecursiveCond (value: !lib.isDerivation value) (path: _: lib.showAttrPath path) entries
+      )
   );
 
   nativeApplicationsFor =
@@ -298,6 +310,7 @@ let
         checkInventory system
       );
       groups = builtins.attrNames self.hostedCiJobs.${system};
+      outputMembers = outputMembers (builtins.removeAttrs ciEntries.${system} [ "checks" ]);
       verificationRequirements = withSystem system ({ config, ... }: config.verificationRequirements);
       priority = lib.sort (a: b: priority a > priority b) (
         lib.filter (name: priority name > 0) (map (e: e.name) (checkInventory system).runtime)

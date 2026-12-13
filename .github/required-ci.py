@@ -334,12 +334,16 @@ def metadata_path_self_test():
                         raise AssertionError(f"outside metadata link accepted: {name}, ancestor={ancestor}")
 
 
-def coverage(plan):
+def coverage(plan, skip_members=()):
     rows = {}
     for system, platform in plan.items():
         rows["platform", system, ""] = {}
         for group in platform["groups"]:
             rows["output group", system, group] = {}
+        if system not in skip_members:
+            for group, names in platform.get("outputMembers", {}).items():
+                for name in names:
+                    rows["output", system, (group, name)] = {}
         obligations = platform.get("verificationRequirements", {})
         for check in platform["inventory"]["inventory"]:
             rows["check", system, check["name"]] = {
@@ -366,25 +370,31 @@ def coverage_summary(base, current):
         text = re.sub(r"[`<>&:#]", lambda m: f"\\u{ord(m[0]):04x}", text)
         return "`" + (text if len(text) <= 120 else text[:117] + "...") + "`"
 
-    before, after = coverage(base), coverage(current)
+    transition = {s for s in base.keys() & current.keys()
+                  if "outputMembers" not in base[s] and "outputMembers" in current[s]}
+    before, after = coverage(base), coverage(current, transition)
     changes = {
         "Removed": before.keys() - after.keys(),
         "Reclassified": {k for k in before.keys() & after.keys() if before[k] != after[k]},
         "Added": after.keys() - before.keys(),
     }
     lines = ["## Hosted CI coverage"]
-    if not any(changes.values()):
+    if transition:
+        lines.append("\nBase plan lacks output member names; only groups compared for those outputs.")
+    elif not any(changes.values()):
         lines.append("\nNo coverage changes.")
     for title, keys in changes.items():
         if not keys:
             continue
         lines.append(f"\n### {title} ({len(keys)})\n")
         # A platform change can bring hundreds of checks; show the platform and groups first.
-        kinds = ("platform", "output group", "native", "check")
+        kinds = ("platform", "output group", "native", "output", "check")
         for key in sorted(keys, key=lambda k: (kinds.index(k[0]), k))[:20]:
             kind, system, name = key
             row = f"- {kind} {label(system)}"
-            if kind != "platform":
+            if kind == "output":
+                row += " / " + label(name[0]) + " / " + label(name[1])
+            elif kind != "platform":
                 row += " / " + label(name)
             old, new = before.get(key, {}), after.get(key, {})
             details = []
@@ -439,6 +449,14 @@ def self_test():
     checks = target["inventory"]["inventory"]
     checks[0]["drvPath"] = "/nix/store/changed.drv"
     assert "No coverage changes." in coverage_summary(plan, changed)
+    target["outputMembers"] = {"packages": ["nested.old"]}
+    summary = coverage_summary(plan, changed)
+    assert "Base plan lacks" in summary and "Added" not in summary
+    plan["x86_64-linux"]["outputMembers"] = {"packages": ["nested.`\n::error::<img>"]}
+    summary = coverage_summary(changed, plan)
+    assert 'Removed (1)' in summary and '"nested.old"' in summary
+    assert 'Added (1)' in summary and 'nested.\\u0060\\n' in summary and '<img>' not in summary
+    del target["outputMembers"], plan["x86_64-linux"]["outputMembers"]
     target["verificationRequirements"] = {"contract": "fast"}
     assert "obligation:" in coverage_summary(plan, changed)
     assert "obligation:" in coverage_summary(changed, plan)
