@@ -81,7 +81,7 @@ spec:
           message: Kanidm must mount its declared required server configuration.
         - expression: >-
             ['ConfigMap', 'ServiceAccount', 'Job'].all(k, variables.objects.filter(o, o.kind == k && o.metadata.name
-            == 'kanidm-provision').size() == (variables.phase == 'initial' ? 0 : 1))
+            == 'kanidm-provision').size() == (variables.phase == 'normal' ? 0 : 1))
           message: >-
             Identity phase must have its own complete population, without initial provisioning or premature
             OIDC transport.
