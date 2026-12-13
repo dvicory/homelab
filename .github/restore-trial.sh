@@ -26,7 +26,7 @@ restore() {
   if [[ $name == seed && $LANE != checks && $REV != 0197308fc850586e4fc2b2d4737de897b99dc695 ]]; then
     selected=("${paths[0]}" "${paths[2]}")
   fi
-  sudo nix --extra-experimental-features 'nix-command flakes' copy --from "$store" --option extra-trusted-public-keys "$key" "${selected[@]}"
+  sudo "$(command -v nix)" --extra-experimental-features 'nix-command flakes' copy --from "$store" --option extra-trusted-public-keys "$key" "${selected[@]}"
   nix store verify --option trusted-public-keys "$key" --sigs-needed 1 "${selected[@]}"
   if [[ $name == seed ]]; then
     cp "${paths[0]}" "$RUNNER_TEMP/evidence.json"
