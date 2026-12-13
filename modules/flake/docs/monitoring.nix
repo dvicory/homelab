@@ -72,6 +72,15 @@ in
         substituting the desired local and remote port. These UIs have no login;
         port-forwarding bypasses NetworkPolicy. Never bind them to all interfaces.
 
+        ## Missing kubelet or cAdvisor metrics
+
+        Open VictoriaMetrics `/targets` and inspect the scrape error.
+        For a certificate error, compare the discovered node address with
+        the certificate's subject alternative names and check the collector's
+        mounted `ca.crt`. For HTTP 403, check `get nodes/metrics` for the
+        collector's ServiceAccount. Do not disable TLS verification or grant
+        `nodes/proxy`.
+
         ## Notifications and silences
 
         Critical alerts go to Pushover and Telegram; Pushover critical delivery

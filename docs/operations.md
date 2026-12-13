@@ -32,6 +32,11 @@ the error clears and the child is healthy. This can delay unrelated
 later-wave applications. It does not stop running workloads or pause
 independently syncing child Applications.
 
+Using `--test` with deploy-rs changes the running system and profile, not the
+boot selection. Before relying on automatic rollback, check that the
+previous generation has `deploy-rs-activate`. If not, wrap the exact
+current system first.
+
 ## Declared routes
 
 | Service | Exposure | Canonical URL | Secondary URL | Backend | Gateway sign-in |
@@ -63,6 +68,25 @@ edges even when ready.
 For `direct` ingress, point each hostname at the host's LAN or Tailscale
 address. TCP 443 forwards to the guest's NodePort. For `trustedEdges`,
 point only public hostnames at the edge.
+
+**Do not forward the direct listener to the Internet.** It also
+serves private routes, even without public DNS records. If you switch
+to `trustedEdges`, arrange separate access to private routes first.
+
+### Recover management access
+
+Incus UI/API (TCP 8443) requires Tailscale and permission under the
+tailnet policy. Before changing firewall rules, verify a second SSH
+session from the management LAN. If Tailscale or sign-in fails, SSH
+to the host over that LAN and run `incus --project compute list`.
+
+Tailscale no longer opens every host service. For a missing listener,
+check the service's interface rule in `den.quirks.firewall` and the
+tailnet policy. Do not add the interface to `trustedInterfaces`.
+
+For edge failures, correlate the request ID and upstream status in
+the access log. nginx request errors can contain OAuth credentials
+and are discarded; older logs may still contain them.
 
 ## Retained state
 
@@ -232,13 +256,14 @@ must print nothing; a line means kube-proxy (in either its iptables or
 its nftables mode) or another component failed to update the guest's
 firewall.
 
-The enforcer fails closed: while it is down with its rules in place,
-every new Pod connection is refused, including allowed ones, until the
-kubelet restarts it. A deliberate stop (deleting or updating the
-DaemonSet) removes its rules first, leaving a gap until rules are
-installed again. Its readiness probe checks metrics, not packet
-enforcement. Connection verdict logging is off normally. To investigate
-a refusal, set its `--log-verdicts` argument to `all` in
+A Ready enforcer reports metrics, not packet enforcement. Verify
+both an allowed and a denied connection before opening ingress.
+On startup or a DaemonSet update, traffic may pass before rules are
+installed. A crash with rules still installed blocks **all** new Pod
+connections until the enforcer returns.
+
+To investigate a refusal, temporarily enable verdict logging:
+set `--log-verdicts` to `all` in
 `kubernetes.services.network-policy`; Argo reverts edits made only in
 the cluster.
 
