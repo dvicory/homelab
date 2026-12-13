@@ -13,7 +13,10 @@ in
   perSystem =
     { system, ... }:
     {
-      verificationRequirements = lib.optionalAttrs (system == "x86_64-linux") {
+      verificationRequirements = {
+        seerr-credential-boundary = "fast";
+      }
+      // lib.optionalAttrs (system == "x86_64-linux") {
         media-ingress-runtime = "vm";
         media-live-acceptance = "native";
       };

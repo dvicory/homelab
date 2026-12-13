@@ -2,7 +2,11 @@
   perSystem =
     { system, ... }:
     {
-      verificationRequirements = lib.optionalAttrs (lib.hasSuffix "-linux" system) {
+      verificationRequirements = {
+        generator-failure-closed = "fast";
+        alnum-no-newline = "fast";
+      }
+      // lib.optionalAttrs (lib.hasSuffix "-linux" system) {
         agenix-restart-guard = "container";
       };
     };

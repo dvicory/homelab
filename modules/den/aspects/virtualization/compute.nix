@@ -52,13 +52,17 @@ in
   perSystem =
     { system, ... }:
     {
-      verificationRequirements = lib.optionalAttrs (system == "x86_64-linux") {
-        incus-mount-isolation = "vm";
-        compute-guest-upgrade = "vm";
-        compute-ingress-runtime = "vm";
-        compute-network-policy-runtime = "vm";
-        runtime-secret-k3s = "vm";
-      };
+      verificationRequirements =
+        lib.optionalAttrs (lib.hasSuffix "-linux" system) {
+          incus-mount-isolation-decisions = "fast";
+        }
+        // lib.optionalAttrs (system == "x86_64-linux") {
+          incus-mount-isolation = "vm";
+          compute-guest-upgrade = "vm";
+          compute-ingress-runtime = "vm";
+          compute-network-policy-runtime = "vm";
+          runtime-secret-k3s = "vm";
+        };
     };
 
   den.aspects.virtualization.compute = {
