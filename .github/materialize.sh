@@ -5,7 +5,7 @@ out=$RUNNER_TEMP/ifd
 mkdir -p "$out/cache"
 base=0197308fc850586e4fc2b2d4737de897b99dc695
 # Populate only the baseline. No changed candidate gets into the cache.
-time nix eval --json ".#hostedCiArtifacts.$SYSTEM" > "$RUNNER_TEMP/base.json"
+time nix eval --json ".#hostedCiArtifacts.$SYSTEM" --apply 'p: { inherit (p) source checks; }' > "$RUNNER_TEMP/base.json"
 jq -e --arg source "$base" '.source.revision == $source' "$RUNNER_TEMP/base.json"
 roots=()
 for p in /nix/store/*-fromYAML /nix/store/*-helm--nix-store-*; do
