@@ -197,21 +197,26 @@ gh workflow run ci.yml --ref "$REF"
 Set `check` and `system` only to diagnose a selected registration. Manual
 runs are diagnostic: they do not replace a PR's final required status or
 publish helpers, even when every selected job passes.
-PRs can reuse native results from a successful first-attempt main push
-at the exact base commit within 24 hours. The verifier tree, application
-derivation, arguments, runner image, kernel and Docker version must match.
-The plan records reused applications. Required CI checks them against
-the base run and checks the combined Kubernetes reports.
-Main and manual runs execute native applications afresh. Nix builds use
-signed substitutes; job summaries show build and substitution timings.
+
+PRs can reuse verified builds and native results from successful
+first-attempt main pushes or nightly runs at the exact base commit
+within 24 hours. The verifier tree and each derivation and its outputs
+must match. For native tests the application arguments must also match,
+and the current run must observe the same runner image, kernel and
+Docker version. Otherwise CI runs the affected work. Required CI checks
+each result against its source and checks the combined Kubernetes reports.
+
+Main and manual runs execute native applications afresh. Nightly CI
+also rebuilds the registered hosted checks, including VM tests, even
+when a signed result exists. It cannot publish to Cachix or release helpers.
 
 PR checks start alongside the inventory. When signed Darwin chart
 inputs are available, a hosted Linux runner can evaluate the current
-Darwin check graph. macOS still builds it. Missing inputs or a new
-chart send evaluation back to macOS.
+Darwin check graph. macOS still builds any missing checks. Missing
+inputs or a new chart send evaluation back to macOS.
 
-The PR runtime plan downloads and verifies signed x86 Linux check results
-from Homelab Cachix before scheduling misses. Each platform renders and
+For remaining x86 Linux runtime checks the PR plan verifies signed
+results from Homelab Cachix before scheduling misses. Each platform renders and
 validates its own manifests and schemas. Hosted Kyverno scenarios run
 once on x86 Linux; different policy input digests fail Required CI.
 Run `prod-home-manifests-policy` directly to diagnose a platform.

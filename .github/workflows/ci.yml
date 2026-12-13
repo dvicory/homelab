@@ -116,7 +116,7 @@ jobs:
           } >> "$GITHUB_ENV"
       - &runner-fingerprint
         name: Identify the disposable Docker runner
-        if: runner.os == 'Linux' && runner.arch == 'X64'
+        if: runner.os == 'Linux' && runner.arch == 'X64' && (github.job == 'native-applications' || env.PROOF_DIGEST != '')
         run: |
           set -euo pipefail
           docker_version=$(docker --host unix:///var/run/docker.sock version --format '{{.Server.Version}}')
@@ -125,7 +125,7 @@ jobs:
             '{os:$os,image:$image,kernel:$kernel,docker:$docker}' > "$RUNNER_TEMP/runner.json"
       - &share-runner
         name: Record this run's available Docker environments
-        if: env.PROOF_DIGEST != '' && runner.os == 'Linux' && runner.arch == 'X64'
+        if: env.PROOF_DIGEST != '' && runner.os == 'Linux' && runner.arch == 'X64' && github.job != 'build'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: executor-${{ github.job }}-${{ github.run_attempt }}
@@ -307,7 +307,6 @@ jobs:
           if-no-files-found: error
 
   # Nix discovers runtime checks and their capabilities for each native runner.
-  # Only the real Darwin configuration consumer waits for the bootstrap closure.
   build:
     needs: [plan, baseline]
     env: *evidence
@@ -341,13 +340,7 @@ jobs:
 
       - *checkout
       - *download-proof
-      - name: Identify concurrent x86 check worker
-        if: env.PROOF_DIGEST != '' && github.job == 'linux-checks' && runner.arch == 'X64'
-        run: |
-          set -euo pipefail
-          version=$(docker --host unix:///var/run/docker.sock version --format '{{.Server.Version}}')
-          jq -n --arg os "$ImageOS" --arg image "$ImageVersion" --arg kernel "$(uname -r)" --arg docker "$version" \
-            '{os:$os,image:$image,kernel:$kernel,docker:$docker}' > "$RUNNER_TEMP/runner.json"
+      - *runner-fingerprint
       - *share-runner
 
       - &linux-storage

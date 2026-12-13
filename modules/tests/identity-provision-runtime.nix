@@ -289,11 +289,16 @@ in
               def manifest(path):
                   return json.loads(cluster.succeed(f"yq -o=json '.' ${manifests}/{path}"))
 
-              def argo_apply(path):
+              def argo_apply(*paths):
                   # Argo CD applies the identity Application with ServerSideApply=true.
+                  files = " ".join(f"-f {shlex.quote(path)}" for path in paths)
                   cluster.succeed(
-                      f"{kubectl} apply --server-side --field-manager=argocd-controller --force-conflicts -f {path}"
+                      f"{kubectl} apply --server-side --field-manager=argocd-controller --force-conflicts {files}"
                   )
+
+              def apply_without_job(directory):
+                  files = cluster.succeed(f"ls {directory}").split()
+                  argo_apply(*(f"{directory}/{name}" for name in files if name != "Job-kanidm-provision.yaml"))
 
               def secret(namespace, name):
                   return json.loads(cluster.succeed(
@@ -320,18 +325,7 @@ in
                   }
 
               def assert_published():
-                  expected_keys = {}
-                  for _, spec in secrets:
-                      expected_keys.setdefault((spec["namespace"], spec["name"]), set()).add(spec["key"])
-                  for client, spec in secrets:
-                      published = secret(spec["namespace"], spec["name"])
-                      keys = sorted(published.get("data", {}))
-                      assert keys == sorted(expected_keys[(spec["namespace"], spec["name"])]), (client, keys)
-                      assert published["type"] == "Opaque", (client, published["type"])
-                      assert probe("secret-matches", client=client, namespace=spec["namespace"],
-                                   name=spec["name"], key=spec["key"]) is True, f"{client} Secret differs from Kanidm"
-                  labels = secret("argocd", "argocd-kanidm-oidc")["metadata"].get("labels", {})
-                  assert labels.get("app.kubernetes.io/part-of") == "argocd", labels
+                  assert probe("check-publication", targets=secrets) is True
 
               def assert_kanidm(members):
                   state = probe("state", clients=clients)
@@ -409,7 +403,7 @@ in
                           last_job_execution.update(uid=uid, pods=pods)
                           evidence("job-complete-failed-attempts", [a.splitlines() for a in attempts])
                           return "\n".join(attempts)
-                      time.sleep(5)
+                      time.sleep(2)
                   raise AssertionError(f"Job did not reach {expect}")
 
               start_all()
@@ -444,9 +438,7 @@ in
               cluster.succeed(f"{kubectl} rollout restart deployment/coredns --namespace kube-system")
 
               # The identity Application, except its PostSync Job.
-              for path in cluster.succeed(f"ls {identity}").split():
-                  if path != "Job-kanidm-provision.yaml":
-                      argo_apply(f"{identity}/{path}")
+              apply_without_job(identity)
               cluster.wait_until_succeeds(
                   f"{kubectl} rollout status deployment/kanidm --namespace identity --timeout=10s", timeout=900
               )
@@ -658,9 +650,7 @@ in
               def select_private(path):
                   # Real rendered RBAC and empty Secrets. Only the disposable
                   # Job selects the source executable and the test CA.
-                  for filename in cluster.succeed(f"ls {path}").split():
-                      if filename != "Job-kanidm-provision.yaml":
-                          argo_apply(f"{path}/{filename}")
+                  apply_without_job(path)
                   job = json.loads(cluster.succeed(
                       f"{kubectl} create --dry-run=client --output json -f {path}/Job-kanidm-provision.yaml "
                       "| jq -f ${trustJob}"
