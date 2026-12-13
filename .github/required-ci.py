@@ -22,14 +22,17 @@ def key(receipt):
     return tuple(receipt[field] for field in ("role", "system", "group", "check"))
 
 
-def baseline(root):
-    run = os.environ["BASELINE"]
-    if not run:
-        return {}
-    proof = json.loads((root / "baseline/proof.json").read_bytes())
-    require(os.environ["GITHUB_EVENT_NAME"] == "pull_request" and proof["run"] == run,
-            "unexpected native proof origin")
-    return proof["results"]
+def runners(root):
+    return [json.loads(p.read_bytes()) for p in (root / "runners").glob("*/runner.json")]
+
+
+def selected_prior(proofs, reuse, current):
+    prior = {}
+    for name, selection in reuse.items():
+        require(selection["runner"] in current, "native proof is not for a current runner")
+        run, = [p for p in proofs if p["run"] == selection["run"]]
+        prior[name] = run["results"][name]
+    return prior
 
 
 def matches(proof, application, artifact, runner):
@@ -40,15 +43,20 @@ def matches(proof, application, artifact, runner):
 
 def plan_native(root):
     plan = json.loads((root / "check-inventory.json").read_bytes())["x86_64-linux"]
-    prior = baseline(root)
+    from ci_proof import load as load_proofs
+    proofs = load_proofs(root)
     artifacts = json.loads((root / "native-artifacts.json").read_bytes())
-    runner = json.loads((root / "runner.json").read_bytes())
+    current = runners(root) + [json.loads((root / "runner.json").read_bytes())]
     reuse = {}
     for application in plan["nativeApplications"]:
         name = application["name"]
-        if matches(prior.get(name), application | {"system": "x86_64-linux"}, artifacts[name], runner):
-            reuse[name] = {"artifact": artifacts[name], "runner": runner}
-    print(f"Native results from verified main run {os.environ['BASELINE']}: {sorted(reuse)}")
+        for proof in proofs:
+            prior = proof["results"].get(name)
+            if prior and prior["runner"] in current and matches(
+                    prior, application | {"system": "x86_64-linux"}, artifacts[name], prior["runner"]):
+                reuse[name] = {"artifact": artifacts[name], "runner": prior["runner"], "run": proof["run"]}
+                break
+    print("Matched native results:", {name: item["run"] for name, item in reuse.items()})
     (root / "reuse.json").write_text(json.dumps(reuse))
 
 
@@ -63,12 +71,12 @@ def runtime_receipts(preflight, inventories, receipts, artifacts):
         if "build" in entry:
             identity = dict(role="build", group="runtime", check=name, system=system)
             artifacts.append(identity | {"artifact": entry["artifact"]})
-            receipts.append(identity | {"build": entry["build"],
+            receipts.append(identity | {"build": entry["build"], "reusedFrom": entry.get("reusedFrom"),
                                         "checks": [{"name": name, "drvPath": registered[name]}]})
     return checks
 
 
-def account(plan, inventories, receipts, reports, artifacts, *, prior=None, reuse=None, preflight=None):
+def account(plan, inventories, receipts, reports, artifacts, *, prior=None, reuse=None, preflight=None, proofs=()):
     require(set(plan) == SYSTEMS, "full CI requires all three planned platforms")
     require(set(inventories) == SYSTEMS, "full CI requires all three evaluated platform inventories")
     expected = {}
@@ -146,6 +154,13 @@ def account(plan, inventories, receipts, reports, artifacts, *, prior=None, reus
         artifact = declared_artifacts[identity]
         require(result["drvPath"] == artifact["drvPath"] and outputs == artifact["outputs"],
                 "execution built an artifact other than its Nix declaration")
+        if receipt.get("reusedFrom") is not None:
+            require(identity[0] == "build", "unexpected receipt reuse")
+            source = [r for p in proofs if p["run"] == receipt["reusedFrom"]
+                      for r in p["builds"] if key(r) == identity]
+            require(len(source) == 1 and all(
+                source[0].get(k, "") == receipt.get(k, "") for k in ("build", "checks", "policyBinding")
+            ), "missing or replaced main build evidence")
         if identity[0] == "native":
             require(receipt["application"] == declared and receipt["checks"] == [], "omitted/replaced native execution")
             require(receipt["program"] == artifact["program"], "native program differs from its Nix declaration")
@@ -204,6 +219,10 @@ def load(root, run_id):
     receipts_root = metadata_path(root / "required-receipts")
     receipts = [json.loads(metadata_path(path).read_text()) for path in receipts_root.glob("*/ci-receipt.json")]
     artifacts = [json.loads(metadata_path(path).read_text()) for path in receipts_root.glob("*/ci-artifact.json")]
+    for path in receipts_root.glob("*/groups.json"):
+        bundle = json.loads(metadata_path(path).read_bytes())
+        receipts.extend(bundle["receipts"])
+        artifacts.extend(bundle["artifacts"])
     reports = {}
     for system, platform in plan.items():
         for application in platform["nativeApplications"]:
@@ -349,6 +368,15 @@ def self_test():
         return account(plan, inventories, receipts[:-2] + receipts[-1:], {},
                        artifacts[:-2] + artifacts[-1:], prior=prior, reuse=selection)
     assert replay(proof, reuse) == proof
+    selected = {"native-proof": reuse["native-proof"] | {"run": "2"}}
+    candidates = [{"run": "1", "results": {}}, {"run": "2", "results": proof}]
+    assert selected_prior(candidates, selected, [args[2] | {"kernel": "other"}, args[2]]) == proof
+    try:
+        selected_prior(candidates, selected, [args[2] | {"kernel": "other"}])
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("unobserved runner accepted")
     for prior, selection in (({}, reuse), (proof, {}), (proof, reuse | {"other": {}}),
                              (proof, {"native-proof": {"artifact": build("wrong"), "runner": args[2]}})):
         try:
@@ -364,6 +392,17 @@ def self_test():
         return account(plan, inventories, receipts[:index] + receipts[index+1:], reports,
                        artifacts[:index] + artifacts[index+1:], preflight={"checks": items})
     assert cached([entry]) == proof
+    previous = [{"run": "7", "builds": receipts}]
+    reused = copy.deepcopy(receipts)
+    reused[0]["reusedFrom"] = "7"
+    assert account(plan, inventories, reused, reports, artifacts, proofs=previous) == proof
+    for wrong in ([], [{"run": "8", "builds": receipts}], [{"run": "7", "builds": receipts[1:]}],
+                  [{"run": "7", "builds": [receipts[0] | {"build": [build("replacement")]}]}]):
+        try:
+            account(plan, inventories, reused, reports, artifacts, proofs=wrong)
+        except ValueError:
+            continue
+        raise AssertionError("unbound build evidence accepted")
     for wrong in ([], [entry, entry], [entry | {"build": [build("other")]}], [entry | {"artifact": build("other")}]):
         try:
             cached(wrong)
@@ -457,17 +496,27 @@ if __name__ == "__main__":
         self_test()
     elif sys.argv[1] == "--plan-native":
         plan_native(Path(sys.argv[2]))
+    elif sys.argv[1] == "--reuse-build":
+        from ci_proof import load as load_proofs, lookup
+        root = Path(sys.argv[2])
+        declaration = json.loads((root / "ci-artifact.json").read_bytes())
+        receipt = lookup(load_proofs(root), declaration)
+        if receipt:
+            print("Verified prior execution:", key(receipt), receipt["reusedFrom"])
+            (root / "ci-receipt.json").write_text(json.dumps(receipt))
     else:
         from report import check_family_reports
 
+        from ci_proof import load as load_proofs
         root = Path(sys.argv[1])
-        reuse = {}
-        if os.environ["BASELINE"]:
-            reuse = json.loads((root / "required-plan/reuse.json").read_bytes())
+        proofs = load_proofs(root)
+        reuse = json.loads((root / "required-plan/reuse.json").read_bytes())
         preflight = None
         if os.environ["GITHUB_EVENT_NAME"] == "pull_request":
             preflight = json.loads((root / "runtime/runtime-plan.json").read_bytes())
-        verified = account(*load(root, os.environ["RUN_ID"]), prior=baseline(root), reuse=reuse, preflight=preflight)
+        plan, inventories, receipts, reports, artifacts = load(root, os.environ["RUN_ID"])
+        verified = account(plan, inventories, receipts, reports, artifacts, proofs=proofs,
+                           prior=selected_prior(proofs, reuse, runners(root)), reuse=reuse, preflight=preflight)
         families = {}
         for name, result in verified.items():
             application = result["application"]
@@ -476,6 +525,11 @@ if __name__ == "__main__":
                 require(name == f"verify-kubernetes-api-{family}" and family not in families, "invalid API family")
                 families[family] = json.loads(result["report"])
         check_family_reports(families)
-        if os.environ["GITHUB_EVENT_NAME"] == "push":
-            (root / "proof.json").write_text(json.dumps({"run": os.environ["RUN_ID"], "results": verified}))
+        if os.environ["GITHUB_EVENT_NAME"] in ("push", "schedule"):
+            require(not proofs and not reuse, "main proof must be independent")
+            (root / "proof.json").write_text(json.dumps({
+                "run": os.environ["RUN_ID"], "source": os.environ["GITHUB_SHA"],
+                "event": os.environ["GITHUB_EVENT_NAME"], "results": verified,
+                "builds": [r for r in receipts if r["role"] == "build"],
+            }))
         print("all required platforms, output groups, runtime/native executions, bootstrap and checked report bytes accounted for")

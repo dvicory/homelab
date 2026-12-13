@@ -8,6 +8,8 @@ import subprocess
 import sys
 from urllib.parse import quote
 
+from ci_proof import load, lookup
+
 CACHE = 'https://dvicory-homelab.cachix.org'
 
 
@@ -31,8 +33,15 @@ def substitute(entry):
     return json.loads(built.stdout)
 
 
-def plan(projection):
-    checks = projection['checks']
+def plan(projection, proofs):
+    checks = []
+    for entry in projection['checks']:
+        hit = lookup(proofs, dict(role='build', system='x86_64-linux', group='runtime',
+                                  check=entry['name'], artifact=entry['artifact']))
+        if hit:
+            entry.update(build=hit['build'], reusedFrom=hit['reusedFrom'])
+        else:
+            checks.append(entry)
     with ThreadPoolExecutor(max_workers=4) as pool:
         for entry, build in zip(checks, pool.map(substitute, checks)):
             if build is not None:
@@ -60,8 +69,9 @@ def plan(projection):
 
 if __name__ == '__main__':
     projection = nix('eval', '--json', '.#hostedRuntime')
-    rows = plan(projection)
-    print(f"Realized {len(projection['checks']) - len(rows)} signed runtime results; scheduling {len(rows)} misses")
+    rows = plan(projection, load(Path(sys.argv[1])))
+    reused = sum('reusedFrom' in entry for entry in projection['checks'])
+    print(f"Verified {reused} main results, {len(projection['checks']) - len(rows) - reused} signed substitutions; scheduling {len(rows)} misses")
     (Path(sys.argv[1]) / 'runtime-plan.json').write_text(json.dumps(projection))
     with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
         print('matrix=' + json.dumps({'include': rows}), file=output)

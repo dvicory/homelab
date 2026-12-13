@@ -9,7 +9,7 @@ native() {
   exit 0
 }
 
-# BASELINE is the successful main push selected for native proof reuse. Its
+# BASELINE is a successful main execution selected for proof reuse. Its
 # path list is a fetch hint, not evidence of a successful check.
 gh run download "$BASELINE" -R "$GITHUB_REPOSITORY" \
   -n "check-inventory-aarch64-darwin-checks-$BASELINE" -D "$work/base" || native
@@ -23,7 +23,7 @@ nix copy --from https://dvicory-homelab.cachix.org --option require-sigs true "$
 # A changed chart may need a new native import-from-derivation. In that case
 # let macOS evaluate from scratch instead of attempting cross compilation.
 nix eval --max-jobs 0 --builders '' --json .#hostedCiArtifacts.aarch64-darwin \
-  --apply 'p: { inherit (p) source inventory; artifact = p.groups.checks; }' > "$work/projection.json" || native
+  --apply 'p: { inherit (p) source inventory groups; artifact = p.groups.checks; }' > "$work/projection.json" || native
 jq -e --arg rev "$GITHUB_SHA" '.source.revision == $rev' "$work/projection.json"
 drv=$(jq -er .artifact.drvPath "$work/projection.json")
 nix copy --to "file://$work/graph?compression=zstd" "$drv"
