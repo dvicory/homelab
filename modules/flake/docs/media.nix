@@ -64,6 +64,27 @@ in
         downloads. This policy covers fresh downloads; it does not repair existing
         content with incorrect ownership or permissions.
 
+        ## A request is missing from Jellyfin
+
+        Check the request in Seerr, then the queue in Radarr (movies) or
+        Sonarr (episodes). A completed SABnzbd job does not prove import.
+        If the queue reports a permissions error, inspect the completed
+        directory **and its parents** for group access before retrying.
+        If Arr already lists the file in the library, check the corresponding
+        Jellyfin library and its real-time monitoring setting. Jellyfin 12.1
+        skips empty roots. After the first import into an empty library,
+        wait for **Scan Media Library** (every 12 hours by default) or run
+        it once. The scan also recovers missed events. Do not request
+        another download.
+
+        `media-live-acceptance` exercises household requests, native imports
+        and direct streaming on disposable storage. It shortens the scheduled
+        scan interval for a first episode, then restores it and requires
+        both requested titles to appear without a full scan. It uses local
+        metadata, applies SABnzbd permissions to generated videos and asks
+        Arr to scan each completed directory. It does not test automatic SABnzbd pickup,
+        provider connectivity, host mount events or GPU transcoding.
+
         ## Choose profiles
 
         The current managed menus and defaults are:

@@ -205,6 +205,11 @@ the base run and checks the combined Kubernetes reports.
 Main and manual runs execute native applications afresh. Nix builds use
 signed substitutes; job summaries show build and substitution timings.
 
+PR checks start alongside the inventory. When signed Darwin chart
+inputs are available, a hosted Linux runner can evaluate the current
+Darwin check graph. macOS still builds it. Missing inputs or a new
+chart send evaluation back to macOS.
+
 The PR runtime plan downloads and verifies signed x86 Linux check results
 from Homelab Cachix before scheduling misses. Each platform renders and
 validates its own manifests and schemas. Hosted Kyverno scenarios run

@@ -9,6 +9,20 @@
 let
   host = self.nixosConfigurations.hvn-hyp1.config;
   guest = self.nixosConfigurations.compute-1.config;
+  tcpOnlyOn =
+    firewall: interface: port:
+    let
+      admits =
+        rules:
+        builtins.elem port rules.allowedTCPPorts
+        || builtins.any (range: range.from <= port && port <= range.to) rules.allowedTCPPortRanges;
+    in
+    firewall.enable
+    && admits firewall.interfaces.${interface}
+    && !(admits firewall)
+    && builtins.all (name: name == interface || !(admits firewall.interfaces.${name})) (
+      builtins.attrNames firewall.interfaces
+    );
   hostEntity = config.den.hosts.x86_64-linux.hvn-hyp1;
   compute = hostEntity.settings.virtualization.compute;
   # The host's compute aspect, evaluated with a changed declaration.
@@ -41,7 +55,12 @@ let
     .success;
   withDevice =
     name: device: current:
-    current // { devices = current.devices // { ${name} = device; }; };
+    current
+    // {
+      devices = current.devices // {
+        ${name} = device;
+      };
+    };
   ungranted =
     builtins.fromJSON
       (evaluateWith (current: current // { accelerator = null; }))
@@ -161,7 +180,9 @@ let
         "unix-hotplug"
         "usb"
       ]
-      && project."restricted.devices.unix-char" == (if compute.accelerator != null then "allow" else "block");
+      &&
+        project."restricted.devices.unix-char"
+        == (if compute.accelerator != null then "allow" else "block");
     # gpu-render never enters the guest's ID map.
     accelerator-grant-leaves-id-map =
       descriptor.config."raw.idmap" == ungranted.config."raw.idmap"
@@ -215,16 +236,33 @@ let
         [
           compute.network
           devices.eth0.host_name
+          host.services.tailscale.interfaceName
           "*"
           "all"
         ]
         ++ builtins.attrNames config.den.hosts.x86_64-linux.hvn-hyp1.networking.interfaces
       );
-    # Rule content is covered by the compute-ingress-runtime VM test, which
-    # drives real packets through the generated nftables tables. What stays
-    # here is the firewall inventory the synthetic listener cannot exercise:
-    # the guest must open the NodePort and the host must not open ingress or
-    # management ports on its input chain.
+    incus-tailnet-only =
+      host.services.tailscale.enable
+      && tcpOnlyOn host.networking.firewall host.services.tailscale.interfaceName 8443;
+    tailscale-transport-present = builtins.elem host.services.tailscale.port host.networking.firewall.allowedUDPPorts;
+    independent-ssh-recovery =
+      host.services.openssh.enable
+      && host.users.users.root.openssh.authorizedKeys.keys != [ ]
+      && builtins.elem 22 host.networking.firewall.allowedTCPPorts;
+    bridge-service-ports-present =
+      builtins.elem 53 host.networking.firewall.interfaces.${compute.network}.allowedTCPPorts
+      &&
+        builtins.all
+          (port: builtins.elem port host.networking.firewall.interfaces.${compute.network}.allowedUDPPorts)
+          [
+            53
+            67
+          ];
+    # The namespace fixture exercises host filtering, not the guest firewall.
+    kubelet-pod-bridge-only =
+      tcpOnlyOn guest.networking.firewall "cni0" 10250
+      && !(builtins.elem "eth0" guest.networking.firewall.trustedInterfaces);
     household-direct-ingress-ports =
       let
         ingress = config.den.clusters.prod-home.ingress;
