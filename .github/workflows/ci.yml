@@ -76,3 +76,47 @@ jobs:
       - name: Run real invalid candidates without accepting unrelated failures
         working-directory: candidate
         run: bash ../.github/refusals.sh
+  materialize:
+    if: inputs.check == 'ifd'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {system: aarch64-darwin, os: macos-15}
+          - {system: aarch64-linux, os: ubuntu-24.04-arm}
+          - {system: x86_64-linux, os: ubuntu-24.04}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    env:
+      SYSTEM: ${{ matrix.system }}
+    steps:
+      - *checkout
+      - *source
+      - *nix
+      - *caches
+      - name: Build and sign evaluation dependencies
+        working-directory: candidate
+        run: bash ../.github/materialize.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: eval-${{ matrix.system }}
+          path: ${{ runner.temp }}/ifd/
+          retention-days: 2
+          compression-level: 0
+          if-no-files-found: error
+      - name: Measure real identity and shared infrastructure invalidation
+        if: matrix.system == 'x86_64-linux'
+        working-directory: candidate
+        run: |
+          set -euo pipefail
+          for rev in d7095a5934020c88d15d79818f5d2beb8a8f1ad1 6eb7287c6d4e2a06edc928018dd3244dda021928; do
+            echo "Testing $rev"
+            nix eval --json "github:dvicory/homelab/$rev#hostedCiArtifacts.$SYSTEM.checks" > "$RUNNER_TEMP/variant"
+            jq -e --slurpfile prev "$RUNNER_TEMP/base.json" '
+              [to_entries[]|select(.value != $prev[0].checks[.key])|.key]' "$RUNNER_TEMP/variant" | tee "$RUNNER_TEMP/changed"
+            if [[ $rev == d709* ]]; then
+              jq -e 'index("identity-provision-runtime") != null' "$RUNNER_TEMP/changed"
+            else
+              jq -e '(["compute-runtime","compute-guest-upgrade","compute-network-policy-runtime","prod-home-replacement"] - .) == []' "$RUNNER_TEMP/changed"
+            fi
+          done
