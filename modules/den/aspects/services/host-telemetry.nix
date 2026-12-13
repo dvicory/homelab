@@ -171,7 +171,7 @@ in
               "--web.systemd-socket"
               "--collector.systemd"
               "--collector.textfile.directory=${directory}"
-              "--log.level=warn"
+              "--log.level=info"
             ];
             DynamicUser = true;
             Restart = "on-failure";
