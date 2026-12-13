@@ -284,9 +284,9 @@
 
             with subtest("the pinned VictoriaMetrics exports the metrics the rules read"):
                 metrics = machine.succeed("curl -sf http://127.0.0.1:8428/metrics")
-                for name in ("vm_rows_added_to_storage_total", "vm_free_disk_space_bytes", "vm_data_size_bytes"):
+                for name in ("vm_rows_added_to_storage_total", "vm_free_disk_space_bytes_total", "vm_data_size_bytes"):
                     assert f"\n{name}" in metrics, name
-                print("EVIDENCE VictoriaMetrics exports vm_rows_added_to_storage_total, vm_free_disk_space_bytes, vm_data_size_bytes")
+                print("EVIDENCE VictoriaMetrics exports vm_rows_added_to_storage_total, vm_free_disk_space_bytes_total, vm_data_size_bytes")
 
             with subtest("(a) healthy: pings arrive at the repeat interval"):
                 wait_for_pings(3, 360)
