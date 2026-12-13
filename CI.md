@@ -246,9 +246,14 @@ configured flake systems. Register native acceptance with the app's
 Inspect `nix eval --json .#hostedCiPlan` when changing coverage.
 Review additions, removals and changes of execution class in the PR's
 Required CI summary. An ordinary check needs no separate registration.
-When a feature requires independent evidence even if a test disappears,
-declare `perSystem.verificationRequirements` at the feature, not in the
-test. Use `fast`, `vm`, `container` or `native` for the required boundary.
+A selected aspect can require evidence independently of the test.
+For example, `verification.x86_64-linux.identity-provision-runtime = "vm";`
+requires a VM on that runner. Use `all` or `linux` for broader scope.
+Den merges the requirements of selected hosts and clusters. Inspect
+`nix eval --json .#verification` to see which owners require a check.
+Deselecting the last owner removes that obligation, not a registered check.
+Keep independent fleet guarantees in `perSystem.verificationRequirements`.
+The supported boundaries are `fast`, `vm`, `container` and `native`.
 Planning rejects missing or downgraded evidence, unsupported platforms
 and checks with no capable executor.
 

@@ -10,17 +10,11 @@ let
   };
 in
 {
-  perSystem =
-    { system, ... }:
-    {
-      verificationRequirements = {
-        seerr-credential-boundary = "fast";
-      }
-      // lib.optionalAttrs (system == "x86_64-linux") {
-        media-ingress-runtime = "vm";
-        media-live-acceptance = "native";
-      };
-    };
+  den.aspects.kubernetes.services.media.verification = {
+    all.seerr-credential-boundary = "fast";
+    x86_64-linux.media-ingress-runtime = "vm";
+    x86_64-linux.media-live-acceptance = "native";
+  };
 
   den.aspects.kubernetes.services.media = {
     includes = [

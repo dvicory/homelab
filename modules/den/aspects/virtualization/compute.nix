@@ -49,21 +49,14 @@ let
   };
 in
 {
-  perSystem =
-    { system, ... }:
-    {
-      verificationRequirements =
-        lib.optionalAttrs (lib.hasSuffix "-linux" system) {
-          incus-mount-isolation-decisions = "fast";
-        }
-        // lib.optionalAttrs (system == "x86_64-linux") {
-          incus-mount-isolation = "vm";
-          compute-guest-upgrade = "vm";
-          compute-ingress-runtime = "vm";
-          compute-network-policy-runtime = "vm";
-          runtime-secret-k3s = "vm";
-        };
-    };
+  den.aspects.virtualization.compute.verification = {
+    linux.incus-mount-isolation-decisions = "fast";
+    x86_64-linux.incus-mount-isolation = "vm";
+    x86_64-linux.compute-guest-upgrade = "vm";
+    x86_64-linux.compute-ingress-runtime = "vm";
+    x86_64-linux.compute-network-policy-runtime = "vm";
+    x86_64-linux.runtime-secret-k3s = "vm";
+  };
 
   den.aspects.virtualization.compute = {
     settings = {

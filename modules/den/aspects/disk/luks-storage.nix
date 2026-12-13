@@ -5,13 +5,7 @@
   ...
 }:
 {
-  perSystem =
-    { system, ... }:
-    {
-      verificationRequirements = lib.optionalAttrs (lib.hasSuffix "-linux" system) {
-        prepare-luks-storage = "fast";
-      };
-    };
+  den.aspects.disk.luks-storage.verification.linux.prepare-luks-storage = "fast";
 
   den.aspects.disk.luks-storage = {
     settings.disks = lib.mkOption {

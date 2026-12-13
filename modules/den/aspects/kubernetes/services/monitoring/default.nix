@@ -55,20 +55,14 @@ let
   };
 in
 {
-  perSystem =
-    { system, ... }:
-    {
-      verificationRequirements = {
-        monitoring-secret-scan = "fast";
-      }
-      // lib.optionalAttrs (system == "x86_64-linux") {
-        monitoring-k3s-runtime = "vm";
-        monitoring-grafana-runtime = "vm";
-        monitoring-heartbeat-ingestion-stop = "vm";
-        monitoring-heartbeat-storage-read-only = "vm";
-        monitoring-heartbeat-single-source-down = "vm";
-      };
-    };
+  den.aspects.kubernetes.services.monitoring.verification = {
+    all.monitoring-secret-scan = "fast";
+    x86_64-linux.monitoring-k3s-runtime = "vm";
+    x86_64-linux.monitoring-grafana-runtime = "vm";
+    x86_64-linux.monitoring-heartbeat-ingestion-stop = "vm";
+    x86_64-linux.monitoring-heartbeat-storage-read-only = "vm";
+    x86_64-linux.monitoring-heartbeat-single-source-down = "vm";
+  };
 
   den.aspects.kubernetes.services.monitoring = {
     includes = [

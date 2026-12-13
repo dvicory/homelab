@@ -1,12 +1,6 @@
 { lib, ... }:
 {
-  perSystem =
-    { system, ... }:
-    {
-      verificationRequirements = lib.optionalAttrs (system == "x86_64-linux") {
-        verify-kubernetes-api-argo = "native";
-      };
-    };
+  den.aspects.kubernetes.services.argocd.verification.x86_64-linux.verify-kubernetes-api-argo = "native";
 
   den.aspects.kubernetes.services.argocd = {
     route-metadata.routes.argocd = lib.mapAttrs (_: lib.mkDefault) {

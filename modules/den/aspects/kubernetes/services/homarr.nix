@@ -13,7 +13,7 @@ let
   };
 in
 {
-  perSystem.verificationRequirements.homarr-encryption-key = "fast";
+  den.aspects.kubernetes.services.homarr.verification.all.homarr-encryption-key = "fast";
 
   den.aspects.kubernetes.services.homarr.settings.phase = lib.mkOption {
     type = lib.types.enum [

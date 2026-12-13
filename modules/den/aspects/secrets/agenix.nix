@@ -1,15 +1,9 @@
 { den, lib, inputs, ... }: {
-  perSystem =
-    { system, ... }:
-    {
-      verificationRequirements = {
-        generator-failure-closed = "fast";
-        alnum-no-newline = "fast";
-      }
-      // lib.optionalAttrs (lib.hasSuffix "-linux" system) {
-        agenix-restart-guard = "container";
-      };
-    };
+  den.aspects.secrets.agenix.verification = {
+    all.generator-failure-closed = "fast";
+    all.alnum-no-newline = "fast";
+    linux.agenix-restart-guard = "container";
+  };
 
   # The secrets.agenix aspect provides all agenix configuration for a host:
   # - agenix + agenix-rekey NixOS module imports
