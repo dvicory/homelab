@@ -8,7 +8,7 @@ import subprocess
 import sys
 from urllib.parse import quote
 
-from ci_proof import load, lookup
+from evidence import load, lookup
 
 CACHE = 'https://dvicory-homelab.cachix.org'
 
@@ -53,11 +53,14 @@ def plan(projection, proofs):
     if any(entry['rewind'] for entry in misses):
         # Only a vendor qualified and published on main may replace a cold
         # QEMU run. The executor identifies its own vendor, not the planner's.
-        bundles = nix('eval', '--json', '.#hostedRewind', '--apply', 'builtins.mapAttrs (_: p: p.qualified.outputs.out)')
-        for vendor, path in bundles.items():
-            if not subprocess.run(['nix', 'store', 'verify', '--store', CACHE, '--no-contents',
-                                   '--sigs-needed', '1', path]).returncode:
-                backends[vendor] = nix('eval', '--json', f'.#hostedRewind.{vendor}.tests')
+        try:
+            bundles = nix('eval', '--json', '.#hostedRewind', '--apply', 'builtins.mapAttrs (_: p: p.qualified.outputs.out)')
+            for vendor, path in bundles.items():
+                if not subprocess.run(['nix', 'store', 'verify', '--store', CACHE, '--no-contents',
+                                       '--sigs-needed', '1', path]).returncode:
+                    backends[vendor] = nix('eval', '--json', f'.#hostedRewind.{vendor}.tests')
+        except subprocess.CalledProcessError:
+            print("Optional Rewind evaluation failed; keeping QEMU for unavailable variants.", file=sys.stderr)
     rows = []
     for entry in misses:
         name = entry['name']

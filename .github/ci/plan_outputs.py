@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 import subprocess
 
-from ci_proof import load, lookup
+from evidence import load, lookup
 
 
 def nix(*args):

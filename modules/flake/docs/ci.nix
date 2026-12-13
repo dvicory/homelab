@@ -158,8 +158,8 @@ in
         each result against its source and checks the combined Kubernetes reports.
 
         Main and manual runs execute native applications afresh. Nightly CI
-        also rebuilds the registered hosted checks, including VM tests, even
-        when a signed result exists. It cannot publish to Cachix or release helpers.
+        builds checks and VMs on clean workers using only cache.nixos.org for
+        substitutions. It cannot publish to Cachix or release helpers.
 
         PR checks start alongside the inventory. A hosted Linux runner can
         evaluate the Darwin check graph using signed evaluation inputs.
@@ -199,8 +199,24 @@ in
         accidental deletion. A new platform needs a supported runner; a check
         with no capable executor fails planning.
 
-        [The workflow](.github/workflows/ci.yml) dispatches jobs and collects
-        artifacts. [`required-ci.py`](.github/required-ci.py) verifies coverage.
+        ## How the jobs fit together
+
+        [Nix](modules/flake/ci.nix) declares the work. The [workflow](.github/workflows/ci.yml)
+        assigns runners and transfers evidence. The scripts in [.github/ci](.github/ci)
+        have these jobs:
+
+        | Stage | Script | Result |
+        | --- | --- | --- |
+        | Select | `evidence.py` | Eligible main executions for this exact PR base |
+        | Plan | `plan_outputs.py` | Output groups already verified, built on Linux or sent to macOS |
+        | Plan | `plan_runtime.py` | Verified runtime results and a job matrix for misses |
+        | Prepare | `prepare_darwin.sh` | Current Darwin graph or a request for native evaluation |
+        | Execute | `rewind.sh` | Qualify or select an optional heartbeat driver before testing |
+        | Measure | `nix_timing.py` | Build timings and realized evaluation inputs, never pass criteria |
+        | Verify | `verify.py` | Match native evidence, record builds and reconcile all receipts with the plan |
+
+        The final gate runs without Nix. A separate [release check](.github/release/verify_source.py)
+        authorizes helper publication only for the exact trusted main run.
         Maintainers must require the final `Required CI` status in branch
         protection; repository source alone cannot configure that protection.
 

@@ -45,7 +45,7 @@ jobs:
           SOURCE_RUN: ${{ inputs.source_run }}
           SOURCE_SHA: ${{ inputs.source_sha }}
           SOURCE_ATTEMPT: ${{ inputs.source_attempt }}
-        run: python3 .github/helper-source.py --run "$SOURCE_RUN" --sha "$SOURCE_SHA" --attempt "$SOURCE_ATTEMPT" --output "$GITHUB_OUTPUT"
+        run: python3 .github/release/verify_source.py --run "$SOURCE_RUN" --sha "$SOURCE_SHA" --attempt "$SOURCE_ATTEMPT" --output "$GITHUB_OUTPUT"
 
   build:
     needs: authorize
@@ -125,7 +125,7 @@ jobs:
           SOURCE_RUN: ${{ needs.authorize.outputs.run }}
           SOURCE_SHA: ${{ needs.authorize.outputs.sha }}
           SOURCE_ATTEMPT: ${{ needs.authorize.outputs.attempt }}
-        run: python3 .github/helper-source.py --run "$SOURCE_RUN" --sha "$SOURCE_SHA" --attempt "$SOURCE_ATTEMPT" --output "$RUNNER_TEMP/source-facts"
+        run: python3 .github/release/verify_source.py --run "$SOURCE_RUN" --sha "$SOURCE_SHA" --attempt "$SOURCE_ATTEMPT" --output "$RUNNER_TEMP/source-facts"
       - name: Download candidate data by immutable artifact ID
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
