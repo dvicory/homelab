@@ -653,6 +653,42 @@ def source_binding(inputs, args):
     return binding
 
 
+def variant_binding(root):
+    # Only the generated discovery scalar is location-dependent. Keep all
+    # other bytes (including the original bootstrap and manifest trees).
+    discovery = root / "native-discovery.yaml"
+    crds = root / "crds.yaml"
+    target = str(crds.absolute())
+    data = discovery.read_bytes()
+    if (not crds.is_file() or crds.resolve() != crds.absolute() or discovery.is_symlink()
+            or load(discovery)["spec"]["crds"] != [target] or data.count(target.encode()) != 1):
+        raise NativeRejection("source-mismatch", f"Unbound discovery CRDs: {discovery}")
+    # Reports contain native paths and unordered results. They are evidence
+    # checked by the native prepared marker, not inputs to Kyverno.
+    if not (root / "schema-report.json").is_file():
+        raise NativeRejection("source-mismatch", f"Missing native schema report: {root}")
+    return [content_binding(root, exclude=("schema-report.json", discovery.name)),
+            hashlib.sha256(data.replace(target.encode(), b"crds.yaml")).hexdigest()]
+
+
+def binding(args):
+    inputs = Path(args.inputs)
+    if not prepared_inputs(inputs, args):
+        raise NativeRejection("source-mismatch", "Expected immutable native prepared inputs")
+    required_scenarios(inputs)
+    native = source_binding(inputs, args)
+    if native["external"] or native["inputs"]["sha256"] != content_binding(inputs, exclude=("prepared.json",)):
+        raise NativeRejection("source-mismatch", "External or changed native policy inputs")
+    if {p.name for p in inputs.iterdir()} != {*VARIANTS, "policies", "prepared.json"}:
+        raise NativeRejection("source-mismatch", "Unexpected prepared input inventory")
+    proof = {"tools": json.loads(args.tools), "schemas": content_binding(args.schemas),
+             "schemaManifests": content_binding(args.schema_manifests),
+             "adapter": native["adapter"], "builtinScopes": native["builtinScopes"],
+             "policies": content_binding(inputs / "policies"),
+             "variants": {name: variant_binding(inputs / name) for name in VARIANTS}}
+    print(hashlib.sha256(json.dumps(proof, sort_keys=True).encode()).hexdigest())
+
+
 def check_schemas(inputs, output, args):
     for variant in VARIANTS:
         original = inputs / variant
@@ -784,6 +820,9 @@ def main():
     prepared = commands.add_parser("prepare")
     for key in ("inputs", "schema-runner", "schemas", "schema-manifests"):
         prepared.add_argument(f"--{key}", required=True)
+    proof = commands.add_parser("binding")
+    for key in ("inputs", "prepared-inputs", "schema-runner", "schemas", "schema-manifests", "tools"):
+        proof.add_argument(f"--{key}", required=True)
     runner = commands.add_parser("run")
     for key in ("inputs", "output", "kyverno", "yq", "schema-runner", "schemas", "schema-manifests"):
         runner.add_argument(f"--{key}", required=True)
@@ -798,7 +837,7 @@ def main():
     combine.add_argument("parts", nargs="+")
     args = parser.parse_args()
     {"bundle": bundle, "bind-crds": crd_provenance, "generate": generate, "prepare": prepare,
-     "run": run, "aggregate": aggregate}[args.command](args)
+     "binding": binding, "run": run, "aggregate": aggregate}[args.command](args)
 
 
 if __name__ == "__main__":

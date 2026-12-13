@@ -178,6 +178,16 @@
               --schema-manifests ${canonicalManifests}
           '';
       schemaArgs = "--schema-runner ${lib.getExe schemaRunner} --schemas ${schemas} --schema-manifests ${canonicalManifests} --prepared-inputs ${inputsPackage}";
+      policyTools = builtins.toJSON {
+        kyverno = kyverno.version;
+        yq = pkgs.yq-go.version;
+        jq = pkgs.jq.version;
+        python = pkgs.python3.version;
+        pyyaml = pkgs.python3Packages.pyyaml.version;
+        kubeconform = pkgs.kubeconform.version;
+        schemaHelper = builtins.hashFile "sha256" ./_kubernetes-schema.py;
+        schemaRecipe = builtins.hashFile "sha256" ./kubernetes-schema.nix;
+      };
       runner = pkgs.writeShellApplication {
         name = "check-prod-home-manifests-policy";
         runtimeInputs = [
@@ -238,6 +248,7 @@
         part:
         pkgs.runCommand (partName part)
           {
+            passthru.hostedSharedPolicy = true;
             nativeBuildInputs = [
               python
               kyverno
@@ -253,9 +264,16 @@
     in
     {
       checks = partChecks // {
+        prod-home-policy-binding =
+          pkgs.runCommand "prod-home-policy-binding" { nativeBuildInputs = [ python ]; }
+            ''
+              python ${helper} binding --inputs ${inputsPackage} ${schemaArgs} \
+                --tools ${lib.escapeShellArg policyTools} > "$out"
+            '';
         prod-home-manifests-policy =
           pkgs.runCommand "prod-home-manifests-policy"
             {
+              passthru.hostedSharedPolicy = true;
               nativeBuildInputs = [
                 python
                 pkgs.jq

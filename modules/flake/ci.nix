@@ -82,6 +82,7 @@ let
     "prod-home-manifests-fresh"
     "prod-home-manifests-schema"
     "prod-home-manifests-policy"
+    "prod-home-policy-binding"
     "argocd-application-health"
     "monitoring-contracts"
     "monitoring-rules"
@@ -111,6 +112,9 @@ let
     "host-telemetry-runtime"
     "monitoring-k3s-runtime"
     "monitoring-grafana-runtime"
+  ]
+  ++ heartbeatChecks;
+  heartbeatChecks = [
     "monitoring-heartbeat-ingestion-stop"
     "monitoring-heartbeat-storage-read-only"
     "monitoring-heartbeat-single-source-down"
@@ -186,6 +190,7 @@ let
           # Unsupported Linux tests on Darwin must remain inspectable, not evaluated.
           drvPath = if hosted then check.drvPath else null;
           runtime = isRuntime check;
+          sharedPolicy = check.hostedSharedPolicy or false;
           reason = lib.concatMapStringsSep "; " (
             feature:
             if feature == "kvm" then
@@ -232,7 +237,9 @@ let
   hostedChecksFor =
     system:
     let
-      names = map (entry: entry.name) (checkInventory system).fast;
+      names = map (entry: entry.name) (
+        lib.filter (entry: !entry.sharedPolicy || system == "x86_64-linux") (checkInventory system).fast
+      );
     in
     lib.filterAttrs (name: _: lib.elem name names) (checksFor system);
 
@@ -364,6 +371,28 @@ let
       inherit nativeApplications;
     };
 
+  # Do not expose Rewind as a fleet package or as a replacement for local tests.
+  rewindFor =
+    vendor:
+    withSystem "x86_64-linux" (
+      { pkgs, ... }:
+      let
+        adapter = ../tests/_rewind-heartbeat.nix;
+        experiment = import adapter { inherit pkgs vendor; };
+        # Publish this vendor-specific closure only after the three unchanged
+        # tests and the negative control have passed on a trusted main runner.
+        qualified = pkgs.linkFarm "heartbeat-rewind-${vendor}" {
+          inherit adapter;
+          inherit (experiment) runtime;
+        };
+      in
+      {
+        qualified = artifactFor qualified;
+        tests = lib.mapAttrs (_: artifactFor) experiment.tests;
+        negative = artifactFor experiment.negative;
+      }
+    );
+
   artifactFor = package: {
     inherit (package) drvPath;
     outputs = lib.genAttrs package.outputs (output: package.${output}.outPath);
@@ -412,6 +441,21 @@ in
     hostedCiInventory = lib.genAttrs ciSystems checkInventory;
     hostedCiPlan = lib.genAttrs ciSystems hostedPlanFor;
     hostedCiArtifacts = lib.genAttrs ciSystems hostedArtifactsFor;
+    hostedRewind = lib.genAttrs [ "amd" "intel" ] rewindFor;
+    hostedRuntime =
+      let
+        system = "x86_64-linux";
+        p = self.hostedCiArtifacts.${system};
+      in
+      {
+        inherit (p) source;
+        inherit (self.hostedCiPlan.${system}) priority;
+        checks = map (entry: {
+          inherit (entry) name requirements;
+          rewind = lib.elem entry.name heartbeatChecks;
+          artifact = p.checks.${entry.name};
+        }) p.inventory.runtime;
+      };
     ciBundles = lib.mapAttrs (
       system: jobs: withSystem system ({ pkgs, ... }: pkgs.linkFarm "ci-${system}" jobs)
     ) ciJobs;

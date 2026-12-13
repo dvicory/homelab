@@ -38,29 +38,48 @@ def matches(proof, application, artifact, runner):
             and all(runner.get(k) for k in ("os", "image", "kernel", "docker")))
 
 
-def match_native(root):
-    application = json.loads(os.environ["APPLICATION"])
-    proof = baseline(root).get(application["name"])
-    artifact = json.loads((root / "artifact.json").read_bytes())
+def plan_native(root):
+    plan = json.loads((root / "check-inventory.json").read_bytes())["x86_64-linux"]
+    prior = baseline(root)
+    artifacts = json.loads((root / "native-artifacts.json").read_bytes())
     runner = json.loads((root / "runner.json").read_bytes())
-    if not matches(proof, application, artifact, runner):
-        print("No exact main result; running native acceptance")
-        return
-    if "reportFile" in application:
-        filename = application["reportFile"]
-        require(re.fullmatch(r"[a-zA-Z0-9_-]+[.]json", filename), "invalid native report name")
-        with (root / "native-evidence" / filename).open("xb") as report:
-            report.write(proof["report"].encode())
-    run = os.environ["BASELINE"]
-    with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-        print(f"reused=true\nsource={run}", file=output)
-    print(f"Reusing native acceptance from exact main base run {run}")
+    reuse = {}
+    for application in plan["nativeApplications"]:
+        name = application["name"]
+        if matches(prior.get(name), application | {"system": "x86_64-linux"}, artifacts[name], runner):
+            reuse[name] = {"artifact": artifacts[name], "runner": runner}
+    print(f"Native results from verified main run {os.environ['BASELINE']}: {sorted(reuse)}")
+    (root / "reuse.json").write_text(json.dumps(reuse))
 
 
-def account(plan, inventories, receipts, reports, artifacts, *, prior=None, source=""):
+def runtime_receipts(preflight, inventories, receipts, artifacts):
+    system = "x86_64-linux"
+    checks = {entry["name"]: entry for entry in preflight["checks"]}
+    registered = {entry["name"]: entry["drvPath"] for entry in inventories[system]["runtime"]}
+    require(len(checks) == len(preflight["checks"]) and
+            {name: entry["artifact"]["drvPath"] for name, entry in checks.items()} == registered,
+            "runtime preflight differs from platform inventory")
+    for name, entry in checks.items():
+        if "build" in entry:
+            identity = dict(role="build", group="runtime", check=name, system=system)
+            artifacts.append(identity | {"artifact": entry["artifact"]})
+            receipts.append(identity | {"build": entry["build"],
+                                        "checks": [{"name": name, "drvPath": registered[name]}]})
+    return checks
+
+
+def account(plan, inventories, receipts, reports, artifacts, *, prior=None, reuse=None, preflight=None):
     require(set(plan) == SYSTEMS, "full CI requires all three planned platforms")
     require(set(inventories) == SYSTEMS, "full CI requires all three evaluated platform inventories")
     expected = {}
+    verified = {}
+    reuse = reuse or {}
+    runtime = {}
+    if preflight is not None:
+        receipts, artifacts = receipts.copy(), artifacts.copy()
+        runtime = runtime_receipts(preflight, inventories, receipts, artifacts)
+    policy_names = {e["name"] for e in inventories["x86_64-linux"]["fast"] if e.get("sharedPolicy")}
+    digests = set()
     for system, platform in plan.items():
         inventory = inventories[system]
         lazy = {part: [{k: v for k, v in entry.items() if k != "drvPath"} for entry in entries]
@@ -75,8 +94,11 @@ def account(plan, inventories, receipts, reports, artifacts, *, prior=None, sour
         groups = platform["groups"]
         require(len(groups) == len(set(groups)) and "checks" in groups, "missing/duplicate standard output group")
         for group in groups:
-            checks = inventory["fast"] if group == "checks" else []
+            checks = [entry for entry in inventory["fast"]
+                      if system == "x86_64-linux" or not entry.get("sharedPolicy")] if group == "checks" else []
             expected[("build", system, group, "")] = checks
+        require({e["name"] for e in inventory["fast"] if e.get("sharedPolicy")} == policy_names,
+                "inconsistent shared policy identities")
         for entry in inventory["runtime"]:
             require(entry["hosted"] and entry["runtime"], "invalid hosted runtime classification")
             expected[("build", system, "runtime", entry["name"])] = [entry]
@@ -86,8 +108,17 @@ def account(plan, inventories, receipts, reports, artifacts, *, prior=None, sour
             require(not entry["hosted"] and entry["drvPath"] is None and entry["reason"], "unsupported check lacks refusal")
         for application in platform["nativeApplications"]:
             identity = ("native", system, application["name"], "")
-            require(identity not in expected, "duplicate native registration")
-            expected[identity] = application | {"system": system}
+            name = application["name"]
+            require(identity not in expected and name not in verified, "duplicate native registration")
+            declared = application | {"system": system}
+            if name in reuse:
+                require(system == "x86_64-linux" and prior and
+                        matches(prior.get(name), declared, reuse[name]["artifact"], reuse[name]["runner"]),
+                        "unbound prior native execution")
+                verified[name] = prior[name]
+            else:
+                expected[identity] = declared
+    require(set(reuse) == set(verified), "unknown reused application")
     expected[("bootstrap", "aarch64-linux", "darwinLinuxBuilder", "")] = []
     actual = {}
     for receipt in receipts:
@@ -102,7 +133,6 @@ def account(plan, inventories, receipts, reports, artifacts, *, prior=None, sour
         declared_artifacts[identity] = declaration["artifact"]
     require(set(declared_artifacts) == set(expected), "missing/unexpected evaluated executor artifact")
     expected_reports = set()
-    verified = {}
     for identity, declared in expected.items():
         receipt = actual[identity]
         build = receipt["build"]
@@ -134,15 +164,24 @@ def account(plan, inventories, receipts, reports, artifacts, *, prior=None, sour
                 "application": declared, "artifact": artifact, "runner": receipt["runner"],
                 "report": reports[report_key].decode() if filename else None,
             }
-            if receipt["reused"]:
-                require(source and receipt["reused"] == source and prior.get(identity[2]) == proof,
-                        "reused execution differs from validated main evidence")
+            require(not receipt.get("reused"), "unexpected reuse outside the planner")
             verified[identity[2]] = proof
         else:
             checks = [{"name": entry["name"], "drvPath": entry["drvPath"]} for entry in declared]
+            if identity[2] == "checks" and policy_names:
+                digest = receipt["policyBinding"]
+                require(re.fullmatch("[0-9a-f]{64}", digest), "invalid policy input digest")
+                digests.add(digest)
+            if identity[2] == "runtime" and receipt.get("vendor"):
+                entry = runtime[identity[3]]
+                require(identity[1] == "x86_64-linux" and entry["rewind"] and
+                        entry["alternatives"][receipt["vendor"]] == artifact,
+                        "unexpected Rewind execution")
+                checks = [{"name": identity[3], "drvPath": artifact["drvPath"]}]
             require(receipt["checks"] == checks, "omitted/replaced check derivation execution")
             if identity[2] == "runtime":
                 require(result["drvPath"] == checks[0]["drvPath"], "runtime receipt built a replacement derivation")
+    require(len(digests) <= 1, "native policy inputs differ; x86 verification cannot cover other platforms")
     require(set(reports) == expected_reports, "missing/unexpected approved native report")
     return verified
 
@@ -294,7 +333,7 @@ def self_test():
     reports = {report_key: b'{"actual": "bytes"}\n'}
     execution("native", "x86_64-linux", "native-proof", "", build("native-proof"),
               checks=[], application=application | {"system": "x86_64-linux"}, program="/nix/store/native-proof/bin/native-proof",
-              runner={"os": "linux", "image": "1", "kernel": "2", "docker": "3"}, reused="",
+              runner={"os": "linux", "image": "1", "kernel": "2", "docker": "3"},
               reportSha256=hashlib.sha256(reports[report_key]).hexdigest())
     execution("bootstrap", "aarch64-linux", "darwinLinuxBuilder", "", build("darwin-linux-builder"), checks=[])
     proof = account(plan, inventories, receipts, reports, artifacts)
@@ -305,15 +344,70 @@ def self_test():
         changed = args.copy()
         changed[index] = changed[index] | delta
         assert not matches(inputs, *changed)
-    replay = copy.deepcopy(receipts)
-    replay[-2]["reused"] = "17"
-    account(plan, inventories, replay, reports, artifacts, prior=proof, source="17")
-    for prior, source in ((proof, "18"), ({}, "17"), ({"native-proof": inputs | {"report": "other"}}, "17")):
+    reuse = {"native-proof": {"artifact": args[1], "runner": args[2]}}
+    def replay(prior, selection):
+        return account(plan, inventories, receipts[:-2] + receipts[-1:], {},
+                       artifacts[:-2] + artifacts[-1:], prior=prior, reuse=selection)
+    assert replay(proof, reuse) == proof
+    for prior, selection in (({}, reuse), (proof, {}), (proof, reuse | {"other": {}}),
+                             (proof, {"native-proof": {"artifact": build("wrong"), "runner": args[2]}})):
         try:
-            account(plan, inventories, replay, reports, artifacts, prior=prior, source=source)
+            replay(prior, selection)
         except ValueError:
             continue
         raise AssertionError("unbound native proof accepted")
+
+    # One cache hit must replace precisely its own executor, not waive it.
+    index = next(i for i, r in enumerate(receipts) if r["group"] == "runtime" and r["system"] == "x86_64-linux")
+    entry = {"name": "runtime-proof", "artifact": artifacts[index]["artifact"], "build": receipts[index]["build"]}
+    def cached(items):
+        return account(plan, inventories, receipts[:index] + receipts[index+1:], reports,
+                       artifacts[:index] + artifacts[index+1:], preflight={"checks": items})
+    assert cached([entry]) == proof
+    for wrong in ([], [entry, entry], [entry | {"build": [build("other")]}], [entry | {"artifact": build("other")}]):
+        try:
+            cached(wrong)
+        except ValueError:
+            continue
+        raise AssertionError("invalid cache inventory accepted")
+
+    rewind_receipts = copy.deepcopy(receipts)
+    rewind_artifacts = copy.deepcopy(artifacts)
+    alternative = build("rewind-runtime")
+    rewind_receipts[index].update(vendor="amd", build=[alternative],
+                                  checks=[{"name": "runtime-proof", "drvPath": alternative["drvPath"]}])
+    rewind_artifacts[index]["artifact"] = alternative
+    cold = {"name": entry["name"], "artifact": entry["artifact"], "rewind": True,
+            "alternatives": {"amd": alternative}}
+    def on_rewind(check):
+        return account(plan, inventories, rewind_receipts, reports, rewind_artifacts, preflight={"checks": [check]})
+    assert on_rewind(cold) == proof
+    for wrong in (cold | {"rewind": False}, cold | {"alternatives": {"amd": build("other")}}):
+        try:
+            on_rewind(wrong)
+        except ValueError:
+            continue
+        raise AssertionError("unqualified alternative accepted")
+
+    shared_plan, shared_inventory, shared_receipts = copy.deepcopy((plan, inventories, receipts))
+    for system in SYSTEMS:
+        for part in ("fast", "inventory"):
+            shared_plan[system]["inventory"][part][0]["sharedPolicy"] = True
+            shared_inventory[system][part][0]["sharedPolicy"] = True
+    for receipt in shared_receipts:
+        if receipt["group"] == "checks":
+            receipt["policyBinding"] = "0" * 64
+            if receipt["system"] != "x86_64-linux":
+                receipt["checks"] = []
+    assert account(shared_plan, shared_inventory, shared_receipts, reports, artifacts) == proof
+    shared_receipts[0]["policyBinding"] = "1" * 64
+    try:
+        account(shared_plan, shared_inventory, shared_receipts, reports, artifacts)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("different native policy inputs accepted")
+
     def refuses(p=plan, i=inventories, r=receipts, b=reports, a=artifacts):
         try:
             account(p, i, r, b, a)
@@ -361,13 +455,19 @@ def self_test():
 if __name__ == "__main__":
     if sys.argv[1:] == ["--self-test"]:
         self_test()
-    elif sys.argv[1] == "--match":
-        match_native(Path(sys.argv[2]))
+    elif sys.argv[1] == "--plan-native":
+        plan_native(Path(sys.argv[2]))
     else:
         from report import check_family_reports
 
         root = Path(sys.argv[1])
-        verified = account(*load(root, os.environ["RUN_ID"]), prior=baseline(root), source=os.environ["BASELINE"])
+        reuse = {}
+        if os.environ["BASELINE"]:
+            reuse = json.loads((root / "required-plan/reuse.json").read_bytes())
+        preflight = None
+        if os.environ["GITHUB_EVENT_NAME"] == "pull_request":
+            preflight = json.loads((root / "runtime/runtime-plan.json").read_bytes())
+        verified = account(*load(root, os.environ["RUN_ID"]), prior=baseline(root), reuse=reuse, preflight=preflight)
         families = {}
         for name, result in verified.items():
             application = result["application"]

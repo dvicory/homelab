@@ -1,0 +1,65 @@
+"""Realize cached x86 runtime checks; dispatch only misses to disposable runners."""
+
+from concurrent.futures import ThreadPoolExecutor
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from urllib.parse import quote
+
+CACHE = 'https://dvicory-homelab.cachix.org'
+
+
+def nix(*args):
+    return json.loads(subprocess.check_output(['nix', *args]))
+
+
+def substitute(entry):
+    artifact = entry['artifact']
+    paths = list(artifact['outputs'].values())
+    # No unsigned narinfo shortcuts. A missing path, incomplete closure or
+    # invalid signature leaves the check on the normal build matrix.
+    if not paths or subprocess.run(['nix', 'copy', '--from', CACHE, '--option', 'require-sigs', 'true',
+                                    '--substitute-on-destination', *paths]).returncode:
+        return None
+    if subprocess.run(['nix', 'store', 'verify', '--sigs-needed', '1', *paths]).returncode:
+        return None
+    return nix('build', '--no-link', '--json', '--max-jobs', '0', '--builders', '', artifact['drvPath'] + '^*')
+
+
+def plan(projection):
+    checks = projection['checks']
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for entry, build in zip(checks, pool.map(substitute, checks)):
+            if build is not None:
+                entry['build'] = build
+    misses = [entry for entry in checks if 'build' not in entry]
+    rank = {name: i for i, name in enumerate(projection['priority'])}
+    misses.sort(key=lambda entry: rank.get(entry['name'], len(rank)))
+    backends = {}
+    if any(entry['rewind'] for entry in misses):
+        # Only a vendor qualified and published on main may replace a cold
+        # QEMU run. The executor identifies its own vendor, not the planner's.
+        bundles = nix('eval', '--json', '.#hostedRewind', '--apply', 'builtins.mapAttrs (_: p: p.qualified.outputs.out)')
+        for vendor, path in bundles.items():
+            if not subprocess.run(['nix', 'store', 'verify', '--store', CACHE, '--no-contents',
+                                   '--sigs-needed', '1', path]).returncode:
+                backends[vendor] = nix('eval', '--json', f'.#hostedRewind.{vendor}.tests')
+    rows = []
+    for entry in misses:
+        name = entry['name']
+        entry['alternatives'] = {vendor: tests[name] for vendor, tests in backends.items()} if entry['rewind'] else {}
+        rows.append(dict(system='x86_64-linux', group='runtime', check=name, artifact=quote(name, safe=''),
+                         requirements=entry['requirements'], vendors=list(entry['alternatives'])))
+    return rows
+
+
+if __name__ == '__main__':
+    projection = nix('eval', '--json', '.#hostedRuntime')
+    rows = plan(projection)
+    print(f"Realized {len(projection['checks']) - len(rows)} signed runtime results; scheduling {len(rows)} misses")
+    (Path(sys.argv[1]) / 'runtime-plan.json').write_text(json.dumps(projection))
+    with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+        print('matrix=' + json.dumps({'include': rows}), file=output)
+        print('dispatch=' + json.dumps(bool(rows)), file=output)
