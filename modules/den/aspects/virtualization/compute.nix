@@ -49,6 +49,18 @@ let
   };
 in
 {
+  perSystem =
+    { system, ... }:
+    {
+      verificationRequirements = lib.optionalAttrs (system == "x86_64-linux") {
+        incus-mount-isolation = "vm";
+        compute-guest-upgrade = "vm";
+        compute-ingress-runtime = "vm";
+        compute-network-policy-runtime = "vm";
+        runtime-secret-k3s = "vm";
+      };
+    };
+
   den.aspects.virtualization.compute = {
     settings = {
       project = mkOption {

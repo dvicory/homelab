@@ -1,4 +1,12 @@
 { den, lib, inputs, ... }: {
+  perSystem =
+    { system, ... }:
+    {
+      verificationRequirements = lib.optionalAttrs (lib.hasSuffix "-linux" system) {
+        agenix-restart-guard = "container";
+      };
+    };
+
   # The secrets.agenix aspect provides all agenix configuration for a host:
   # - agenix + agenix-rekey NixOS module imports
   # - The secretRequests option + conversion to age.secrets
