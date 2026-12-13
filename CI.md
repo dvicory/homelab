@@ -244,9 +244,13 @@ CI discovers hosts, packages, development outputs and checks on the
 configured flake systems. Register native acceptance with the app's
 `perSystem.hostedNativeApplications`, not by editing the workflow.
 Inspect `nix eval --json .#hostedCiPlan` when changing coverage.
-[CI policy](modules/flake/ci.nix) protects mandatory checks against
-accidental deletion. A new platform needs a supported runner; a check
-with no capable executor fails planning.
+Review additions, removals and changes of execution class in the PR's
+Required CI summary. An ordinary check needs no separate registration.
+When a feature requires independent evidence even if a test disappears,
+declare `perSystem.verificationRequirements` at the feature, not in the
+test. Use `fast`, `vm`, `container` or `native` for the required boundary.
+Planning rejects missing or downgraded evidence, unsupported platforms
+and checks with no capable executor.
 
 [The workflow](.github/workflows/ci.yml) dispatches jobs and collects
 artifacts. [`required-ci.py`](.github/required-ci.py) verifies coverage.

@@ -321,7 +321,8 @@ let
         };
       in
       assert lib.assertMsg (
-        builtins.attrNames experiment.tests == map (e: e.name) (lib.filter (e: e.rewind) self.hostedRuntime.checks)
+        builtins.attrNames experiment.tests
+        == map (e: e.name) (lib.filter (e: e.rewind) self.hostedRuntime.checks)
       ) "Qualified Rewind variants must match the opt-in runtime checks";
       {
         qualified = artifactFor qualified;
@@ -385,7 +386,14 @@ in
     { ... }:
     {
       options.verificationRequirements = lib.mkOption {
-        type = lib.types.attrsOf (lib.types.enum [ "fast" "vm" "container" "native" ]);
+        type = lib.types.attrsOf (
+          lib.types.enum [
+            "fast"
+            "vm"
+            "container"
+            "native"
+          ]
+        );
         default = { };
         description = "Evidence independently required by the feature, even if its test is removed.";
       };

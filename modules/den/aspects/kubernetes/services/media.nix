@@ -10,6 +10,15 @@ let
   };
 in
 {
+  perSystem =
+    { system, ... }:
+    {
+      verificationRequirements = lib.optionalAttrs (system == "x86_64-linux") {
+        media-ingress-runtime = "vm";
+        media-live-acceptance = "native";
+      };
+    };
+
   den.aspects.kubernetes.services.media = {
     includes = [
       den.aspects.kubernetes.services.radarr

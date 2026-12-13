@@ -79,6 +79,8 @@ let
   };
 in
 {
+  perSystem.verificationRequirements.jellyfin-contracts = "fast";
+
   den.aspects.kubernetes.services.jellyfin.settings.integration = lib.mkOption {
     type = lib.types.attrs;
     readOnly = true;

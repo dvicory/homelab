@@ -9,6 +9,22 @@ let
   clusterResources = config.flake.clusterResources.prod-home;
 in
 {
+  perSystem =
+    { system, ... }:
+    {
+      verificationRequirements = lib.optionalAttrs (system == "x86_64-linux") {
+        root-esp-mirror = "vm";
+        prepare-luks-storage-runtime = "vm";
+        classify-legacy-media = "vm";
+        mergerfs-capability = "vm";
+        host-telemetry-runtime = "vm";
+
+        prod-home-registry-failures = "fast";
+        prod-home-replacement = "vm";
+        prod-home-consumer-resilience = "vm";
+      };
+    };
+
   den.hosts.x86_64-linux.hvn-hyp1 = {
     environment = "prod";
     system-access-groups = [

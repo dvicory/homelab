@@ -617,12 +617,19 @@ jobs:
         env:
           SYSTEM: ${{ matrix.system }}
         run: python3 .github/group-plan.py
+      - name: Read the exact PR base inventory when no verified main plan is available
+        if: matrix.system == 'x86_64-linux' && env.PROOF_DIGEST == ''
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: nix eval --json "github:$GITHUB_REPOSITORY/$BASE#hostedCiPlan" > "$RUNNER_TEMP/base-plan.json"
       - &group-receipts
         name: Save evaluated groups and execution evidence
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: ci-receipt-${{ github.job }}-${{ runner.arch }}-${{ github.run_id }}
-          path: ${{ runner.temp }}/groups.json
+          path: |
+            ${{ runner.temp }}/groups.json
+            ${{ runner.temp }}/base-plan.json
           if-no-files-found: error
 
   darwin-plan:
@@ -1064,6 +1071,17 @@ jobs:
         with:
           pattern: ci-receipt-*-${{ github.run_id }}
           path: ${{ runner.temp }}/required-receipts
+      - name: Review changes to hosted coverage
+        if: github.event_name == 'pull_request'
+        run: |
+          set -euo pipefail
+          if [ -n "$PROOF_DIGEST" ]; then
+            jq -e '.[0].plan' "$RUNNER_TEMP/baseline/evidence.json" > "$RUNNER_TEMP/base-plan.json"
+          else
+            cp "$RUNNER_TEMP"/required-receipts/ci-receipt-linux-outputs-*/base-plan.json "$RUNNER_TEMP/base-plan.json"
+          fi
+          python3 .github/required-ci.py --compare "$RUNNER_TEMP/base-plan.json" \
+            "$RUNNER_TEMP/required-plan/check-inventory.json" >> "$GITHUB_STEP_SUMMARY"
       - name: Download native evidence and approved reports
         if: needs.plan.outputs.native == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2

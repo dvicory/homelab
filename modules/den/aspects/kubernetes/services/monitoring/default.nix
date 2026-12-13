@@ -55,6 +55,21 @@ let
   };
 in
 {
+  perSystem =
+    { system, ... }:
+    {
+      verificationRequirements = {
+        monitoring-secret-scan = "fast";
+      }
+      // lib.optionalAttrs (system == "x86_64-linux") {
+        monitoring-k3s-runtime = "vm";
+        monitoring-grafana-runtime = "vm";
+        monitoring-heartbeat-ingestion-stop = "vm";
+        monitoring-heartbeat-storage-read-only = "vm";
+        monitoring-heartbeat-single-source-down = "vm";
+      };
+    };
+
   den.aspects.kubernetes.services.monitoring = {
     includes = [
       den.aspects.kubernetes.services.monitoring.alerting
