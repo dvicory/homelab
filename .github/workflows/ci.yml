@@ -148,7 +148,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(inputs.system == '0197308fc850586e4fc2b2d4737de897b99dc695' && '[{"lane":"native","system":"x86_64-linux","os":"ubuntu-24.04"}]' || '[{"lane":"runtime","system":"x86_64-linux","os":"ubuntu-24.04"},{"lane":"native","system":"x86_64-linux","os":"ubuntu-24.04"},{"lane":"checks","system":"x86_64-linux","os":"ubuntu-24.04"},{"lane":"outputs","system":"x86_64-linux","os":"ubuntu-24.04"},{"lane":"all","system":"aarch64-linux","os":"ubuntu-24.04-arm"},{"lane":"checks","system":"aarch64-darwin","os":"macos-15"},{"lane":"outputs","system":"aarch64-darwin","os":"macos-15"}]') }}
+        include: ${{ fromJSON(inputs.system == '0197308fc850586e4fc2b2d4737de897b99dc695' && '[{"lane":"native","system":"x86_64-linux","os":"ubuntu-24.04"}]' || '[{"lane":"runtime","system":"x86_64-linux","os":"ubuntu-24.04"},{"lane":"native","system":"x86_64-linux","os":"ubuntu-24.04"},{"lane":"checks","system":"x86_64-linux","os":"ubuntu-24.04"},{"lane":"outputs","system":"x86_64-linux","os":"ubuntu-24.04"},{"lane":"all","system":"aarch64-linux","os":"ubuntu-24.04-arm"}]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 16
     env:
@@ -157,7 +157,8 @@ jobs:
       REV: ${{ inputs.system }}
     steps:
       - *checkout
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - &candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ inputs.system }}
           path: candidate
@@ -169,26 +170,29 @@ jobs:
           hatchet-protocol: carve
       - *nix
       - *caches
-      - name: Identify pinned producers
+      - &producers
+        name: Identify pinned producers
         id: runs
         run: |
           jq -r '"seed=\(.seed.run)"' .github/producer.json >> "$GITHUB_OUTPUT"
           jq -r --arg system "$SYSTEM" '"ifd=\(.[$system].run)"' .github/producer.json >> "$GITHUB_OUTPUT"
           if test -c /dev/kvm; then sudo chmod a+rw /dev/kvm; fi
-      - name: Fetch verification results
+      - &seed
+        name: Fetch verification results
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           github-token: ${{ github.token }}
           run-id: ${{ steps.runs.outputs.seed }}
           name: signed-seed
           path: ${{ runner.temp }}/seed
-      - name: Fetch evaluated chart inputs
+      - &evaluation
+        name: Fetch evaluated chart inputs
         if: env.REV != '0197308fc850586e4fc2b2d4737de897b99dc695'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           github-token: ${{ github.token }}
           run-id: ${{ steps.runs.outputs.ifd }}
-          name: eval-${{ matrix.system }}
+          name: eval-${{ env.SYSTEM }}
           path: ${{ runner.temp }}/ifd
       - name: Collect current executor fingerprints
         if: matrix.lane == 'native'
@@ -197,21 +201,70 @@ jobs:
           pattern: executor-*
           path: ${{ runner.temp }}/runners
           merge-multiple: true
-      - name: Require trusted Nix signatures and complete contents
+      - &restore
+        name: Require trusted Nix signatures and complete contents
         run: bash .github/restore-trial.sh
-      - name: Verify the current candidate or reject unsupported misses
+      - &measure
+        name: Verify the current candidate or reject unsupported misses
         working-directory: candidate
         env:
           GC_INITIAL_HEAP_SIZE: '2147483648'
           NIX_SHOW_STATS: '1'
         run: python3 -u ../.github/incremental.py
+  darwin-plan:
+    if: (inputs.check == 'warm' || inputs.check == 'darwin') && inputs.system != '0197308fc850586e4fc2b2d4737de897b99dc695'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 12
+    outputs:
+      sha: ${{ steps.graph.outputs.sha }}
+    env:
+      SYSTEM: aarch64-darwin
+      LANE: all
+      REV: ${{ inputs.system }}
+    steps:
+      - *checkout
+      - *candidate
+      - *nix
+      - *caches
+      - *producers
+      - *seed
+      - *evaluation
+      - *restore
+      - *measure
+      - id: graph
+        run: bash .github/darwin-trial.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: graph
+          path: ${{ runner.temp }}/graph.tar
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+  darwin-native:
+    needs: darwin-plan
+    runs-on: macos-15
+    timeout-minutes: 12
+    steps:
+      - *checkout
+      - *nix
+      - *caches
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: graph
+          path: ${{ runner.temp }}
+      - run: bash .github/darwin-trial.sh
+        env:
+          DIGEST: ${{ needs.darwin-plan.outputs.sha }}
+          REV: ${{ inputs.system }}
   verdict:
     name: Diagnostic gate
     if: always() && inputs.check == 'warm'
-    needs: incremental
+    needs: [incremental, darwin-native]
     runs-on: ubuntu-24.04
     steps:
       - name: Require every platform
         env:
           RESULT: ${{ needs.incremental.result }}
-        run: test "$RESULT" = success
+          DARWIN: ${{ needs.darwin-native.result }}
+          EXPECTED: ${{ inputs.system == '0197308fc850586e4fc2b2d4737de897b99dc695' && 'skipped' || 'success' }}
+        run: test "$RESULT" = success && test "$DARWIN" = "$EXPECTED"

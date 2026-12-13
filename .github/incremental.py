@@ -115,6 +115,11 @@ def verify():
         if artifact != original[key]:
             require(role != 'bootstrap', 'changed bootstrap requires full fan-out')
             misses.append(artifact)
+    if system == 'aarch64-darwin':
+        require(misses == [p['groups']['checks']], 'changed non-check group needs native build')
+        (root / 'darwin.json').write_text(json.dumps(dict(source=revision, artifact=misses[0], binding=base['policyBinding'])))
+        print('All other Darwin declarations match; sending the current check closure to macOS')
+        return
     if misses:
         realize(misses)
     if p['groups'].get('checks') in misses:
