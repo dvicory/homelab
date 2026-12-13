@@ -4,7 +4,7 @@ test -c /dev/kvm
 sudo chmod a+rw /dev/kvm
 failures=0
 refuse() {
-  local rev=$1 check=$2 witness=$3 target log="$RUNNER_TEMP/$2.log"
+  local rev=$1 check=$2 witness=$3 target log="$RUNNER_TEMP/$1.log"
   target="github:dvicory/homelab/$rev#checks.x86_64-linux.$check"
   echo "Expect refusal: $rev $check"
   if nix build -L --no-link "$target" > "$log" 2>&1; then
