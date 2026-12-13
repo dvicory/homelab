@@ -93,7 +93,7 @@ in
         ## Services and topology
 
         ${lib.concatStringsSep "\n" (lib.mapAttrsToList clusterSection clusters)}
-        Routes reflect generated manifests, not live health.
+        The routes listed here come from generated manifests, not live health checks.
         See the [route inventory](docs/operations.md#declared-routes) for secondary hostnames and publication gates.
 
         ## Operate and recover
