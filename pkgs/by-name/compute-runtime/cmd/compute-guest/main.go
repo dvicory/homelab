@@ -35,7 +35,7 @@ const (
 	defaultSpec       = "/etc/homelab/compute.json"
 	lifecycleLockDir  = "/run/lock"
 	readinessBudget   = 240 * time.Second
-	operationTimeout  = 180 * time.Second
+	operationTimeout  = 210 * time.Second
 	imageTimeout      = 1800 * time.Second
 	nativeCommandTime = 180 * time.Second
 )
