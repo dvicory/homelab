@@ -23,7 +23,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 7339beccff5b46d21aea257691da76d85bb57bb2
+          ref: f61d50583b9ff87610b14cdd1d7d442a2dacf568
           path: candidate
           persist-credentials: false
       - uses: cachix/install-nix-action@448cde739abec1eaf0646249e3d25bb8d9bc7702

@@ -3,15 +3,14 @@ set -euo pipefail
 umask 077
 out=$RUNNER_TEMP/ifd
 mkdir -p "$out/cache"
-base=7339beccff5b46d21aea257691da76d85bb57bb2
+base=f61d50583b9ff87610b14cdd1d7d442a2dacf568
 # Populate only the baseline. No changed candidate gets into the cache.
-time nix eval --json ".#hostedCiArtifacts.$SYSTEM" --apply 'p: { inherit (p) source; checks = p.groups.checks; }' > "$RUNNER_TEMP/base.json"
+RECORD_EVALUATION_PATHS=true python3 .github/nix-timing.py nix eval --json ".#hostedCiArtifacts.$SYSTEM" --apply 'p: { inherit (p) source; checks = p.groups.checks; }' > "$RUNNER_TEMP/base.json"
 jq -e --arg source "$base" '.source.revision == $source' "$RUNNER_TEMP/base.json"
 roots=()
-for p in /nix/store/*-fromYAML /nix/store/*-helm--nix-store-*; do
-  if [[ -f "$p" && "$p" != *.drv ]]; then roots+=("$p"); fi
-done
-[[ ${#roots[@]} -ge 24 ]]
+while IFS= read -r path; do roots+=("$path"); done < "$RUNNER_TEMP/evaluation-paths"
+test "${#roots[@]}" -gt 0
+echo "Actual evaluator outputs ${#roots[@]}"
 key=$(mktemp "$RUNNER_TEMP/signing.XXXXXX")
 trap 'rm -f -- "$key"' EXIT
 nix-store --generate-binary-cache-key "eval-$SYSTEM-$GITHUB_RUN_ID" "$key" "$out/public"

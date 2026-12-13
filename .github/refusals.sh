@@ -17,10 +17,10 @@ refuse() {
     failures=$((failures+1))
   fi
 }
-refuse 07e009b3b78fd22d03c0da3b76f52cf2854ac3ad identity-contracts 'directory-listens'
-refuse 1ba143cf0b7dcb0c0e6992f313e1024537bd749b '"files/README.md"' 'routes listed here come from generated manifests'
-refuse 41909a0a6b8187a87f857ca9450fcd7415e502f2 monitoring-heartbeat-ingestion-stop 'AssertionError: vm_free_disk_space_bytes_total'
-refuse 50deb96e9d38fbfb9d461b755e81dfa199ff880b prod-home-manifests-policy-edge-identity 'Native Kyverno Test failed:'
+refuse c11488e0890d14c9fea2e0ff1493ff4ff3c2c1a3 identity-contracts 'directory-listens'
+refuse 4f3883d34ee489e77eea42dd069c53e65230bf72 '"files/README.md"' 'routes listed here come from generated manifests'
+refuse d69be869129c91d935f2d647b39aefb8a5b9a3ca monitoring-heartbeat-ingestion-stop 'AssertionError: vm_free_disk_space_bytes_total'
+refuse b1b6d4f71b2e98e441285f647413870ae14047bc prod-home-manifests-policy-edge-identity 'Native Kyverno Test failed:'
 for check in 'check-flake-file' 'helper-source' 'helper-release' '"files/README.md"'; do
   drv=$(nix eval --raw ".#checks.x86_64-linux.$check.drvPath")
   nix build -L --no-link "$drv^*"
