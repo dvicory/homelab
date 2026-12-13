@@ -1,5 +1,4 @@
 {
-  config,
   self,
   withSystem,
   lib,
@@ -119,12 +118,10 @@ let
     "monitoring-heartbeat-storage-read-only"
     "monitoring-heartbeat-single-source-down"
   ];
-  apiFamilies = [
-    "argo"
-    "gateway"
-    "secret"
-  ];
-  requiredNativeApplications = map (family: "verify-kubernetes-api-${family}") apiFamilies ++ [
+  requiredNativeApplications = [
+    "verify-kubernetes-api-argo"
+    "verify-kubernetes-api-gateway"
+    "verify-kubernetes-api-secret"
     "media-live-acceptance"
     "household-sign-in-runtime"
   ];
@@ -272,79 +269,61 @@ let
     let
       packages = (self.packages or { }).${system} or { };
       apps = (self.apps or { }).${system} or { };
+      registrations = withSystem system ({ config, ... }: config.hostedNativeApplications);
+      names = map (entry: entry.name) registrations;
+      missing = lib.subtractLists names requiredNativeApplications;
+      appName = entry: entry.app or entry.name;
       valid =
         application:
         let
-          name = application.app or application.name;
+          name = appName application;
+          inherit (application) requirements;
+          docker = requirements.docker or false;
         in
-        builtins.hasAttr name packages
+        lib.hasSuffix "-linux" system
+        && builtins.match "[a-zA-Z0-9_-]+" application.name != null
+        && !(lib.hasInfix "." name)
+        && builtins.hasAttr name packages
         && lib.isDerivation packages.${name}
         && builtins.hasAttr name apps
         && (apps.${name}.type or "") == "app"
-        && (apps.${name}.program or "") == lib.getExe packages.${name};
-      descriptors = [
-        {
-          name = "media-live-acceptance";
-          package = "packages.${system}.media-live-acceptance";
-          arguments = [
-            "--docker-host"
-            "unix:///var/run/docker.sock"
-            "--platform"
-            "linux/amd64"
-          ];
-          timeoutSeconds = 2700;
-          requirements.docker = true;
-          cleanupPrefix = "homelab-media-live-";
-        }
-        {
-          name = "household-sign-in-runtime";
-          package = "packages.${system}.household-sign-in-runtime";
-          arguments = [ ];
-          timeoutSeconds = 3000;
-          requirements = {
-            docker = true;
-            root = true;
-            ownedStorage = true;
-          };
-          loopbackHost = builtins.head config.flake.clusterRoutes.prod-home.routes.idm.hostnames;
-          cleanupPrefix = "household";
-        }
-      ]
-      ++ map (family: {
-        inherit family;
-        name = "verify-kubernetes-api-${family}";
-        app = "verify-kubernetes-api";
-        package = "packages.${system}.verify-kubernetes-api";
-        arguments = [
-          "--docker-context"
-          "default"
-          "--family"
-          family
-          "--report"
-          "kubernetes-api-result.json"
-        ];
-        reportFile = "kubernetes-api-result.json";
-        reportCheckArguments = [
-          "--check-report"
-          "kubernetes-api-result.json"
-          "--family"
-          family
-        ];
-        timeoutSeconds = 7200;
-        requirements.docker = true;
-        cleanupPrefix = "homelab-api-";
-      }) apiFamilies;
+        && (apps.${name}.program or "") == lib.getExe packages.${name}
+        && lib.types.ints.positive.check application.timeoutSeconds
+        && lib.all builtins.isString application.arguments
+        && lib.all (
+          key:
+          lib.elem key [
+            "docker"
+            "root"
+            "ownedStorage"
+          ]
+          && builtins.isBool requirements.${key}
+        ) (builtins.attrNames requirements)
+        && (requirements.ownedStorage or false -> docker)
+        && (docker -> builtins.match "[a-zA-Z0-9_-]+" application.cleanupPrefix != null)
+        && (application ? loopbackHost -> builtins.match "[a-zA-Z0-9.-]+" application.loopbackHost != null)
+        && (application ? reportFile == application ? reportCheckArguments)
+        && (
+          application ? reportFile
+          -> (
+            builtins.match "[a-zA-Z0-9_-]+[.]json" application.reportFile != null
+            && lib.all builtins.isString application.reportCheckArguments
+          )
+        );
     in
-    if system != "x86_64-linux" then
-      [ ]
-    else
-      assert lib.assertMsg (lib.all valid descriptors)
-        "Required native CI apps must have matching executable packages: ${lib.concatStringsSep ", " requiredNativeApplications}";
-      assert lib.assertMsg (
-        lib.sort builtins.lessThan (map (entry: entry.name) descriptors)
-        == lib.sort builtins.lessThan requiredNativeApplications
-      ) "Required native CI apps must be registered exactly once";
-      descriptors;
+    assert lib.assertMsg (
+      system != "x86_64-linux" || missing == [ ]
+    ) "Missing required native CI apps: ${lib.concatStringsSep ", " missing}";
+    assert lib.assertMsg (
+      builtins.length names == builtins.length (lib.unique names)
+    ) "Duplicate native CI app registration on ${system}";
+    assert lib.all (
+      application:
+      lib.assertMsg (valid application) "Invalid native CI executable or execution requirements for ${application.name} on ${system}"
+    ) registrations;
+    map (
+      application: application // { package = "packages.${system}.${appName application}"; }
+    ) registrations;
 
   hostedPlanFor =
     system:
@@ -435,6 +414,16 @@ let
     };
 in
 {
+  perSystem =
+    { ... }:
+    {
+      options.hostedNativeApplications = lib.mkOption {
+        type = lib.types.listOf lib.types.attrs;
+        default = [ ];
+        description = "Explicit native acceptance runs for this system's hosted CI executor.";
+      };
+    };
+
   flake = {
     # Pick up standard flake outputs without duplicating their inventory in CI.
     inherit ciJobs;

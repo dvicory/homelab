@@ -7,7 +7,7 @@
 }:
 {
   perSystem =
-    { pkgs, ... }:
+    { pkgs, system, ... }:
     let
       # Container contents execute as x86_64-linux, never from host/store binds.
       # Non-target frontends explicitly materialize them with a Linux builder;
@@ -144,6 +144,33 @@
         ${python}/bin/python3 ${../../.github/required-ci.py} --self-test
         touch "$out"
       '';
+      hostedNativeApplications = lib.mkAfter (
+        lib.optionals (system == "x86_64-linux") (
+          map (family: {
+            inherit family;
+            name = "verify-kubernetes-api-${family}";
+            app = "verify-kubernetes-api";
+            arguments = [
+              "--docker-context"
+              "default"
+              "--family"
+              family
+              "--report"
+              "kubernetes-api-result.json"
+            ];
+            reportFile = "kubernetes-api-result.json";
+            reportCheckArguments = [
+              "--check-report"
+              "kubernetes-api-result.json"
+              "--family"
+              family
+            ];
+            timeoutSeconds = 7200;
+            requirements.docker = true;
+            cleanupPrefix = "homelab-api-";
+          }) (builtins.attrNames fixtures)
+        )
+      );
       apps.verify-kubernetes-api = {
         type = "app";
         program = lib.getExe runner;

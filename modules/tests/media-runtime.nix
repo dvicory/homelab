@@ -3,7 +3,7 @@
 { config, lib, ... }:
 {
   perSystem =
-    { pkgs, ... }:
+    { pkgs, system, ... }:
     let
       python = pkgs.python3.withPackages (ps: [ ps.pyyaml ]);
       cluster = config.den.clusters.prod-home // {
@@ -220,6 +220,20 @@
             PY
             touch "$out"
           '';
+      hostedNativeApplications = lib.mkBefore (
+        lib.optional (system == "x86_64-linux") {
+          name = "media-live-acceptance";
+          arguments = [
+            "--docker-host"
+            "unix:///var/run/docker.sock"
+            "--platform"
+            "linux/amd64"
+          ];
+          timeoutSeconds = 2700;
+          requirements.docker = true;
+          cleanupPrefix = "homelab-media-live-";
+        }
+      );
       packages.media-live-acceptance = runner;
       apps.media-live-acceptance = {
         type = "app";
