@@ -148,9 +148,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(inputs.system == '0197308fc850586e4fc2b2d4737de897b99dc695' && '[{"lane":"native","system":"x86_64-linux","os":"ubuntu-24.04"}]' || '[{"lane":"native","system":"x86_64-linux","os":"ubuntu-24.04"},{"lane":"checks","system":"x86_64-linux","os":"ubuntu-24.04"},{"lane":"outputs","system":"x86_64-linux","os":"ubuntu-24.04"},{"lane":"all","system":"aarch64-linux","os":"ubuntu-24.04-arm"},{"lane":"all","system":"aarch64-darwin","os":"macos-15"}]') }}
+        include: ${{ fromJSON(inputs.system == '0197308fc850586e4fc2b2d4737de897b99dc695' && '[{"lane":"native","system":"x86_64-linux","os":"ubuntu-24.04"}]' || '[{"lane":"runtime","system":"x86_64-linux","os":"ubuntu-24.04"},{"lane":"native","system":"x86_64-linux","os":"ubuntu-24.04"},{"lane":"checks","system":"x86_64-linux","os":"ubuntu-24.04"},{"lane":"outputs","system":"x86_64-linux","os":"ubuntu-24.04"},{"lane":"all","system":"aarch64-linux","os":"ubuntu-24.04-arm"},{"lane":"checks","system":"aarch64-darwin","os":"macos-15"},{"lane":"outputs","system":"aarch64-darwin","os":"macos-15"}]') }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 16
     env:
       SYSTEM: ${{ matrix.system }}
       LANE: ${{ matrix.lane }}
@@ -163,7 +163,7 @@ jobs:
           path: candidate
           persist-credentials: false
       - name: Prepare disposable space for new Linux closures
-        if: runner.os == 'Linux' && matrix.lane != 'native'
+        if: runner.os == 'Linux' && matrix.lane == 'outputs'
         uses: wimpysworld/nothing-but-nix@b2574ec1cf1462bee0a34de0fb6ff11ad3c43cb2
         with:
           hatchet-protocol: carve
@@ -201,6 +201,9 @@ jobs:
         run: bash .github/restore-trial.sh
       - name: Verify the current candidate or reject unsupported misses
         working-directory: candidate
+        env:
+          GC_INITIAL_HEAP_SIZE: '2147483648'
+          NIX_SHOW_STATS: '1'
         run: python3 -u ../.github/incremental.py
   verdict:
     name: Diagnostic gate

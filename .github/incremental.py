@@ -74,7 +74,12 @@ def verify():
         native(evaluate('hostedCiArtifacts.x86_64-linux.nativeApplications'))
         return
     projection = {
-        'checks': 'p: { inherit (p) source checks inventory; groups = { inherit (p.groups) checks; }; bootstrap = {}; }',
+        'checks': '''p: { inherit (p) source; groups = { inherit (p.groups) checks; }; bootstrap = {};
+          inventory = { inherit (p.inventory) fast unsupported; };
+          checks = builtins.listToAttrs (map (e: { inherit (e) name; value = p.checks.${e.name}; }) p.inventory.fast); }''',
+        'runtime': '''p: { inherit (p) source; groups = {}; bootstrap = {};
+          inventory = { inherit (p.inventory) runtime; };
+          checks = builtins.listToAttrs (map (e: { inherit (e) name; value = p.checks.${e.name}; }) p.inventory.runtime); }''',
         'outputs': 'p: { inherit (p) source bootstrap; groups = builtins.removeAttrs p.groups ["checks"]; }',
         'all': 'p: p',
     }[lane]
@@ -86,18 +91,20 @@ def verify():
         inventory = p['inventory']
         prior = base['inventories'][system]
         lazy = {k: [{a: v for a, v in e.items() if a != 'drvPath'} for e in entries] for k, entries in inventory.items()}
-        require(lazy == base['plan'][system]['inventory'], 'changed inventory or capabilities')
+        require(lazy == {k: base['plan'][system]['inventory'][k] for k in inventory}, 'changed inventory or capabilities')
         changed = []
         for partition in ('fast', 'runtime'):
+            if partition not in inventory:
+                continue
             for check, before in zip(inventory[partition], prior[partition], strict=True):
                 name = check['name']
                 require(check['drvPath'] == p['checks'][name]['drvPath'], 'inconsistent check')
                 if check['drvPath'] != before['drvPath']:
                     changed.append(name)
         print('Invalidated checks', changed, flush=True)
-        current.update({('build', system, 'runtime', e['name']): p['checks'][e['name']] for e in inventory['runtime']})
+        current.update({('build', system, 'runtime', e['name']): p['checks'][e['name']] for e in inventory.get('runtime', [])})
     expected = {k for k in original if k[1] == system and k[0] != 'native'
-                and (lane == 'all' or ((lane == 'checks') == (k[2] in ('runtime', 'checks'))))}
+                and (lane == 'all' or lane == (k[2] if k[2] in ('runtime', 'checks') else 'outputs'))}
     require(set(current) == expected, 'changed executor set')
     print('Invalidated outputs', [k[2:] for k, v in current.items() if original[k] != v], flush=True)
     misses = []
