@@ -541,7 +541,7 @@ jobs:
         env:
           CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
           CACHIX_CACHE: ${{ vars.CACHIX_CACHE }}
-        run: nix shell --inputs-from . nixpkgs#cachix --command cachix push "$CACHIX_CACHE" "$RUNNER_TEMP/qualified"
+        run: nix shell --inputs-from . nixpkgs#cachix --command cachix push "$CACHIX_CACHE" "$(readlink -f "$RUNNER_TEMP/qualified")"
 
   helper-release:
     name: Publish main helpers

@@ -18,14 +18,17 @@ def nix(*args):
 def substitute(entry):
     artifact = entry['artifact']
     paths = list(artifact['outputs'].values())
-    # No unsigned narinfo shortcuts. A missing path, incomplete closure or
-    # invalid signature leaves the check on the normal build matrix.
-    if not paths or subprocess.run(['nix', 'copy', '--from', CACHE, '--option', 'require-sigs', 'true',
-                                    '--substitute-on-destination', *paths]).returncode:
+    # Verify the root on Homelab Cachix, then let Nix resolve its references
+    # across the configured signed stores. A Cachix-only copy can miss e.g.
+    # Bash from cache.nixos.org even when the VM result is available.
+    if not paths or subprocess.run(['nix', 'store', 'verify', '--store', CACHE, '--no-contents',
+                                    '--sigs-needed', '1', *paths]).returncode:
         return None
-    if subprocess.run(['nix', 'store', 'verify', '--sigs-needed', '1', *paths]).returncode:
+    built = subprocess.run(['nix', 'build', '--no-link', '--json', '--max-jobs', '0', '--builders', '',
+                            '--option', 'require-sigs', 'true', artifact['drvPath'] + '^*'], stdout=subprocess.PIPE)
+    if built.returncode or subprocess.run(['nix', 'store', 'verify', '--sigs-needed', '1', *paths]).returncode:
         return None
-    return nix('build', '--no-link', '--json', '--max-jobs', '0', '--builders', '', artifact['drvPath'] + '^*')
+    return json.loads(built.stdout)
 
 
 def plan(projection):

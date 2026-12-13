@@ -15,21 +15,27 @@ if [[ $vendor == unknown || ! -c /dev/kvm ]] ||
 fi
 
 base=".#hostedRewind.$vendor"
+cached() {
+  local bundle drv
+  bundle=$(jq -er '.outputs.out' <<< "$qualified") || return 1
+  drv=$(jq -er '.drvPath' <<< "$qualified") || return 1
+  nix store verify --store https://dvicory-homelab.cachix.org --no-contents --sigs-needed 1 "$bundle" &&
+    nix build --no-link --max-jobs 0 --builders '' --option require-sigs true "$drv^*" &&
+    nix store verify --sigs-needed 1 "$bundle"
+}
 if [[ $mode == select ]]; then
-  jq -e --arg vendor "$vendor" 'index($vendor) != null' <<< "$VENDORS" >/dev/null || exit 0
-  # An evicted or incomplete closure must not pull a kernel build into a PR.
-  bundle=$(nix eval --raw "$base.qualified.outputs.out")
-  if ! nix copy --from https://dvicory-homelab.cachix.org --substitute-on-destination --option require-sigs true "$bundle" ||
-     ! nix store verify --sigs-needed 1 "$bundle"; then
+  jq -e --arg vendor "$vendor" 'index($vendor) != null' <<< "$VENDORS" || exit 0
+  qualified=$(nix eval --json "$base.qualified")
+  if ! cached; then
     echo 'Qualified closure unavailable; keeping QEMU'
     exit 0
   fi
 else
   [[ $mode == qualify ]]
   nix eval --json "$base" > "$RUNNER_TEMP/rewind.json"
-  bundle=$(jq -er .qualified.outputs.out "$RUNNER_TEMP/rewind.json")
-  if [[ $GITHUB_EVENT_NAME == push ]] && nix store verify --store https://dvicory-homelab.cachix.org --no-contents --sigs-needed 1 "$bundle"; then
-    echo "Already qualified: $bundle"
+  qualified=$(jq -ec .qualified "$RUNNER_TEMP/rewind.json")
+  if [[ $GITHUB_EVENT_NAME == push ]] && cached; then
+    echo "Already qualified on $vendor"
     exit 0
   fi
 fi
