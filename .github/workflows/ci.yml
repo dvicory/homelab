@@ -121,3 +121,94 @@ jobs:
               jq -e '(["compute-runtime","compute-guest-upgrade","compute-network-policy-runtime","prod-home-replacement"] - .) == []' "$RUNNER_TEMP/changed"
             fi
           done
+  fingerprints:
+    if: inputs.check == 'warm'
+    strategy:
+      matrix:
+        sample: [1, 2, 3]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Capture actual kernel and Docker compatibility for this run
+        env:
+          SAMPLE: ${{ matrix.sample }}
+        run: |
+          set -euo pipefail
+          version=$(docker --host unix:///var/run/docker.sock version --format '{{.Server.Version}}')
+          jq -n --arg os "$ImageOS" --arg image "$ImageVersion" --arg kernel "$(uname -r)" --arg docker "$version" \
+            '{os:$os,image:$image,kernel:$kernel,docker:$docker}' > "$RUNNER_TEMP/$SAMPLE.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: executor-${{ matrix.sample }}
+          path: ${{ runner.temp }}/${{ matrix.sample }}.json
+          retention-days: 1
+          if-no-files-found: error
+  incremental:
+    needs: fingerprints
+    if: inputs.check == 'warm'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(inputs.system == '0197308fc850586e4fc2b2d4737de897b99dc695' && '[{"lane":"native","system":"x86_64-linux","os":"ubuntu-24.04"}]' || '[{"lane":"native","system":"x86_64-linux","os":"ubuntu-24.04"},{"lane":"checks","system":"x86_64-linux","os":"ubuntu-24.04"},{"lane":"outputs","system":"x86_64-linux","os":"ubuntu-24.04"},{"lane":"all","system":"aarch64-linux","os":"ubuntu-24.04-arm"},{"lane":"all","system":"aarch64-darwin","os":"macos-15"}]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      SYSTEM: ${{ matrix.system }}
+      LANE: ${{ matrix.lane }}
+      REV: ${{ inputs.system }}
+    steps:
+      - *checkout
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.system }}
+          path: candidate
+          persist-credentials: false
+      - name: Prepare disposable space for new Linux closures
+        if: runner.os == 'Linux' && matrix.lane != 'native'
+        uses: wimpysworld/nothing-but-nix@b2574ec1cf1462bee0a34de0fb6ff11ad3c43cb2
+        with:
+          hatchet-protocol: carve
+      - *nix
+      - *caches
+      - name: Identify pinned producers
+        id: runs
+        run: |
+          jq -r '"seed=\(.seed.run)"' .github/producer.json >> "$GITHUB_OUTPUT"
+          jq -r --arg system "$SYSTEM" '"ifd=\(.[$system].run)"' .github/producer.json >> "$GITHUB_OUTPUT"
+          if test -c /dev/kvm; then sudo chmod a+rw /dev/kvm; fi
+      - name: Fetch verification results
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.runs.outputs.seed }}
+          name: signed-seed
+          path: ${{ runner.temp }}/seed
+      - name: Fetch evaluated chart inputs
+        if: env.REV != '0197308fc850586e4fc2b2d4737de897b99dc695'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.runs.outputs.ifd }}
+          name: eval-${{ matrix.system }}
+          path: ${{ runner.temp }}/ifd
+      - name: Collect current executor fingerprints
+        if: matrix.lane == 'native'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: executor-*
+          path: ${{ runner.temp }}/runners
+          merge-multiple: true
+      - name: Require trusted Nix signatures and complete contents
+        run: bash .github/restore-trial.sh
+      - name: Verify the current candidate or reject unsupported misses
+        working-directory: candidate
+        run: python3 -u ../.github/incremental.py
+  verdict:
+    name: Diagnostic gate
+    if: always() && inputs.check == 'warm'
+    needs: incremental
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require every platform
+        env:
+          RESULT: ${{ needs.incremental.result }}
+        run: test "$RESULT" = success
