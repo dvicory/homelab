@@ -52,7 +52,7 @@ fi
 projection="$RUNNER_TEMP/rewind.json"
 drv=$(jq -er .qualified.drvPath "$projection")
 python3 .github/nix-timing.py nix build --out-link "$RUNNER_TEMP/qualified" "$drv^*"
-jq -e '.tests | length == 3' "$projection" >/dev/null
+jq -e '.tests | length > 0' "$projection" >/dev/null
 for name in $(jq -r '.tests | keys[]' "$projection"); do
   drv=$(jq -er --arg name "$name" '.tests[$name].drvPath' "$projection")
   start=$SECONDS

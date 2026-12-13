@@ -382,6 +382,7 @@
           in
           case
           // {
+            rewindEligible = true;
             meta = case.meta // {
               hestia.group = "${system}-${name}-runtime";
             };
