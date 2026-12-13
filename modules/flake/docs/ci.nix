@@ -163,10 +163,14 @@ in
 
         PR checks start alongside the inventory. A hosted Linux runner can
         evaluate the Darwin check graph using signed evaluation inputs.
-        Missing inputs send evaluation back to macOS. Darwin builds run on macOS.
+        With an exact prior result and a matching current inventory, neither a
+        Darwin check nor an ARM runtime test needs a separate worker. Missing
+        evidence sends the work to its native platform. Darwin builds run on macOS.
 
         For remaining x86 Linux runtime checks the PR plan verifies signed
-        results from Homelab Cachix before scheduling misses. Each platform renders and
+        results from Homelab Cachix. A single ordinary KVM miss can run on the
+        planner with its evaluated derivation. Other misses get dedicated
+        runners. A failed execution is never retried. Each platform renders and
         validates its own manifests and schemas. Hosted Kyverno scenarios run
         once on x86 Linux; different policy input digests fail Required CI.
         Run `prod-home-manifests-policy` directly to diagnose a platform.

@@ -39,9 +39,10 @@ def matches(proof, application, artifact, runner):
             and all(runner.get(k) for k in ("os", "image", "kernel", "docker")))
 
 
-def plan_native(root):
+def plan_reuse(root):
     plan = json.loads((root / "check-inventory.json").read_bytes())["x86_64-linux"]
     from evidence import load as load_proofs
+    from plan_runtime import foreign_hits
     proofs = load_proofs(root)
     artifacts = json.loads((root / "native-artifacts.json").read_bytes())
     current = runners(root) + [json.loads((root / "runner.json").read_bytes())]
@@ -56,6 +57,7 @@ def plan_native(root):
                 break
     print("Matched native results:", {name: item["run"] for name, item in reuse.items()})
     (root / "reuse.json").write_text(json.dumps(reuse))
+    (root / "runtime-reuse.json").write_text(json.dumps(foreign_hits(proofs)))
 
 
 def runtime_receipts(preflight, inventories, receipts, artifacts):
@@ -240,6 +242,9 @@ def load(root, run_id):
         bundle = json.loads(metadata_path(path).read_bytes())
         receipts.extend(bundle["receipts"])
         artifacts.extend(bundle["artifacts"])
+        for system, inventory in bundle.get("inventories", {}).items():
+            require(system in plan and system not in inventories, "unexpected/duplicate platform inventory")
+            inventories[system] = inventory
     reports = {}
     for system, platform in plan.items():
         for application in platform["nativeApplications"]:
@@ -519,8 +524,8 @@ if __name__ == "__main__":
         self_test()
     elif sys.argv[1] == "--record-checks":
         record_checks(Path(sys.argv[2]), sys.argv[3])
-    elif sys.argv[1] == "--plan-native":
-        plan_native(Path(sys.argv[2]))
+    elif sys.argv[1] == "--plan-reuse":
+        plan_reuse(Path(sys.argv[2]))
     elif sys.argv[1] == "--reuse-build":
         from evidence import load as load_proofs, lookup
         root = Path(sys.argv[2])
@@ -540,6 +545,13 @@ if __name__ == "__main__":
         if os.environ["GITHUB_EVENT_NAME"] == "pull_request":
             preflight = json.loads((root / "runtime/runtime-plan.json").read_bytes())
         plan, inventories, receipts, reports, artifacts = load(root, os.environ["RUN_ID"])
+        if proofs:
+            from evidence import lookup
+            for declaration in json.loads((root / "required-plan/runtime-reuse.json").read_bytes()):
+                receipt = lookup(proofs, declaration)
+                require(receipt and declaration["group"] == "runtime", "unbound runtime proof")
+                receipts.append(receipt)
+                artifacts.append(declaration)
         require(set(plan) == set(json.loads(os.environ["TOPOLOGY"])["runners"]),
                 "plan differs from the configured flake platforms")
         verified = account(plan, inventories, receipts, reports, artifacts, proofs=proofs,
