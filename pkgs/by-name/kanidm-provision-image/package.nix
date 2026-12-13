@@ -33,13 +33,13 @@ let
       api() {
         local method="$1" path="$2"
         shift 2
-        curl --silent --show-error --fail --connect-timeout 10 --max-time 60 \
+        curl --silent --show-error --fail --connect-timeout 15 --max-time 60 \
           --request "$method" --header @auth.json --header 'Content-Type: application/json' \
           --dump-header headers --output response "$KANIDM_URL$path" "$@"
       }
       api_optional_get() {
         local path="$1" status
-        status=$(curl --silent --show-error --connect-timeout 10 --max-time 60 \
+        status=$(curl --silent --show-error --connect-timeout 15 --max-time 60 \
           --request GET --header @auth.json --header 'Content-Type: application/json' \
           --dump-header headers --output response --write-out '%{http_code}' "$KANIDM_URL$path")
         case "$status" in
