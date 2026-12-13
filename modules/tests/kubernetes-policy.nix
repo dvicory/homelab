@@ -248,7 +248,7 @@
         part:
         pkgs.runCommand (partName part)
           {
-            passthru.hostedSharedPolicy = true;
+            passthru.hostedSharedPolicy = "prod-home-policy-binding";
             nativeBuildInputs = [
               python
               kyverno
@@ -273,7 +273,7 @@
         prod-home-manifests-policy =
           pkgs.runCommand "prod-home-manifests-policy"
             {
-              passthru.hostedSharedPolicy = true;
+              passthru.hostedSharedPolicy = "prod-home-policy-binding";
               nativeBuildInputs = [
                 python
                 pkgs.jq

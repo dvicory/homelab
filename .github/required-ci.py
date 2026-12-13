@@ -10,8 +10,6 @@ import shutil
 import sys
 from tempfile import TemporaryDirectory
 
-SYSTEMS = {"x86_64-linux", "aarch64-linux", "aarch64-darwin"}
-
 
 def require(condition, message):
     if not condition:
@@ -76,9 +74,27 @@ def runtime_receipts(preflight, inventories, receipts, artifacts):
     return checks
 
 
+def shared_checks(inventory):
+    return {e["name"]: e["sharedPolicy"] for e in inventory["fast"] if e.get("sharedPolicy")}
+
+
+def executed(inventory, system):
+    return [e for e in inventory["fast"] if system == "x86_64-linux" or not e.get("sharedPolicy")]
+
+
+def record_checks(root, system):
+    inventory = json.loads((root / "check-inventory.json").read_bytes())
+    checks = [{"name": e["name"], "drvPath": e["drvPath"]} for e in executed(inventory, system)]
+    bindings = {}
+    for name in set(shared_checks(inventory).values()):
+        require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name), "invalid binding name")
+        bindings[name] = (root / "result" / name).read_text().strip()
+    (root / "executed-checks.json").write_text(json.dumps(checks))
+    (root / "bindings.json").write_text(json.dumps(bindings))
+
+
 def account(plan, inventories, receipts, reports, artifacts, *, prior=None, reuse=None, preflight=None, proofs=()):
-    require(set(plan) == SYSTEMS, "full CI requires all three planned platforms")
-    require(set(inventories) == SYSTEMS, "full CI requires all three evaluated platform inventories")
+    require("x86_64-linux" in plan and set(plan) == set(inventories), "missing or unexpected platform inventory")
     expected = {}
     verified = {}
     reuse = reuse or {}
@@ -86,7 +102,7 @@ def account(plan, inventories, receipts, reports, artifacts, *, prior=None, reus
     if preflight is not None:
         receipts, artifacts = receipts.copy(), artifacts.copy()
         runtime = runtime_receipts(preflight, inventories, receipts, artifacts)
-    policy_names = {e["name"] for e in inventories["x86_64-linux"]["fast"] if e.get("sharedPolicy")}
+    policies = shared_checks(inventories["x86_64-linux"])
     digests = set()
     for system, platform in plan.items():
         inventory = inventories[system]
@@ -102,10 +118,9 @@ def account(plan, inventories, receipts, reports, artifacts, *, prior=None, reus
         groups = platform["groups"]
         require(len(groups) == len(set(groups)) and "checks" in groups, "missing/duplicate standard output group")
         for group in groups:
-            checks = [entry for entry in inventory["fast"]
-                      if system == "x86_64-linux" or not entry.get("sharedPolicy")] if group == "checks" else []
+            checks = executed(inventory, system) if group == "checks" else []
             expected[("build", system, group, "")] = checks
-        require({e["name"] for e in inventory["fast"] if e.get("sharedPolicy")} == policy_names,
+        require(shared_checks(inventory) == policies,
                 "inconsistent shared policy identities")
         for entry in inventory["runtime"]:
             require(entry["hosted"] and entry["runtime"], "invalid hosted runtime classification")
@@ -127,7 +142,8 @@ def account(plan, inventories, receipts, reports, artifacts, *, prior=None, reus
             else:
                 expected[identity] = declared
     require(set(reuse) == set(verified), "unknown reused application")
-    expected[("bootstrap", "aarch64-linux", "darwinLinuxBuilder", "")] = []
+    if "aarch64-darwin" in plan:
+        expected[("bootstrap", "aarch64-linux", "darwinLinuxBuilder", "")] = []
     actual = {}
     for receipt in receipts:
         identity = key(receipt)
@@ -159,7 +175,7 @@ def account(plan, inventories, receipts, reports, artifacts, *, prior=None, reus
             source = [r for p in proofs if p["run"] == receipt["reusedFrom"]
                       for r in p["builds"] if key(r) == identity]
             require(len(source) == 1 and all(
-                source[0].get(k, "") == receipt.get(k, "") for k in ("build", "checks", "policyBinding")
+                source[0].get(k, {}) == receipt.get(k, {}) for k in ("build", "checks", "bindings")
             ), "missing or replaced main build evidence")
         if identity[0] == "native":
             require(receipt["application"] == declared and receipt["checks"] == [], "omitted/replaced native execution")
@@ -183,10 +199,11 @@ def account(plan, inventories, receipts, reports, artifacts, *, prior=None, reus
             verified[identity[2]] = proof
         else:
             checks = [{"name": entry["name"], "drvPath": entry["drvPath"]} for entry in declared]
-            if identity[2] == "checks" and policy_names:
-                digest = receipt["policyBinding"]
-                require(re.fullmatch("[0-9a-f]{64}", digest), "invalid policy input digest")
-                digests.add(digest)
+            if identity[2] == "checks":
+                bindings = receipt.get("bindings", {})
+                require(set(bindings) == set(policies.values()), "missing or unexpected shared check binding")
+                require(all(re.fullmatch("[0-9a-f]{64}", v) for v in bindings.values()), "invalid policy input digest")
+                digests.add(tuple(sorted(bindings.items())))
             if identity[2] == "runtime" and receipt.get("vendor"):
                 entry = runtime[identity[3]]
                 require(identity[1] == "x86_64-linux" and entry["rewind"] and
@@ -214,7 +231,7 @@ def load(root, run_id):
     inventories = {}
     for path in metadata_path(root / "required-inventories").glob("*/check-inventory.json"):
         system = path.parent.name.removeprefix("check-inventory-").removesuffix(f"-checks-{run_id}")
-        require(system in SYSTEMS and system not in inventories, "unexpected/duplicate platform inventory")
+        require(system in plan and system not in inventories, "unexpected/duplicate platform inventory")
         inventories[system] = json.loads(metadata_path(path).read_text())
     receipts_root = metadata_path(root / "required-receipts")
     receipts = [json.loads(metadata_path(path).read_text()) for path in receipts_root.glob("*/ci-receipt.json")]
@@ -330,7 +347,7 @@ def self_test():
         artifacts.append(identity | {"artifact": copy.deepcopy(artifact)})
         receipts.append(identity | {"build": [copy.deepcopy(result)]} | fields)
 
-    for system in sorted(SYSTEMS):
+    for system in ("aarch64-darwin", "aarch64-linux", "x86_64-linux"):
         result = build(f"{system}-contract")
         fast = {"name": "contract", "drvPath": result["drvPath"], "hosted": True, "runtime": False, "reason": ""}
         runtime_result = build(f"{system}-runtime")
@@ -429,23 +446,29 @@ def self_test():
         raise AssertionError("unqualified alternative accepted")
 
     shared_plan, shared_inventory, shared_receipts = copy.deepcopy((plan, inventories, receipts))
-    for system in SYSTEMS:
+    for system in plan:
         for part in ("fast", "inventory"):
-            shared_plan[system]["inventory"][part][0]["sharedPolicy"] = True
-            shared_inventory[system][part][0]["sharedPolicy"] = True
+            shared_plan[system]["inventory"][part][0]["sharedPolicy"] = "binding"
+            shared_inventory[system][part][0]["sharedPolicy"] = "binding"
     for receipt in shared_receipts:
         if receipt["group"] == "checks":
-            receipt["policyBinding"] = "0" * 64
+            receipt["bindings"] = {"binding": "0" * 64}
             if receipt["system"] != "x86_64-linux":
                 receipt["checks"] = []
     assert account(shared_plan, shared_inventory, shared_receipts, reports, artifacts) == proof
-    shared_receipts[0]["policyBinding"] = "1" * 64
+    shared_receipts[0]["bindings"]["binding"] = "1" * 64
     try:
         account(shared_plan, shared_inventory, shared_receipts, reports, artifacts)
     except ValueError:
         pass
     else:
         raise AssertionError("different native policy inputs accepted")
+
+    # A smaller configured fleet drops both the platform and its bootstrap.
+    smaller = {s: p for s, p in plan.items() if s != "aarch64-darwin"}
+    def keep(rows):
+        return [r for r in rows if r["system"] in smaller and r["role"] != "bootstrap"]
+    assert account(smaller, {s: inventories[s] for s in smaller}, keep(receipts), reports, keep(artifacts)) == proof
 
     def refuses(p=plan, i=inventories, r=receipts, b=reports, a=artifacts):
         try:
@@ -494,6 +517,8 @@ def self_test():
 if __name__ == "__main__":
     if sys.argv[1:] == ["--self-test"]:
         self_test()
+    elif sys.argv[1] == "--record-checks":
+        record_checks(Path(sys.argv[2]), sys.argv[3])
     elif sys.argv[1] == "--plan-native":
         plan_native(Path(sys.argv[2]))
     elif sys.argv[1] == "--reuse-build":
@@ -515,6 +540,8 @@ if __name__ == "__main__":
         if os.environ["GITHUB_EVENT_NAME"] == "pull_request":
             preflight = json.loads((root / "runtime/runtime-plan.json").read_bytes())
         plan, inventories, receipts, reports, artifacts = load(root, os.environ["RUN_ID"])
+        require(set(plan) == set(json.loads(os.environ["TOPOLOGY"])["runners"]),
+                "plan differs from the configured flake platforms")
         verified = account(plan, inventories, receipts, reports, artifacts, proofs=proofs,
                            prior=selected_prior(proofs, reuse, runners(root)), reuse=reuse, preflight=preflight)
         families = {}

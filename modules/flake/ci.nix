@@ -6,11 +6,26 @@
   ...
 }:
 let
-  ciSystems = [
-    "x86_64-linux"
-    "aarch64-linux"
-    "aarch64-darwin"
-  ];
+  # A runner is a capability, not a second inventory of the fleet.
+  runners = {
+    x86_64-linux = "ubuntu-24.04";
+    aarch64-linux = "ubuntu-24.04-arm";
+    aarch64-darwin = "macos-15";
+  };
+  ciSystems = config.systems;
+  topology =
+    let
+      unknown = lib.subtractLists (builtins.attrNames runners) ciSystems;
+      darwin = lib.elem "aarch64-darwin" ciSystems;
+    in
+    assert lib.assertMsg (unknown == [ ]) "No hosted runner for: ${lib.concatStringsSep ", " unknown}";
+    assert lib.assertMsg (lib.elem "x86_64-linux" ciSystems) "Required KVM and Docker checks need x86_64-linux";
+    assert lib.assertMsg (!darwin || lib.elem "aarch64-linux" ciSystems) "Darwin bootstrap needs aarch64-linux";
+    {
+      inherit darwin;
+      linux = lib.filter (lib.hasSuffix "-linux") ciSystems;
+      runners = lib.getAttrs ciSystems runners;
+    };
 
   grouped =
     system: group: drv:
@@ -43,9 +58,14 @@ let
   configurationsFor =
     system: output: build:
     lib.mapAttrs (_: configuration: grouped system output (build configuration)) (
-      lib.filterAttrs (_: configuration: configuration.pkgs.stdenv.hostPlatform.system == system) (
-        self.${output} or { }
-      )
+      lib.filterAttrs (
+        name: configuration:
+        let
+          target = configuration.pkgs.stdenv.hostPlatform.system;
+        in
+        assert lib.assertMsg (lib.elem target ciSystems) "${output}.${name} has no configured CI system: ${target}";
+        target == system
+      ) (self.${output} or { })
     );
   checksFor =
     system:
@@ -190,7 +210,7 @@ let
           # Unsupported Linux tests on Darwin must remain inspectable, not evaluated.
           drvPath = if hosted then check.drvPath else null;
           runtime = isRuntime check;
-          sharedPolicy = check.hostedSharedPolicy or false;
+          sharedPolicy = check.hostedSharedPolicy or null;
           reason = lib.concatMapStringsSep "; " (
             feature:
             if feature == "kvm" then
@@ -218,6 +238,13 @@ let
     assert lib.assertMsg (lib.all (
       name: (lib.findFirst (entry: entry.name == name) null inventory).hosted
     ) required) "Required CI checks for ${system} must remain hosted on their required platform";
+    assert lib.all (
+      entry:
+      entry.sharedPolicy == null
+      || lib.assertMsg (lib.any (
+        binding: binding.name == entry.sharedPolicy && binding.sharedPolicy == null
+      ) fast) "Missing independent policy binding for ${entry.name} on ${system}"
+    ) fast;
     assert builtins.isList (nativeApplicationsFor system);
     assert lib.assertMsg (
       builtins.length (fast ++ runtime ++ unsupported) == builtins.length inventory
@@ -238,7 +265,7 @@ let
     system:
     let
       names = map (entry: entry.name) (
-        lib.filter (entry: !entry.sharedPolicy || system == "x86_64-linux") (checkInventory system).fast
+        lib.filter (entry: entry.sharedPolicy == null || system == "x86_64-linux") (checkInventory system).fast
       );
     in
     lib.filterAttrs (name: _: lib.elem name names) (checksFor system);
@@ -429,8 +456,17 @@ let
           )
         ) (nativeApplicationsFor system)
       );
-      bootstrap = lib.optionalAttrs (system == "aarch64-linux") {
-        darwinLinuxBuilder = artifactFor self.darwinConfigurations.daniels-2021-mbp.config.nix.linux-builder.package.nixosConfig.system.build.toplevel;
+      bootstrap = lib.optionalAttrs (topology.darwin && system == "aarch64-linux") {
+        darwinLinuxBuilder = withSystem system (
+          { pkgs, ... }:
+          let
+            enabled = lib.filterAttrs (_: host: host.config.nix.linux-builder.enable) self.darwinConfigurations;
+            builders = lib.mapAttrs (
+              _: host: host.config.nix.linux-builder.package.nixosConfig.system.build.toplevel
+            ) enabled;
+          in
+          artifactFor (pkgs.linkFarm "ci-darwin-builders" builders)
+        );
       };
     };
 in
@@ -438,8 +474,22 @@ in
   flake = {
     # Pick up standard flake outputs without duplicating their inventory in CI.
     inherit ciJobs;
+    hostedCiTopology = topology;
     hostedCiInventory = lib.genAttrs ciSystems checkInventory;
-    hostedCiPlan = lib.genAttrs ciSystems hostedPlanFor;
+    hostedCiPlan =
+      let
+        registered = lib.unique (lib.concatMap (s: builtins.attrNames (checksFor s)) ciSystems);
+        executable = lib.concatMap (
+          s:
+          let
+            inv = checkInventory s;
+          in
+          map (entry: entry.name) (inv.fast ++ inv.runtime)
+        ) ciSystems;
+        uncovered = lib.subtractLists executable registered;
+      in
+      assert lib.assertMsg (uncovered == [ ]) "No capable hosted executor for: ${lib.concatStringsSep ", " uncovered}";
+      lib.genAttrs (builtins.attrNames topology.runners) hostedPlanFor;
     hostedCiArtifacts = lib.genAttrs ciSystems hostedArtifactsFor;
     hostedRewind = lib.genAttrs [ "amd" "intel" ] rewindFor;
     hostedRuntime =
