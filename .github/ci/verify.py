@@ -41,7 +41,7 @@ def matches(proof, application, artifact, runner):
 
 def plan_native(root):
     plan = json.loads((root / "check-inventory.json").read_bytes())["x86_64-linux"]
-    from ci_proof import load as load_proofs
+    from evidence import load as load_proofs
     proofs = load_proofs(root)
     artifacts = json.loads((root / "native-artifacts.json").read_bytes())
     current = runners(root) + [json.loads((root / "runner.json").read_bytes())]
@@ -629,7 +629,7 @@ if __name__ == "__main__":
     elif sys.argv[1] == "--plan-native":
         plan_native(Path(sys.argv[2]))
     elif sys.argv[1] == "--reuse-build":
-        from ci_proof import load as load_proofs, lookup
+        from evidence import load as load_proofs, lookup
         root = Path(sys.argv[2])
         declaration = json.loads((root / "ci-artifact.json").read_bytes())
         receipt = lookup(load_proofs(root), declaration)
@@ -639,7 +639,7 @@ if __name__ == "__main__":
     else:
         from report import check_family_reports
 
-        from ci_proof import load as load_proofs
+        from evidence import load as load_proofs
         root = Path(sys.argv[1])
         proofs = load_proofs(root)
         reuse = json.loads((root / "required-plan/reuse.json").read_bytes())

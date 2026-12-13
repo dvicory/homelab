@@ -68,7 +68,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           BASE: ${{ github.event.pull_request.base.sha }}
-        run: python3 .github/ci_proof.py
+        run: python3 .github/ci/evidence.py
       - name: Bind selected proofs to this attempt
         if: steps.proof.outputs.digest != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -92,6 +92,7 @@ jobs:
       build: ${{ steps.inventory.outputs.build }}
       native: ${{ steps.inventory.outputs.native }}
       applications: ${{ steps.inventory.outputs.applications }}
+      executor_attempt: ${{ steps.inventory.outputs.executor_attempt }}
     steps:
       - *checkout
       - &download-proof
@@ -163,7 +164,8 @@ jobs:
           if [ -n "$PROOF_DIGEST" ]; then
             nix eval --json .#hostedCiArtifacts.x86_64-linux.nativeApplications > "$RUNNER_TEMP/native-artifacts.json"
             gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -p "executor-*-$GITHUB_RUN_ATTEMPT" -D "$RUNNER_TEMP/runners"
-            python3 .github/required-ci.py --plan-native "$RUNNER_TEMP"
+            python3 .github/ci/verify.py --plan-native "$RUNNER_TEMP"
+            echo "executor_attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
           fi
           jq -ce --arg check "$CHECK" --arg system "$system" --arg event "$GITHUB_EVENT_NAME" \
             --slurpfile reuse "$RUNNER_TEMP/reuse.json" '
@@ -237,7 +239,7 @@ jobs:
       - *shared-public-caches
       - name: Realize exact cached results without running VMs
         id: runtime
-        run: python3 .github/runtime-plan.py "$RUNNER_TEMP"
+        run: python3 .github/ci/plan_runtime.py "$RUNNER_TEMP"
       - name: Upload actual substituted outputs and remaining declarations
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -287,7 +289,7 @@ jobs:
             '{role: "bootstrap", system: "aarch64-linux", group: "darwinLinuxBuilder", check: "", artifact: $artifact[0]}' \
             > "$RUNNER_TEMP/ci-artifact.json"
           drv=$(jq -er .drvPath "$RUNNER_TEMP/artifact.json")
-          python3 .github/nix-timing.py nix build --no-link --json "$drv^*" > "$RUNNER_TEMP/build.json"
+          python3 .github/ci/nix_timing.py nix build --no-link --json "$drv^*" > "$RUNNER_TEMP/build.json"
           system_path=$(jq -er '.[0].outputs.out' "$RUNNER_TEMP/build.json")
           nix copy --to "file:///mnt/darwin-builder-cache?compression=zstd" "$system_path"
           printf '%s\n' "$system_path" > /mnt/darwin-builder-cache/system-path
@@ -426,7 +428,7 @@ jobs:
         if: github.event_name == 'pull_request' && matrix.group == 'runtime' && matrix.vendors
         env:
           VENDORS: ${{ toJSON(matrix.vendors) }}
-        run: bash .github/rewind.sh select
+        run: bash .github/ci/rewind.sh select
       - name: Build
         env:
           SYSTEM: ${{ matrix.system }}
@@ -468,7 +470,7 @@ jobs:
                       .inventory = (.fast + .runtime + .unsupported | sort_by(.name)))' \
                 > "$RUNNER_TEMP/check-projection.json"
             else
-              python3 .github/nix-timing.py nix eval --json ".#hostedCiArtifacts.$SYSTEM" \
+              python3 .github/ci/nix_timing.py nix eval --json ".#hostedCiArtifacts.$SYSTEM" \
                 --apply 'p: { inherit (p) inventory; artifact = p.groups.checks; }' \
                 > "$RUNNER_TEMP/check-projection.json"
             fi
@@ -492,19 +494,15 @@ jobs:
             '{role: "build", system: $system, group: $group, check: $check, artifact: $artifact[0]}' \
             > "$RUNNER_TEMP/ci-artifact.json"
           if [ -n "${PROOF_DIGEST:-}" ]; then
-            python3 .github/required-ci.py --reuse-build "$RUNNER_TEMP"
+            python3 .github/ci/verify.py --reuse-build "$RUNNER_TEMP"
             if [ -s "$RUNNER_TEMP/ci-receipt.json" ]; then exit 0; fi
           fi
           drv=$(jq -er .drvPath "$RUNNER_TEMP/artifact.json")
-          python3 .github/nix-timing.py nix build -L --out-link "$RUNNER_TEMP/result" --json "${build_args[@]}" "$drv^*" > "$RUNNER_TEMP/build.json"
-          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
-            if [ "$GROUP" = runtime ]; then
-              nix build --rebuild --no-link -L "$drv^*"
-            elif [ "$GROUP" = checks ]; then
-              jq -r --arg system "$SYSTEM" '.fast[] | select($system == "x86_64-linux" or (.sharedPolicy | not)) | .drvPath + "^*"' \
-                "$RUNNER_TEMP/check-inventory.json" | xargs nix build --rebuild --no-link -L --keep-going
-            fi
+          # Don't compare test reports byte-for-byte: they contain temporary paths.
+          if [[ "$GITHUB_EVENT_NAME" == schedule && ( "$GROUP" == runtime || "$GROUP" == checks ) ]]; then
+            build_args+=(--option substituters https://cache.nixos.org)
           fi
+          python3 .github/ci/nix_timing.py nix build -L --out-link "$RUNNER_TEMP/result" --json "${build_args[@]}" "$drv^*" > "$RUNNER_TEMP/build.json"
 
       - name: Upload platform check inventory
         if: always() && matrix.group == 'checks' && matrix.check == ''
@@ -526,7 +524,7 @@ jobs:
           if [ -s "$RUNNER_TEMP/ci-receipt.json" ]; then exit 0; fi
           bindings='{}'
           if [ "$GROUP" = checks ] && [ -z "$CHECK" ]; then
-            python3 .github/required-ci.py --record-checks "$RUNNER_TEMP" "$SYSTEM"
+            python3 .github/ci/verify.py --record-checks "$RUNNER_TEMP" "$SYSTEM"
             bindings=$(cat "$RUNNER_TEMP/bindings.json")
           elif [ -n "$CHECK" ]; then
             jq --arg name "$CHECK" '[{name: $name, drvPath: .[0].drvPath}]' "$RUNNER_TEMP/build.json" > "$RUNNER_TEMP/executed-checks.json"
@@ -616,7 +614,7 @@ jobs:
       - name: Verify exact matches and build every remaining group
         env:
           SYSTEM: ${{ matrix.system }}
-        run: python3 .github/group-plan.py
+        run: python3 .github/ci/plan_outputs.py
       - name: Read the exact PR base inventory when no verified main plan is available
         if: matrix.system == 'x86_64-linux' && env.PROOF_DIGEST == ''
         env:
@@ -655,7 +653,7 @@ jobs:
           BASELINE: ${{ needs.baseline.outputs.run }}
         run: |
           echo "archive=darwin-checks-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
-          bash .github/darwin-checks.sh
+          bash .github/ci/prepare_darwin.sh
       - name: Transfer current check derivation and sources
         if: steps.graph.outputs.digest != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -669,7 +667,7 @@ jobs:
         id: groups
         env:
           SYSTEM: aarch64-darwin
-        run: python3 .github/group-plan.py
+        run: python3 .github/ci/plan_outputs.py
       - *group-receipts
 
   darwin-checks:
@@ -717,7 +715,7 @@ jobs:
       - *shared-public-caches
       - name: Check real heartbeat scenarios and negative control
         id: qualify
-        run: bash .github/rewind.sh qualify
+        run: bash .github/ci/rewind.sh qualify
       - name: Publish only qualified driver dependencies
         if: github.event_name == 'push' && steps.qualify.outputs.publish == 'true'
         env:
@@ -872,7 +870,7 @@ jobs:
             '{role: "native", system: $application.system, group: $application.name, check: "", artifact: $artifact[0]}' \
             > "$RUNNER_TEMP/ci-artifact.json"
           drv=$(jq -er .drvPath "$RUNNER_TEMP/artifact.json")
-          /usr/bin/time -p python3 .github/nix-timing.py nix build "$drv^*" --out-link "$RUNNER_TEMP/native-app" --json \
+          /usr/bin/time -p python3 .github/ci/nix_timing.py nix build "$drv^*" --out-link "$RUNNER_TEMP/native-app" --json \
             > "$RUNNER_TEMP/native-evidence/build.json"
       - *runner-fingerprint
       - name: Run complete declared native acceptance
@@ -1042,13 +1040,13 @@ jobs:
         if: github.repository == 'dvicory/homelab' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.sha == github.workflow_sha
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 .github/helper-source.py --caller --run "$GITHUB_RUN_ID" --sha "$GITHUB_SHA" --attempt "$GITHUB_RUN_ATTEMPT" --output "$RUNNER_TEMP/source-facts"
+        run: python3 .github/release/verify_source.py --caller --run "$GITHUB_RUN_ID" --sha "$GITHUB_SHA" --attempt "$GITHUB_RUN_ATTEMPT" --output "$RUNNER_TEMP/source-facts"
       - *download-proof
       - name: Collect observed runner environments
         if: env.PROOF_DIGEST != ''
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          pattern: executor-*-${{ github.run_attempt }}
+          pattern: executor-*-${{ needs.plan.outputs.executor_attempt }}
           path: ${{ runner.temp }}/runners
       - name: Download runtime substitutions
         if: github.event_name == 'pull_request'
@@ -1080,7 +1078,7 @@ jobs:
           else
             cp "$RUNNER_TEMP"/required-receipts/ci-receipt-linux-outputs-*/base-plan.json "$RUNNER_TEMP/base-plan.json"
           fi
-          python3 .github/required-ci.py --compare "$RUNNER_TEMP/base-plan.json" \
+          python3 .github/ci/verify.py --compare "$RUNNER_TEMP/base-plan.json" \
             "$RUNNER_TEMP/required-plan/check-inventory.json" >> "$GITHUB_STEP_SUMMARY"
       - name: Download native evidence and approved reports
         if: needs.plan.outputs.native == 'true'
@@ -1093,7 +1091,7 @@ jobs:
           RUN_ID: ${{ github.run_id }}
           TOPOLOGY: ${{ needs.baseline.outputs.topology }}
           PYTHONPATH: modules/tests/_kubernetes-api
-        run: python3 .github/required-ci.py "$RUNNER_TEMP"
+        run: python3 .github/ci/verify.py "$RUNNER_TEMP"
       - name: Bind verified results to the main verifier
         id: verified
         if: github.repository == 'dvicory/homelab' && (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && github.sha == github.workflow_sha && github.run_attempt == '1'

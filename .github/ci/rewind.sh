@@ -25,8 +25,7 @@ cached() {
 }
 if [[ $mode == select ]]; then
   jq -e --arg vendor "$vendor" 'index($vendor) != null' <<< "$VENDORS" || exit 0
-  qualified=$(nix eval --json "$base.qualified")
-  if ! cached; then
+  if ! qualified=$(nix eval --json "$base.qualified") || ! cached; then
     echo 'Qualified closure unavailable; keeping QEMU'
     exit 0
   fi
@@ -51,7 +50,7 @@ fi
 
 projection="$RUNNER_TEMP/rewind.json"
 drv=$(jq -er .qualified.drvPath "$projection")
-python3 .github/nix-timing.py nix build --out-link "$RUNNER_TEMP/qualified" "$drv^*"
+python3 .github/ci/nix_timing.py nix build --out-link "$RUNNER_TEMP/qualified" "$drv^*"
 jq -e '.tests | length > 0' "$projection" >/dev/null
 for name in $(jq -r '.tests | keys[]' "$projection"); do
   drv=$(jq -er --arg name "$name" '.tests[$name].drvPath' "$projection")

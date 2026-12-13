@@ -141,7 +141,7 @@
         export PYTHONPATH=${./_kubernetes-api}
         ${python}/bin/python3 ${./_kubernetes-api}/report.py
         ${python}/bin/python3 -c 'import run; run.self_check()'
-        ${python}/bin/python3 ${../../.github/required-ci.py} --self-test
+        ${python}/bin/python3 ${../../.github/ci/verify.py} --self-test
         touch "$out"
       '';
       hostedNativeApplications = lib.mkAfter (

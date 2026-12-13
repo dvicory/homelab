@@ -90,7 +90,7 @@
         helper-source =
           pkgs.runCommand "helper-source-authorization" { nativeBuildInputs = [ pkgs.python3 ]; }
             ''
-              python ${../../.github/test-helper-source.py} ${../../.github/helper-source.py}
+              python ${../../.github/release/test_verify_source.py} ${../../.github/release/verify_source.py}
               touch "$out"
             '';
         helper-release =
