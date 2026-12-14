@@ -14,18 +14,19 @@ let
   candidate =
     path:
     let
-      text = builtins.readFile path;
+      # Whole-file .* matches overflow libstdc++'s regex stack on large CRDs.
+      lines = lib.splitString "\n" (builtins.readFile path);
       matches =
         key:
         let
-          line = builtins.match ".*\n${key}: ([[:alnum:].-]+)\n.*" text;
+          line = lib.findFirst (lib.hasPrefix "${key}: ") null lines;
         in
-        value: line == null || builtins.head line == value;
+        value: line == null || line == "${key}: ${value}";
       kind = matches "kind";
     in
     lib.hasSuffix ".yaml" (baseNameOf path)
     && (
-      lib.hasInfix "\n---" text
+      lib.any (lib.hasPrefix "---") lines
       || select {
         inherit kind;
         namespace = matches "  namespace";
