@@ -1393,7 +1393,7 @@ import(process.argv[1]);
             require(provider["host"] == "rotation-preserved.invalid" and provider["enable"] == 0
                     and provider["notes"] == "UI-owned rotation fixture",
                     "native retained provider fixture differs or is enabled")
-            for iteration in range(14):
+            for iteration in range(22):
                 print('Rotation probe', iteration, time.monotonic(), flush=True)
                 old_radarr_key, old_sab_key = keys["radarr"], runtime["SABNZBD_API_KEY"]
                 old_ids = {app: docker("inspect", "--format", "{{.Id}}", containers[app])
@@ -1472,6 +1472,15 @@ import(process.argv[1]);
                 for app in ("radarr", "sonarr"):
                     refused_client = one(api(app, "/downloadclient"), "name", "SABnzbd (Homelab)")
                     denied(lambda: api(app, "/downloadclient/test", "POST", refused_client), statuses=(400,))
+                    candidate = deepcopy(refused_client)
+                    candidate["enable"] = True
+                    next(field for field in candidate["fields"] if field["name"] == "apiKey")["value"] = runtime["SABNZBD_API_KEY"]
+                    try:
+                        api(app, "/downloadclient/test", "POST", candidate)
+                    except HTTPError as refusal:
+                        print("Fresh handshake initially refused",app,refusal.code,flush=True)
+                        raise
+                print("Fresh handshake accepted by both",iteration,flush=True)
                 reconcile_configarr(fetch=False)
                 require(cache_state() == cold_cache, "rotation changed retained policy repository revisions")
                 # Configarr 1.32 treats a masked Prowlarr API key as unchanged.
