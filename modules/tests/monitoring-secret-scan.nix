@@ -4,21 +4,19 @@
 # Telegram bot token or a Grafana secret pasted anywhere in the output.
 { lib, ... }:
 let
-  fileset = lib.fileset.unions [
-    ../../generated/manifests/prod-home
-    ../../docs/operations.md
-    ../../docs/operations
-  ];
   source = lib.fileset.toSource {
     root = ../..;
-    inherit fileset;
+    fileset = lib.fileset.unions [
+      ../../generated/manifests/prod-home
+      ../../docs/operations.md
+      ../../docs/operations
+    ];
   };
 in
 {
   perSystem =
     { pkgs, ... }:
     {
-      verificationFiles.monitoring-secret-scan = fileset;
       checks.monitoring-secret-scan =
         pkgs.runCommand "monitoring-secret-scan" { nativeBuildInputs = [ pkgs.gnugrep ]; }
           ''

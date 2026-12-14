@@ -374,13 +374,6 @@
       };
     in
     {
-      verificationFiles = lib.mapAttrs (
-        _: _:
-        lib.fileset.unions [
-          rulesManifest
-          alertmanagerManifest
-        ]
-      ) scenarios;
       checks = lib.optionalAttrs (system == "x86_64-linux") (
         lib.mapAttrs (
           name: scenario:

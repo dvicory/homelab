@@ -1,44 +1,67 @@
 # nix eval --impure --json --file modules/tests/_verification-impact.nix report \
 #   --argstr base <flake-ref> --argstr head <flake-ref> [--arg observe true]
-# Research only. Both refs must contain the projection. No execution receipts.
+# Only the selected VM/container cohort. Not an inventory or execution proof.
 {
   base,
   head,
   system ? "x86_64-linux",
   observe ? false,
+  # For historical flakes predating Den verification, supply a fixed cohort.
+  requirements ? null,
 }:
 let
-  before = builtins.getFlake base;
-  after = builtins.getFlake head;
-  old = before.verificationInputs.${system};
-  new = after.verificationInputs.${system};
-  membership = snapshot: builtins.mapAttrs (_: check: check.paths) snapshot.checks;
-  # A change to the graph, the set of files, or anything unclassified
-  # invalidates the entire prediction, including newly added checks.
-  fallback = old.shared != new.shared || membership old != membership new;
-  names = builtins.attrNames new.checks;
-  predicted = builtins.filter (
-    name: !fallback && old.checks.${name}.source == new.checks.${name}.source
-  ) names;
-  artifacts = flake: flake.hostedCiArtifacts.${system}.checks;
-  changed = builtins.filter (
-    name:
-    !(builtins.hasAttr name (artifacts before))
-    || (artifacts before).${name} != (artifacts after).${name}
-  ) names;
-  plan = flake: builtins.toJSON flake.hostedCiPlan;
-  samePlan = plan before == plan after;
+  snapshot =
+    ref:
+    let
+      flake = builtins.getFlake ref;
+      checks = flake.checks.${system};
+      recipes =
+        if requirements == null then
+          flake.verificationRecipes.${system}
+        else
+          import ./_verification-recipes.nix {
+            inherit system checks;
+            inherit (flake.inputs.nixpkgs) lib;
+            verificationRequirements = requirements;
+            lock = flake.outPath + "/flake.lock";
+          };
+    in
+    {
+      inherit recipes;
+      actual = builtins.mapAttrs (
+        name: _:
+        if !(builtins.hasAttr name checks) then
+          null
+        else
+          let
+            check = checks.${name};
+          in
+          {
+            inherit (check) drvPath;
+            outputs = map (output: check.${output}.outPath) check.outputs;
+          }
+      ) recipes;
+    };
+  before = snapshot base;
+  after = snapshot head;
+  names = builtins.attrNames (before.recipes // after.recipes);
+  known = name: before.recipes.${name} or null != null && after.recipes.${name} or null != null;
+  same = name: before.recipes.${name} == after.recipes.${name};
+  predicted = builtins.filter (name: known name && same name) names;
+  different = name: (before.actual.${name} or null) != (after.actual.${name} or null);
 in
 {
+  inherit before after;
   report = {
-    inherit system fallback predicted;
-    modeled = names;
+    inherit predicted;
+    changed = builtins.filter (name: known name && !same name) names;
+    unknown = builtins.filter (name: !known name) names;
   }
   // (
     if observe then
       {
-        inherit changed samePlan;
-        falseHits = builtins.filter (name: !samePlan || builtins.elem name changed) predicted;
+        actualChanges = builtins.filter different names;
+        falseHits = builtins.filter different predicted;
       }
     else
       { }

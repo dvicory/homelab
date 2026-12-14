@@ -15,8 +15,20 @@ in
   perSystem =
     { pkgs, system, ... }:
     let
-      # Native rendering remains covered by prod-home-manifests-fresh.
-      rendered = ../../generated/manifests/prod-home;
+      # Pass exactly the objects applied by this VM, in application order.
+      manifest = name: "${../../generated/manifests/prod-home/monitoring + "/${name}.yaml"}";
+      rendered = lib.escapeShellArgs (
+        map manifest [
+          "ServiceAccount-grafana"
+          "ConfigMap-grafana"
+          "ConfigMap-grafana-dashboards"
+          "Service-grafana"
+          "Deployment-grafana"
+          "ConfigMap-alertmanager-config"
+          "Service-alertmanager"
+          "Deployment-alertmanager"
+        ]
+      );
       python = pkgs.python3.withPackages (ps: [ ps.pyyaml ]);
       fakeAdminPassword = "FakeManagedGrafanaAdminPasswordForRuntimeOnly123456";
       testObjects = builtins.toJSON {
@@ -63,13 +75,8 @@ in
         from pathlib import Path
         import yaml
         manifest = json.loads(${builtins.toJSON testObjects})
-        for kind, name in (
-            ("ServiceAccount", "grafana"), ("ConfigMap", "grafana"),
-            ("ConfigMap", "grafana-dashboards"), ("Service", "grafana"), ("Deployment", "grafana"),
-            ("ConfigMap", "alertmanager-config"), ("Service", "alertmanager"), ("Deployment", "alertmanager"),
-        ):
-            path = Path(sys.argv[1]) / "monitoring" / f"{kind}-{name}.yaml"
-            manifest["items"].append(yaml.safe_load(path.read_text()))
+        for path in sys.argv[1:]:
+            manifest["items"].append(yaml.safe_load(Path(path).read_text()))
         json.dump(manifest, sys.stdout)
         PY
       '';
