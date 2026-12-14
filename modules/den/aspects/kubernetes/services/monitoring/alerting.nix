@@ -16,7 +16,7 @@ let
   images = {
     vmalert = {
       repository = "docker.io/victoriametrics/vmalert";
-      tag = "v1.151.0@sha256:e519f14c31f4d68015702e684a0fc3f1b4e559aa985d8f4462768f07f55b05c9";
+      tag = "v1.158.0@sha256:1c6ba1e3f3e627f8220f5e694ee15882958c0369b14bf2affc0d5058479950f1";
     };
     alertmanager = {
       repository = "quay.io/prometheus/alertmanager";

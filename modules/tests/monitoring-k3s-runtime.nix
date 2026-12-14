@@ -18,7 +18,7 @@
 let
   compute = self.nixosConfigurations.compute-1.config;
   k3s = compute.services.k3s;
-  busybox = "docker.io/rancher/mirrored-library-busybox:1.37.0";
+  busybox = "docker.io/rancher/mirrored-library-busybox";
   pod = name: command: {
     apiVersion = "v1";
     kind = "Pod";
@@ -32,7 +32,7 @@ let
       containers = [
         {
           inherit name command;
-          image = busybox;
+          image = "@busybox@";
           imagePullPolicy = "Never";
         }
       ];
@@ -123,10 +123,14 @@ in
             machine.wait_for_unit("k3s.service")
             machine.wait_until_succeeds(f"{kubectl} get node -o name | grep -q node", timeout=300)
             machine.wait_until_succeeds(f"{kubectl} wait --for=condition=Ready node --all --timeout=10s", timeout=300)
+            # Use the single BusyBox tag imported from this K3s release's airgap archive.
+            images = machine.succeed("${k3s.package}/bin/k3s ctr --namespace k8s.io images ls -q")
+            (busybox,) = [ref for ref in images.splitlines() if ref.startswith("${busybox}:")]
+            machine.succeed(f"sed 's|@busybox@|{busybox}|g' /etc/drill/pods.json > /run/drill-pods.json")
             machine.succeed(f"{kubectl} apply --server-side -f /etc/drill/enforcer.json")
             machine.wait_until_succeeds(f"{kubectl} -n kube-system rollout status daemonset/kube-network-policies --timeout=30s", timeout=600)
             # The namespace's default ServiceAccount appears shortly after it.
-            machine.wait_until_succeeds(f"{kubectl} apply -f /etc/drill/pods.json", timeout=60)
+            machine.wait_until_succeeds(f"{kubectl} apply -f /run/drill-pods.json", timeout=60)
             machine.wait_until_succeeds(f"{kubectl} -n drill wait --for=condition=Ready pod --all --timeout=10s", timeout=300)
             target = machine.succeed(f"{kubectl} -n drill get pod target -o jsonpath='{{.status.podIP}}'").strip()
             client = machine.succeed(f"{kubectl} -n drill get pod client -o jsonpath='{{.status.podIP}}'").strip()
