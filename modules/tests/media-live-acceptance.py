@@ -42,6 +42,20 @@ def require_application_exit(status, failure, label):
     require(status == expected, f"{label} (exit {status}, expected {expected})")
 
 
+def connected_to_api(tables, endpoint):
+    # /proc/net/tcp{,6} in the writer's private network namespace.
+    remote_port = f":{int(endpoint.rsplit(':', 1)[1]):04X}"
+    return any(row[3] == "01" and row[2].endswith(remote_port)
+               for row in map(str.split, tables.splitlines()) if len(row) >= 4)
+
+
+def require_sab_refusal(output):
+    # Configarr also exits 1 for input or Git errors. Neither proves rejection.
+    require(any(all(marker in line for marker in ("error ", "400 bad", "download client", "sabnzbd"))
+                for line in output.lower().splitlines()),
+            "Configarr failed without an Arr rejection of the retired SAB credential")
+
+
 def require_container_exit(result, failure, name, *, diagnostic_secrets=None):
     # Application output stays private unless the caller opts in with its
     # credential redactions. Keep the exception at the end of bootstrap logs.
@@ -601,7 +615,7 @@ def main():
                 result = subprocess.run([*parameters, image, *argv], input=stdin, capture_output=True,
                                         text=True, timeout=timeout, env=env)
                 require_container_exit(result, failure, name, diagnostic_secrets=diagnostic_secrets)
-                return container
+                return container if detached else result
 
             # The setup helper owns only this new Linux volume; application
             # daemons retain production entrypoints, IDs and supplemental groups.
@@ -958,7 +972,8 @@ for index in range(int(sys.argv[2])):
 import json, sys
 from pathlib import Path
 root = Path('/fixture' + sys.argv[1])
-print(json.dumps({name: {'head': (root / name / '.git/HEAD').read_text().strip()}
+print(json.dumps({name: {'head': (root / name / '.git/HEAD').read_text().strip(),
+                         'locked': any((root / name / '.git').glob('*.lock'))}
                   for name in ['trash-guides', 'recyclarr-config']}))
 ''', repository_root))
             # A genuine shallow A-only upstream cache must lack B, even though
@@ -1382,11 +1397,14 @@ import(process.argv[1]);
                 docker("pause", containers[app])
             old_writers = (reconcile_configarr(detached=True, fetch=False),
                            reconcile_seerr(detached=True))
-            for lock in ("configarr", "seerr"):
-                deadline = time.monotonic() + 10
-                while not lock_held(lock):
-                    require(time.monotonic() < deadline, "old-generation writer did not acquire its lock")
+            # The writer takes its flock *before* updating the pinned Git cache.
+            # Killing it then can strand an index.lock. Wait for the paused API.
+            for writer, lock, target in zip(old_writers, ("configarr", "seerr"), ("radarr", "seerr"), strict=True):
+                deadline = time.monotonic() + 15
+                while not connected_to_api(docker("exec", writer, "sh", "-ec", "cat /proc/net/tcp*"), ports[target]):
+                    require(time.monotonic() < deadline, f"{lock} did not reach the paused {target} API")
                     time.sleep(0.05)
+                require(lock_held(lock), f"{lock} reached the paused API without its writer lock")
             for writer in old_writers:
                 docker("rm", "-f", "-v", writer)
                 inspected = subprocess.run([*docker_prefix, "container", "inspect", writer],
@@ -1396,6 +1414,7 @@ import(process.argv[1]);
                 docker("unpause", containers[app])
             require(not lock_held("configarr") and not lock_held("seerr"),
                     "retired generation retained a writer lock")
+            require(cache_state() == cold_cache, "retiring Configarr changed or locked its pinned Git cache")
 
             keys["radarr"] = runtime["RADARR_API_KEY"] = secrets.token_hex(32)
             runtime["SABNZBD_API_KEY"] = secrets.token_hex(32)
@@ -1445,7 +1464,8 @@ import(process.argv[1]);
             refused_state = arr_snapshot()
             require(all(one(refused_state[app]["/downloadclient"], "name", "SABnzbd (Homelab)")["enable"] is False
                         for app in ("radarr", "sonarr")), "native clients were not disabled before adoption probe")
-            reconcile_configarr(failure=True, overrides={"SABNZBD_API_KEY": old_sab_key}, fetch=False)
+            refusal = reconcile_configarr(failure=True, overrides={"SABNZBD_API_KEY": old_sab_key}, fetch=False)
+            require_sab_refusal(refusal.stdout)
             require(arr_snapshot() == refused_state, "retired SAB credential enabled or changed retained clients")
             for app in ("radarr", "sonarr"):
                 refused_client = one(api(app, "/downloadclient"), "name", "SABnzbd (Homelab)")
