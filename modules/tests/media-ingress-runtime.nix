@@ -2,15 +2,13 @@
 #
 # Radarr, Sonarr, Prowlarr and SABnzbd trust the Gateway's central sign-in
 # and ask for no login, so any pod that reaches their port can use the UI.
-# A K3s node, whose embedded policy controller enforces NetworkPolicy,
-# applies every committed NetworkPolicy in the media namespace. Stand-in pods
+# A K3s node runs the deployed enforcer with the embedded controller off
+# and applies every committed media NetworkPolicy. Stand-in pods
 # carry the pod labels of the committed media workloads and listen on the
 # app ports; a Gateway proxy stand-in carries the proxy's labels. The test
 # shows that the Gateway proxy and each declared client reach their apps,
 # that every other pod, in media or elsewhere, is refused, and that a
 # cluster administrator's port-forward still works for recovery.
-#
-# All images are local, so the test needs no registry access.
 {
   lib,
   self,
@@ -18,7 +16,7 @@
 }:
 let
   manifests = ../../generated/manifests/prod-home;
-  k3sPackage = self.nixosConfigurations.compute-1.config.services.k3s.package;
+  k3s = self.nixosConfigurations.compute-1.config.services.k3s;
   nodeAddress = "10.0.0.10";
   # App ports, as in the media aspects.
   servers = {
@@ -147,7 +145,7 @@ in
               print("policies:", sorted(item["metadata"]["name"] for item in policies))
               PY
             '';
-        test = pkgs.testers.runNixOSTest {
+        baseTest = pkgs.testers.runNixOSTest {
           name = "media-ingress-runtime";
           requiredFeatures.kvm = true;
           nodes.cluster = {
@@ -158,24 +156,23 @@ in
               }
             ];
             networking.firewall.enable = false;
+            environment.systemPackages = [ pkgs.nftables ];
             virtualisation = {
               cores = 4;
               memorySize = 4096;
               diskSize = 8192;
+              # Only the digest-pinned enforcer needs registry access.
+              restrictNetwork = false;
             };
             services.k3s = {
               enable = true;
               role = "server";
-              package = k3sPackage;
-              disable = [
-                "traefik"
-                "metrics-server"
-              ];
+              inherit (k3s) package disable extraKubeProxyConfig;
               images = [
-                k3sPackage.airgap-images
+                k3s.package.airgap-images
                 image
               ];
-              extraFlags = [
+              extraFlags = k3s.extraFlags ++ [
                 "--node-ip=${nodeAddress}"
                 "--flannel-iface=eth1"
               ];
@@ -184,17 +181,23 @@ in
           testScript = ''
             import json
 
-            kubectl = "${k3sPackage}/bin/k3s kubectl --kubeconfig /etc/rancher/k3s/k3s.yaml"
+            kubectl = "${k3s.package}/bin/k3s kubectl --kubeconfig /etc/rancher/k3s/k3s.yaml"
             servers = json.loads('${builtins.toJSON servers}')
             declared = json.loads('${builtins.toJSON declared}')
             names = json.loads(open("${inputs}/names.json").read())
 
             start_all()
             cluster.wait_until_succeeds(f"{kubectl} get --raw=/readyz", timeout=300)
+            cluster.succeed(f"{kubectl} apply -f ${manifests}/network-policy")
             cluster.succeed(f"{kubectl} create namespace media")
             cluster.succeed(f"{kubectl} create namespace gateway")
             cluster.wait_until_succeeds(f"{kubectl} get serviceaccount default --namespace media", timeout=60)
-            cluster.wait_until_succeeds(f"{kubectl} get serviceaccount default --namespace gateway", timeout=60)
+            cluster.wait_until_succeeds(
+                f"{kubectl} get serviceaccount default --namespace gateway && "
+                f"{kubectl} -n kube-system rollout status daemonset/kube-network-policies --timeout=10s && "
+                "nft list table inet kube-network-policies",
+                timeout=60,
+            )
             cluster.succeed(f"{kubectl} apply -f ${inputs}/stand-ins.json")
             for namespace in sorted(set(names.values())):
                 cluster.wait_until_succeeds(
@@ -208,33 +211,37 @@ in
                 for server in servers
             }
 
-            def reach(client, server):
+            def probe(client, server, *, refused=False):
+                # Require a successful exec and the expected BusyBox wget exit.
                 return (
-                    f"{kubectl} exec {client} --namespace {names[client]} -- "
-                    f"wget -q -O /dev/null -T 3 http://{address[server]}:{servers[server]}/"
+                    f"result=$({kubectl} exec {client} --namespace {names[client]} -- "
+                    "sh -c 'command -v wget >/dev/null || exit 127; "
+                    'wget -q -O /dev/null -T 3 "$1"; echo "wget-exit:$?"'
+                    f"' probe http://{address[server]}:{servers[server]}/) && "
+                    f'test "$result" = wget-exit:{int(refused)}'
                 )
 
-            with subtest("without the media policies, every pod reaches every app"):
+            with subtest("before media policies, both strangers reach every app under the enforcer"):
                 for server in servers:
-                    cluster.wait_until_succeeds(reach("stranger", server), timeout=120)
-                    cluster.succeed(reach("outsider", server))
+                    cluster.wait_until_succeeds(probe("stranger", server), timeout=120)
+                    cluster.succeed(probe("outsider", server))
 
             cluster.succeed(f"{kubectl} apply -f ${inputs}/policies.json")
 
             with subtest("a media pod that is not a declared client is refused at each app port"):
                 for server in servers:
-                    cluster.wait_until_fails(reach("stranger", server), timeout=120)
+                    cluster.wait_until_succeeds(probe("stranger", server, refused=True), timeout=120)
 
             with subtest("the Gateway proxy and each declared client reach their apps"):
                 for server, clients in declared.items():
                     for client in ["gateway-proxy"] + clients:
-                        cluster.wait_until_succeeds(reach(client, server), timeout=60)
+                        cluster.wait_until_succeeds(probe(client, server), timeout=60)
                         print(f"EVIDENCE admitted {client} -> {server}:{servers[server]}")
 
             with subtest("every other pod, in media or elsewhere, is refused"):
                 for server, clients in declared.items():
                     for client in sorted(set(names) - set(clients) - {"gateway-proxy", server}):
-                        cluster.fail(reach(client, server))
+                        cluster.succeed(probe(client, server, refused=True))
                         print(f"EVIDENCE refused {client} -> {server}:{servers[server]}")
 
             # The recovery path when the Gateway or Kanidm is down: a cluster
@@ -251,6 +258,10 @@ in
                     print(f"EVIDENCE port-forward reaches {server}:{port}")
           '';
         };
+        test =
+          assert lib.assertMsg (builtins.elem "--disable-network-policy" k3s.extraFlags)
+            "compute-1 must disable K3s's embedded policy controller";
+          baseTest.overrideTestDerivation (_: { __noChroot = true; });
       in
       {
         checks.media-ingress-runtime = test // {
