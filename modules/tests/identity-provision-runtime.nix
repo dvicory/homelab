@@ -1112,6 +1112,7 @@ in
         checks.identity-provision-runtime = test // {
           meta = test.meta // {
             hestia.group = "${system}-identity-runtime";
+            schedulingPriority = 5;
           };
         };
       }

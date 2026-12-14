@@ -21,6 +21,21 @@ let
   };
 in
 {
+  perSystem =
+    { system, ... }:
+    {
+      verificationRequirements = {
+        prod-home-manifests-fresh = "fast";
+        prod-home-manifests-schema = "fast";
+        prod-home-manifests-policy = "fast";
+        prod-home-policy-binding = "fast";
+        verification-reports = "fast";
+      }
+      // lib.optionalAttrs (system == "x86_64-linux") {
+        verify-kubernetes-api-secret = "native";
+      };
+    };
+
   den.clusters.prod-home = {
     environment = "prod";
     inherit domain backupDomain;

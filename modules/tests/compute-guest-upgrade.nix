@@ -276,6 +276,7 @@
         checks.compute-guest-upgrade = test // {
           meta = test.meta // {
             hestia.group = "${system}-compute-guest-upgrade";
+            schedulingPriority = 1;
           };
         };
       }

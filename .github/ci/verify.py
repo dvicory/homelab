@@ -339,6 +339,83 @@ def metadata_path_self_test():
                         raise AssertionError(f"outside metadata link accepted: {name}, ancestor={ancestor}")
 
 
+def coverage(plan, skip_members=()):
+    rows = {}
+    for system, platform in plan.items():
+        rows["platform", system, ""] = {}
+        for group in platform["groups"]:
+            rows["output group", system, group] = {}
+        if system not in skip_members:
+            for group, names in platform.get("outputMembers", {}).items():
+                for name in names:
+                    rows["output", system, (group, name)] = {}
+        obligations = platform.get("verificationRequirements", {})
+        for check in platform["inventory"]["inventory"]:
+            rows["check", system, check["name"]] = {
+                "class": "runtime" if check["runtime"] else "fast",
+                "status": "hosted" if check["hosted"] else "unsupported",
+                "features": sorted(check.get("requiredSystemFeatures", [])),
+                "requires": sorted(k for k, v in check.get("requirements", {}).items() if v),
+                "sharedPolicy": check.get("sharedPolicy"),
+                "obligation": obligations.get(check["name"]),
+            }
+        for app in platform["nativeApplications"]:
+            rows["native", system, app["name"]] = {
+                field: app[field] for field in ("requirements", "package", "app", "family", "reportFile",
+                                                "arguments", "reportCheckArguments") if field in app
+            }
+            rows["native", system, app["name"]]["obligation"] = obligations.get(app["name"])
+    return rows
+
+
+def coverage_summary(base, current):
+    def label(value):
+        # Keep plan data inside one Markdown code span, even for hostile Nix attribute names.
+        text = json.dumps(value, sort_keys=True, separators=(",", ":"))
+        text = re.sub(r"[`<>&:#]", lambda m: f"\\u{ord(m[0]):04x}", text)
+        return "`" + text + "`"
+
+    transition = {s for s in base.keys() & current.keys()
+                  if "outputMembers" not in base[s] and "outputMembers" in current[s]}
+    before, after = coverage(base), coverage(current, transition)
+    changes = {
+        "Removed": before.keys() - after.keys(),
+        "Reclassified": {k for k in before.keys() & after.keys() if before[k] != after[k]},
+        "Added": after.keys() - before.keys(),
+    }
+    lines = ["## Hosted CI coverage"]
+    if transition:
+        lines.append("\nBase plan lacks output member names; only groups compared for those outputs.")
+    elif not any(changes.values()):
+        lines.append("\nNo coverage changes.")
+    for title, keys in changes.items():
+        if not keys:
+            continue
+        lines.append(f"\n### {title} ({len(keys)})\n")
+        # A platform change can bring hundreds of checks; show the platform and groups first.
+        kinds = ("platform", "output group", "native", "output", "check")
+        for key in sorted(keys, key=lambda k: (kinds.index(k[0]), k)):
+            kind, system, name = key
+            row = f"- {kind} {label(system)}"
+            if kind == "output":
+                row += " / " + label(name[0]) + " / " + label(name[1])
+            elif kind != "platform":
+                row += " / " + label(name)
+            old, new = before.get(key, {}), after.get(key, {})
+            details = []
+            for field in sorted(old.keys() | new.keys()):
+                if field in ("arguments", "reportCheckArguments"):
+                    if key in before and key in after and old.get(field) != new.get(field):
+                        details.append(field + " changed")
+                elif key in before and key in after:
+                    if old.get(field) != new.get(field):
+                        details.append(f"{field}: {label(old.get(field))} → {label(new.get(field))}")
+                elif (value := (old or new)[field]):
+                    details.append(f"{field}: {label(value)}")
+            lines.append(row + (" — " + "; ".join(details) if details else ""))
+    return "\n".join(lines)
+
+
 def self_test():
     # One runnable accounting check; real report semantics belong to the packaged app.
     def build(name):
@@ -370,6 +447,35 @@ def self_test():
                   checks=[{"name": "runtime-proof", "drvPath": runtime_result["drvPath"]}])
     application = {"name": "native-proof", "reportFile": "proof.json", "reportCheckArguments": ["--check-report", "proof.json"]}
     plan["x86_64-linux"]["nativeApplications"] = [application]
+    changed = copy.deepcopy(plan)
+    target = changed["x86_64-linux"]
+    checks = target["inventory"]["inventory"]
+    checks[0]["drvPath"] = "/nix/store/changed.drv"
+    assert "No coverage changes." in coverage_summary(plan, changed)
+    target["outputMembers"] = {"packages": ["nested.old"]}
+    summary = coverage_summary(plan, changed)
+    assert "Base plan lacks" in summary and "Added" not in summary
+    plan["x86_64-linux"]["outputMembers"] = {"packages": ["nested.`\n::error::<img>"]}
+    summary = coverage_summary(changed, plan)
+    assert 'Removed (1)' in summary and '"nested.old"' in summary
+    assert 'Added (1)' in summary and 'nested.\\u0060\\n' in summary and '<img>' not in summary
+    removed = [f"package-{i:02d}" for i in range(21)] + ["nested." * 18 + "last"]
+    target["outputMembers"]["packages"] = removed
+    summary = coverage_summary(changed, plan)
+    assert all(f'`"{name}"`' in summary for name in removed)
+    del target["outputMembers"], plan["x86_64-linux"]["outputMembers"]
+    target["verificationRequirements"] = {"contract": "fast"}
+    assert "obligation:" in coverage_summary(plan, changed)
+    assert "obligation:" in coverage_summary(changed, plan)
+    checks[0]["name"] = "renamed`\n::error::<img>"
+    checks[1]["runtime"] = False
+    target["groups"].remove("packages")
+    target["nativeApplications"].clear()
+    summary = coverage_summary(plan, changed)
+    assert 'Removed (3)' in summary and '"contract"' in summary and '"native-proof"' in summary
+    assert 'Reclassified (1)' in summary and 'class: `"runtime"` → `"fast"`' in summary
+    assert 'Added (1)' in summary and 'renamed\\u0060\\n' in summary
+    assert "::error::" not in summary and "<img>" not in summary
     report_key = ("x86_64-linux", "native-proof", "proof.json")
     reports = {report_key: b'{"actual": "bytes"}\n'}
     execution("native", "x86_64-linux", "native-proof", "", build("native-proof"),
@@ -522,6 +628,9 @@ def self_test():
 if __name__ == "__main__":
     if sys.argv[1:] == ["--self-test"]:
         self_test()
+    elif sys.argv[1] == "--compare":
+        base, current = sys.argv[2:]
+        print(coverage_summary(json.loads(Path(base).read_bytes()), json.loads(Path(current).read_bytes())))
     elif sys.argv[1] == "--record-checks":
         record_checks(Path(sys.argv[2]), sys.argv[3])
     elif sys.argv[1] == "--plan-reuse":
@@ -569,6 +678,7 @@ if __name__ == "__main__":
             (root / "proof.json").write_text(json.dumps({
                 "run": os.environ["RUN_ID"], "source": os.environ["GITHUB_SHA"],
                 "event": os.environ["GITHUB_EVENT_NAME"], "results": verified,
+                "plan": plan,
                 "builds": [r for r in receipts if r["role"] == "build"],
             }))
         print("all required platforms, output groups, runtime/native executions, bootstrap and checked report bytes accounted for")

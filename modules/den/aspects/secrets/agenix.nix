@@ -1,4 +1,10 @@
 { den, lib, inputs, ... }: {
+  den.aspects.secrets.agenix.verification = {
+    all.generator-failure-closed = "fast";
+    all.alnum-no-newline = "fast";
+    linux.agenix-restart-guard = "container";
+  };
+
   # The secrets.agenix aspect provides all agenix configuration for a host:
   # - agenix + agenix-rekey NixOS module imports
   # - The secretRequests option + conversion to age.secrets
