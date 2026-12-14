@@ -37,6 +37,58 @@ boot selection. Before relying on automatic rollback, check that the
 previous generation has `deploy-rs-activate`. If not, wrap the exact
 current system first.
 
+## Before a fleet upgrade
+
+- **Incus:** Allow 330 seconds for graceful shutdown. Back up the
+  stopped instance manager's full state and every external storage
+  pool. A NixOS profile rollback cannot undo a database migration.
+  For the 7.7 transition below, stop before activation if another
+  container or subordinate-ID owner needs the compute allocation.
+- **CrowdSec:** Stop the engine, setup, bouncer and registration
+  units. Back up `/persist/crowdsec` and
+  `/var/lib/crowdsec-firewall-bouncer-register` together. Never reset
+  the data directory during migration: it holds decisions, API
+  credentials and console settings. After reboot, verify bouncer
+  registration and enforcement; its registration directory is ephemeral.
+- **K3s:** Before replacing the guest, require `compute-guest-upgrade`,
+  `prod-home-replacement` and `prod-home-consumer-resilience` to pass.
+  Check node filesystem capacity and inodes after replacement. Do not
+  grant the guest host ZFS access to fix missing statistics.
+
+To investigate an Incus or Tailscale advisory on x86-64 Linux, run
+`nix run path:.#stock-go-audit` and open the report directory it prints.
+Check `extract.json` before relying on symbol matches in
+`govulncheck-summary.json`. A module match alone does not show whether
+the affected function is present or reachable.
+
+### Existing compute profile on Incus 7.7
+
+Build maintenance generations for both the current and upgraded host
+with `instanceConfig."boot.autostart" = "false"` in the compute declaration.
+Apply the current one first. Verify the profile, expanded guest config
+and `/etc/homelab/compute.json` all say `false`. A guest-only override
+fails inspection. Stop `compute-1` and shut down Incus, including
+`incus-startup.service` and the socket. Check the pool bind mounts are
+gone before taking the cold backup. Activate the upgraded maintenance
+generation and confirm the guest remains stopped.
+
+The old profile sets the host interface name and maps guest root
+explicitly. Incus 7.7 rejects both. Native preseed cannot remove
+stale keys, so expect it to refuse the old profile. Under the compute
+lifecycle lock, compare the stopped guest's profile and project with
+`/etc/homelab/compute.json`. Stop on unrelated differences.
+Update the profile **in one edit**: remove `eth0.host_name` and
+replace `raw.idmap` with the declared group grant. Then remove
+`restricted.idmap.uid`, narrow `restricted.idmap.gid` and require
+isolated containers. Never allow low-level configuration.
+
+Release the lock, restart `incus-preseed.service` and compare
+`volatile.idmap.next` with the descriptor's UID and GID rows.
+Run `compute-guest inspect` before and after starting the guest manually.
+Verify retained ownership, media access and K3s readiness. Only then
+apply the normal generation and repeat inspection with autostart enabled.
+On mismatch, stop the guest and keep the hold. Do not chown retained data.
+
 ## Declared routes
 
 | Service | Exposure | Canonical URL | Secondary URL | Backend | Gateway sign-in |
@@ -212,6 +264,14 @@ Create a new guest:
 ```sh
 compute-guest create --bundle ./guest-bundle
 ```
+
+If creation or replacement initialized the guest but inspection failed
+before first start, retry `create` with the same bundle. It verifies the
+image and pending ID map without deleting or recreating the guest.
+
+Neither host activation nor a restart updates the guest OS or K3s.
+Replace the guest, then bootstrap against retained data and identity.
+Do not restore the old K3s datastore.
 
 Replace an existing guest (**destructive**):
 
