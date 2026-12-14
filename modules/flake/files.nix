@@ -13,6 +13,7 @@ in
       ...
     }:
     let
+      sources = lib.mapAttrs (name: _: ../.. + "/${lib.removePrefix "files/" name}") config.files.checks;
       app = { drv, exeFilename, ... }: {
         type = "app";
         program = lib.getExe (
@@ -49,6 +50,7 @@ in
       };
     in
     {
+      verificationFiles = sources;
       # Keep each upstream comparison, but give it only its checked-in file.
       checks =
         lib.mapAttrs (
@@ -57,7 +59,7 @@ in
             check.overrideAttrs {
               toplevel = lib.fileset.toSource {
                 root = ../..;
-                fileset = ../.. + "/${lib.removePrefix "files/" name}";
+                fileset = sources.${name};
               };
             }
           )
