@@ -32,7 +32,6 @@
       url = "github:sini/agenix-rekey/feat/settings";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    crowdsec-pr.url = "github:dvicory/nixpkgs/crowdsec";
     den.url = "github:denful/den/5f78bef87047c5ecd632a5a23c9b3718f1de3301";
     deploy-rs = {
       url = "github:serokell/deploy-rs";
@@ -73,13 +72,13 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
     hoopsnake = {
-      url = "github:boinkor-net/hoopsnake/106a95e01352db2143f355fba1a328c887e0c807";
+      url = "github:boinkor-net/hoopsnake/58bcf4fd1c8b1893912324eb6afa0d947b438fa3";
       inputs = {
         flake-parts.follows = "flake-parts";
         nixpkgs.follows = "nixpkgs";
       };
     };
-    impermanence.url = "github:dvicory/impermanence/systemd-requires";
+    impermanence.url = "github:nix-community/impermanence/fa627f4c8b8e92f58f58a73d99ee4e1304e64eb2";
     import-tree.url = "github:vic/import-tree";
     lanzaboote = {
       url = "github:nix-community/lanzaboote/v1.1.0";

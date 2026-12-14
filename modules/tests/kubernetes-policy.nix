@@ -22,8 +22,20 @@
       policySource = ./_kubernetes-policy;
       canonicalManifests = rootPath + "/generated/manifests/prod-home";
       helper = "${policySource}/transport.py";
-      # The lock's package is named kyverno, not kyverno-cli; its sole binary is the CLI.
-      kyverno = pkgs.kyverno;
+      # Kyverno 1.20 refuses kyverno.io/v1 ClusterPolicy in `test` (kyverno/kyverno#17553).
+      # Keep the offline CLI on 1.19 until the policies and native Tests migrate.
+      kyverno = pkgs.kyverno.overrideAttrs (
+        final: _: {
+          version = "1.19.2";
+          src = pkgs.fetchFromGitHub {
+            owner = "kyverno";
+            repo = "kyverno";
+            rev = "v${final.version}";
+            hash = "sha256-Q94qvOTrGl/82cooREqFAw+G7lY/tnpmaOb1JA2ZYOQ=";
+          };
+          vendorHash = "sha256-boLJoLF6eNYy1anNiQ+aGy5/hY23t4WULdEjFLTUrCk=";
+        }
+      );
       schemaRunner = self.packages.${system}.prod-home-manifests-schema;
       schemas = self.packages.${system}.prod-home-kubernetes-schemas;
       variants = lib.cartesianProduct {
