@@ -56,8 +56,13 @@ jobs:
         id: platforms
         env:
           REQUESTED_SYSTEM: ${{ inputs.system }}
+          CHECK: ${{ inputs.check }}
         run: |
           set -euo pipefail
+          if [[ "$CHECK" == rewind-heartbeat && "$REQUESTED_SYSTEM" != all && "$REQUESTED_SYSTEM" != x86_64-linux ]]; then
+            echo 'Rewind qualification requires system=all or x86_64-linux' >&2
+            exit 1
+          fi
           topology=$(nix eval --json .#hostedCiTopology | jq -ce --arg requested "$REQUESTED_SYSTEM" '
             if $requested == "" or $requested == "all" or (.runners | has($requested)) then .
             else error("not a configured CI platform: " + $requested) end')
@@ -75,7 +80,8 @@ jobs:
         with:
           name: ${{ steps.proof.outputs.archive }}
           path: ${{ runner.temp }}/evidence.json
-          retention-days: 1
+          # Reruns need the original inputs; new plans still enforce 24-hour freshness.
+          retention-days: &rerun-days 30
           if-no-files-found: error
 
   plan:
@@ -138,7 +144,7 @@ jobs:
         with:
           name: executor-${{ github.job }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/runner.json
-          retention-days: 1
+          retention-days: *rerun-days
           if-no-files-found: error
       - name: Partition actual check derivations
         id: inventory
@@ -278,7 +284,7 @@ jobs:
           name: darwin-builder-${{ github.run_id }}
           path: /mnt/darwin-builder-cache
           overwrite: true
-          retention-days: 1
+          retention-days: *rerun-days
 
       - name: Record successful Darwin bootstrap execution
         run: |
@@ -417,6 +423,10 @@ jobs:
           RECORD_EVALUATION_PATHS: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.system == 'aarch64-darwin' && matrix.group == 'checks' && vars.CACHIX_CACHE == 'dvicory-homelab' }}
         run: |
           set -euo pipefail
+          # Restrict import-from-derivation as well as the final check build.
+          if [[ "$GITHUB_EVENT_NAME" == schedule && ( "$GROUP" == runtime || "$GROUP" == checks ) ]]; then
+            export NIX_CONFIG="${NIX_CONFIG:-}"$'\nsubstituters = https://cache.nixos.org'
+          fi
           if [ -n "$CHECK" ]; then
             check_attr=$(jq -rn --arg check "$CHECK" '$check | @json')
             artifact_attr="checks.$check_attr"
@@ -477,10 +487,6 @@ jobs:
             if [ -s "$RUNNER_TEMP/ci-receipt.json" ]; then exit 0; fi
           fi
           drv=$(jq -er .drvPath "$RUNNER_TEMP/artifact.json")
-          # Don't compare test reports byte-for-byte: they contain temporary paths.
-          if [[ "$GITHUB_EVENT_NAME" == schedule && ( "$GROUP" == runtime || "$GROUP" == checks ) ]]; then
-            build_args+=(--option substituters https://cache.nixos.org)
-          fi
           python3 .github/ci/nix_timing.py nix build -L --out-link "$RUNNER_TEMP/result" --json "${build_args[@]}" "$drv^*" > "$RUNNER_TEMP/build.json"
 
       - name: Upload platform check inventory
@@ -669,7 +675,7 @@ jobs:
           name: ${{ steps.graph.outputs.archive }}
           path: ${{ runner.temp }}/checks.tar
           compression-level: 0
-          retention-days: 1
+          retention-days: *rerun-days
           if-no-files-found: error
       - *group-receipts
 
@@ -700,9 +706,10 @@ jobs:
 
   rewind:
     name: Qualify heartbeat driver
-    needs: required-ci
+    needs: [baseline, required-ci]
     if: >-
-      !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.check == 'rewind-heartbeat') ||
+      !cancelled() && needs.baseline.result == 'success' &&
+      ((github.event_name == 'workflow_dispatch' && inputs.check == 'rewind-heartbeat') ||
       (needs.required-ci.result == 'success' && github.repository == 'dvicory/homelab' &&
       github.event_name == 'push' && github.ref == 'refs/heads/main' && github.sha == github.workflow_sha &&
       vars.CACHIX_CACHE == 'dvicory-homelab'))
