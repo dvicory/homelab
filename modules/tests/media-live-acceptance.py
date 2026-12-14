@@ -89,6 +89,25 @@ def command(*args, timeout=60, env=None):
     return result.stdout.strip()
 
 
+def ensure_image(docker_prefix, env, image, platform):
+    require("@sha256:" in image, "native scenario requires digest-pinned images")
+    local = subprocess.run([*docker_prefix, "image", "inspect", "--format", "{{.Os}}/{{.Architecture}}", image],
+                           capture_output=True, text=True, timeout=30, env=env)
+    if local.returncode == 0 and local.stdout.strip() == platform:
+        return
+    # Only acquisition is idempotent. Never repeat a container or an acceptance assertion.
+    for delay in (0, 2, 8, 20):
+        if delay:
+            print(f"Registry throttled image pull; waiting {delay}s", file=sys.stderr)
+            time.sleep(delay)
+        result = subprocess.run([*docker_prefix, "pull", "--quiet", "--platform", platform, image],
+                                capture_output=True, text=True, timeout=900, env=env)
+        if result.returncode == 0:
+            return
+        require("toomanyrequests:" in result.stderr.lower(), f"image pull failed (exit {result.returncode})")
+    raise AssertionError("registry still throttling image pull after four attempts")
+
+
 def manifest(group, name):
     return yaml.safe_load((MANIFESTS / group / name).read_text())
 
@@ -558,11 +577,17 @@ def main():
                 # Kubernetes volumes do not copy image-directory contents or ownership.
                 return ("--mount", f"type=volume,src={volume},dst={target},volume-subpath={subpath},volume-nocopy" + (",readonly" if readonly else ""))
 
+            prepared = set()
+
             def run(name, image, *options, argv=(), environment=None, detached=False, failure=False,
                     timeout=900, diagnostic_secrets=None, stdin=None):
+                if image not in prepared:
+                    ensure_image(docker_prefix, docker_env, image, args.platform)
+                    prepared.add(image)
                 container = network + "-" + name
                 owned_containers.append(container)  # Register before run: timeouts must not orphan containers.
-                parameters = [*docker_prefix, "run", "--name", container, "--platform", args.platform, "--network", network]
+                parameters = [*docker_prefix, "run", "--pull=never", "--name", container,
+                              "--platform", args.platform, "--network", network]
                 # Detached helpers remain inspectable until their real exit
                 # status is collected; all containers use owned cleanup below.
                 if not detached:
