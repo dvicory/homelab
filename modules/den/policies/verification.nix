@@ -2,6 +2,7 @@
   config,
   den,
   lib,
+  withSystem,
   ...
 }:
 let
@@ -48,6 +49,19 @@ in
   den.policies.cluster-verification = { cluster, ... }: project "clusters" cluster.name;
   den.schema.host.includes = [ den.policies.host-verification ];
   den.schema.cluster.includes = [ den.policies.cluster-verification ];
+
+  # Opt-in experiment. The scheduler must still resolve actual derivations.
+  flake.verificationRecipes = lib.genAttrs config.systems (
+    system:
+    withSystem system (
+      { config, ... }:
+      import ../../tests/_verification-recipes.nix {
+        inherit lib system;
+        inherit (config) checks verificationRequirements;
+        lock = ../../../flake.lock;
+      }
+    )
+  );
 
   perSystem =
     { system, ... }:

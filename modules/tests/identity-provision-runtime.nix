@@ -34,7 +34,7 @@ let
   gatewayCallbacks = map (
     hostname: "https://${hostname}/oauth2/callback"
   ) cluster.routes.argocd.hostnames;
-  manifestSource = {
+  manifests = lib.fileset.toSource {
     root = ../../generated/manifests/prod-home;
     fileset = lib.fileset.unions [
       ../../generated/manifests/prod-home/identity
@@ -49,8 +49,6 @@ let
       ../../generated/manifests/prod-home/monitoring/Deployment-grafana.yaml
     ];
   };
-  manifests = lib.fileset.toSource manifestSource;
-  client = ./identity-provision-runtime.py;
   k3sPackage = self.nixosConfigurations.${instance}.config.services.k3s.package;
 in
 {
@@ -284,7 +282,7 @@ in
 
               def probe(command, **arguments):
                   return json.loads(cluster.succeed(
-                      f"python3 ${client} ${domain} {shlex.quote(kubectl)} "
+                      f"python3 ${./identity-provision-runtime.py} ${domain} {shlex.quote(kubectl)} "
                       f"{command} {shlex.quote(json.dumps(arguments))}"
                   ))
 
@@ -1111,10 +1109,6 @@ in
             });
       in
       {
-        verificationFiles.identity-provision-runtime = lib.fileset.unions [
-          manifestSource.fileset
-          client
-        ];
         checks.identity-provision-runtime = test // {
           meta = test.meta // {
             hestia.group = "${system}-identity-runtime";
