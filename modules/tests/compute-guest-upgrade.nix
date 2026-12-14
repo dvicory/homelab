@@ -158,7 +158,7 @@
 
               # The earlier declaration, verbatim from the aspect.
               environment.etc."homelab/compute.json" = before.environment.etc."homelab/compute.json";
-              users.users.root.subGidRanges = before.users.users.root.subGidRanges;
+              users.users.root = before.users.users.root;
               systemd.services.incus-preseed.serviceConfig.ExecStart =
                 before.systemd.services.incus-preseed.serviceConfig.ExecStart;
               # Production starts these with the host; the scenario starts them

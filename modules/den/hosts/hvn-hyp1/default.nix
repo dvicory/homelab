@@ -65,7 +65,6 @@ in
             inherit network;
             type = "nic";
             "ipv4.address" = address;
-            host_name = "veth-comp-1";
           };
           media = {
             path = "/srv/media";

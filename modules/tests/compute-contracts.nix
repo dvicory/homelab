@@ -77,7 +77,6 @@ let
     ) compute.devices
   );
   descriptor = builtins.fromJSON host.environment.etc."homelab/compute.json".text;
-  idRange = "${toString compute.idmapBase}-${toString (compute.idmapBase + compute.idmapSize - 1)}";
   expectedDeviceNames = lib.sort builtins.lessThan (
     builtins.attrNames compute.devices
     ++ [
@@ -97,7 +96,7 @@ let
       project.restricted == "true"
       && project."restricted.containers.lowlevel" == "block"
       && project."restricted.containers.interception" == "block"
-      && project."restricted.containers.privilege" == "unprivileged"
+      && project."restricted.containers.privilege" == "isolated"
       && profile.config."security.privileged" == "false"
       && profile.config."security.idmap.isolated" == "true"
       && profile.config."security.guestapi" == "false"
@@ -127,18 +126,23 @@ let
           range = 1;
         } descriptor.idmap.gid
       ) descriptor.capabilityGids
-      # project allowances are exactly the host IDs the generated map uses
+      && !(project ? "restricted.idmap.uid")
+      && project."restricted.idmap.gid" == lib.concatMapStringsSep "," toString descriptor.capabilityGids
       &&
-        project."restricted.idmap.gid" == lib.concatStringsSep "," (
-          map (
-            row:
-            if row.range == 1 then
-              toString row.hostid
-            else
-              "${toString row.hostid}-${toString (row.hostid + row.range - 1)}"
-          ) descriptor.idmap.gid
-        )
-      && project."restricted.idmap.uid" == idRange
+        profile.config."raw.idmap"
+        == lib.concatMapStringsSep "\n" (g: "gid ${toString g} ${toString g}") descriptor.capabilityGids
+      &&
+        host.users.users.root.subUidRanges == [
+          {
+            startUid = compute.idmapBase - 65536;
+            count = 131072;
+          }
+        ]
+      &&
+        builtins.head host.users.users.root.subGidRanges == {
+          startGid = compute.idmapBase - 65536;
+          count = 131072;
+        }
       # host authorization for each capability is one narrow ID, not a band
       && builtins.all (
         gid:
@@ -160,6 +164,8 @@ let
       && devices.identity.source == compute.identityPath
       && devices.identity.readonly == "true"
       && devices.eth0.network == compute.network
+      && project."restricted.devices.nic" == "managed"
+      && !(devices.eth0 ? host_name)
       &&
         project."restricted.devices.disk.paths" == lib.concatStringsSep "," (
           lib.unique (
@@ -235,7 +241,6 @@ let
       && builtins.all (interface: !(builtins.elem interface host.networking.firewall.trustedInterfaces)) (
         [
           compute.network
-          devices.eth0.host_name
           host.services.tailscale.interfaceName
           "*"
           "all"

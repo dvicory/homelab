@@ -215,8 +215,23 @@ def run_scenario(args) -> None:
     with lib.phase("pre-capability guest"):
         lib.run("systemctl", "start", "compute-stage-secrets.service", timeout=300)
         lib.run("systemctl", "start", "incus-preseed.service", timeout=600)
+        # Reproduce an interrupted create after Incus initialized the root but before first start.
+        incus = ("incus", "--force-local", "--project", project)
+        lib.run(*incus, "image", "import", str(args.bundle / "metadata.tar.xz"), str(args.bundle / "rootfs.tar.xz"),
+                "--alias", "upgrade-fixture", timeout=3600)
+        lib.run(*incus, "init", "upgrade-fixture", name, "--profile", old["profile"],
+                "--config", "user.homelab.bundle=other", timeout=3600)
+        pending = volatile(lib, project, name)
+        check(pending["status"] == "Stopped" and pending["volatile.uuid"] and not pending["volatile.idmap.current"]
+              and rows(pending["volatile.idmap.next"]) == declared_rows(old), "guest is initialized but not started")
+        mismatch = helper(lib, args, "create", specs["old"], "--bundle", str(args.bundle))
+        check(mismatch.returncode != 0 and volatile(lib, project, name) == pending,
+              "create preserves a stopped guest from a different bundle")
+        lib.run(*incus, "config", "set", name, "user.homelab.bundle=" + str(args.bundle.resolve()))
         result = helper(lib, args, "create", specs["old"], "--bundle", str(args.bundle))
-        check(result.returncode == 0, f"pre-capability guest is created: {(result.stdout + result.stderr).strip()}")
+        check(result.returncode == 0, f"first start resumes: {(result.stdout + result.stderr).strip()}")
+        check(volatile(lib, project, name)["volatile.uuid"] == pending["volatile.uuid"],
+              "resuming create preserves the initialized root")
         runtime = lib.Runtime(new, specs["new"], args.helper, args.bundle)
         lib.wait_for("pre-capability K3s node", runtime.node_ready)
         observe("before.volatile", volatile(lib, project, name))
@@ -285,42 +300,9 @@ def run_scenario(args) -> None:
             "journal": runtime.guest("journalctl", "-u", "kubernetes-runtime-secrets", "-n", "6", "--no-pager", "-o", "cat").splitlines(),
         })
 
-    def preseed_failure() -> str | None:
-        if lib.completed("systemctl", "is-failed", "--quiet", "incus-preseed.service").returncode != 0:
-            return None
-        invocation = lib.run("systemctl", "show", "--value", "-p", "InvocationID", "incus-preseed.service")
-        journal = lib.completed("journalctl", f"_SYSTEMD_INVOCATION_ID={invocation}", "--no-pager", "-o", "cat").stdout
-        if "Conflict detected" in journal:
-            return "idmap-conflict"
-        if "lifecycle lock is held" in journal:
-            return "lifecycle-lock-busy"
-        return "other"
-
-    failure = preseed_failure()
-    observe("activation.incus_preseed_failure", failure)
-    # The preseed waits for the lock that compute-stage-secrets holds during
-    # activation, so the only expected failure is the ID-map conflict.
-    check(failure in (None, "idmap-conflict"), f"incus-preseed fails only for a recognized reason: {failure}")
-    if failure == "idmap-conflict":
-        with lib.phase("bridge the project ID-map restriction"):
-            # Incus validates the project before the profile, and each of the
-            # narrow old and new GID permissions forbids the other's raw.idmap.
-            # Permit both for one step, move the profile, then let the native
-            # preseed narrow the project to the declaration.
-            identity = [str(row["hostid"]) for row in new["idmap"]["gid"] if row["nsid"] == row["hostid"]]
-            union = ",".join(identity + [f"{new['idmapBase']}-{new['idmapBase'] + new['idmapSize'] - 1}"])
-            bridge = (
-                f"exec 9>{lock}; flock -n 9; "
-                f"incus --force-local project set {project} restricted.idmap.gid={shlex.quote(union)} && "
-                f"incus --force-local --project {project} profile set {old['profile']} "
-                f"raw.idmap={shlex.quote(new['config']['raw.idmap'])}"
-            )
-            result = lib.completed("sh", "-c", bridge)
-            observe("bridge.result", {"returncode": result.returncode, "output": (result.stdout + result.stderr).strip()})
-            check(result.returncode == 0, "the bridge permits both maps and moves the profile")
-            result = lib.completed("systemctl", "restart", "incus-preseed.service", timeout=600)
-            observe("bridge.incus-preseed", unit_state(lib, "incus-preseed.service"))
-            check(result.returncode == 0, "native preseed applies the current declaration after the bridge")
+    check(activation.returncode == 0, "the capability upgrade applies without a temporary project grant")
+    check(lib.completed("systemctl", "is-active", "--quiet", "incus-preseed.service").returncode == 0,
+          "native preseed completed under the lifecycle lock")
     project_config = lib.query_incus(f"/1.0/projects/{project}")["config"]
     check(all(project_config.get(key) == value for key, value in new["projectConfig"].items()),
           "project restrictions equal the current declaration")
@@ -372,6 +354,7 @@ def run_scenario(args) -> None:
             check(result.returncode == 0, "the guest restarts under the current map")
             restarted = time.monotonic()
             lib.wait_for("restarted K3s node", runtime.node_ready, timeout=600)
+            runtime.check_nested_overlay()
             lib.wait_for("sentinel ConfigMap", lambda: runtime.kubectl("get", "configmap", "upgrade-sentinel", "-o", "jsonpath={.data.value}", namespace="default") == "keep", timeout=300)
             ready = time.monotonic()
             time.sleep(3)
@@ -430,6 +413,7 @@ def run_scenario(args) -> None:
         observe("restart_again.result", {"returncode": result.returncode, "output": (result.stdout + result.stderr).strip()[-600:]})
         check(result.returncode == 0, "a second restart starts the guest again")
         lib.wait_for("K3s node after the second restart", runtime.node_ready, timeout=600)
+        runtime.check_nested_overlay()
         check(guest_exec(lib, project, name, "cat", MEDIA_FILE, user=751, group=505).stdout == "media-capability\n",
               "the media file is readable after the second restart")
         check(persistent_copies() == [], "the second start leaves no copy under the persistent store")
@@ -449,6 +433,7 @@ def run_scenario(args) -> None:
             RESULTS["timings"]["replace_command"] = round(time.monotonic() - started, 2)
             check(replace.returncode == 0, f"replacement succeeds after the restart: {(replace.stdout + replace.stderr).strip()[-400:]}")
             lib.wait_for("replacement K3s node", runtime.node_ready, timeout=600)
+            runtime.check_nested_overlay()
             RESULTS["timings"]["replace_until_k3s_ready"] = round(time.monotonic() - started, 2)
             time.sleep(3)
         RESULTS["timings"]["replace_api_outage"] = availability.outage()
@@ -466,6 +451,16 @@ def run_scenario(args) -> None:
               "replacement attaches the staged credentials")
         check(guest_exec(lib, project, name, "stat", "-c", "%F %g %a", render_node).stdout.strip() == "character special file 506 660",
               "the replacement guest receives the render-node grant")
+
+    with lib.phase("create refuses to restart a previously used guest"):
+        lib.run(*incus, "stop", name, "--timeout=120", timeout=180)
+        stopped = lib.instance_query(project, name)
+        retry = helper(lib, args, "create", specs["new"], "--bundle", str(args.bundle))
+        after = lib.instance_query(project, name)
+        check(retry.returncode != 0 and "existing instance is Stopped" in retry.stderr,
+              "create refuses the stopped replacement despite matching provenance")
+        check(after["status"] == "Stopped" and after["config"]["volatile.uuid"] == state["volatile.uuid"]
+              and after["last_used_at"] == stopped["last_used_at"], "create neither starts nor replaces the guest")
 
 
 def main() -> int:
