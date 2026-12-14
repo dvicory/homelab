@@ -23,7 +23,6 @@
         descriptor = builtins.fromJSON hostConfig.environment.etc."homelab/compute.json".text;
         tables = hostConfig.networking.nftables.tables;
         bridge = descriptor.network;
-        veth = descriptor.devices.eth0.host_name;
         bridgeAddress = lib.head (lib.splitString "/" descriptor.networkConfig."ipv4.address");
         guestAddress = descriptor.address;
         hostEntity = config.den.hosts.${system}.${config.den.clusters.prod-home.hostName};
@@ -162,12 +161,16 @@
                     ip link set ${bridge} up
                     ip addr add ${descriptor.networkConfig."ipv4.address"} dev ${bridge}
                     ip netns add guest
-                    ip link add ${veth} type veth peer name veth0 netns guest
-                    ip link set ${veth} master ${bridge} up
+                    ip link add guest-port type veth peer name veth0 netns guest
+                    ip link set guest-port master ${bridge} up
                     ip -n guest link set lo up
                     ip -n guest link set veth0 up
                     ip -n guest addr add ${guestAddress}/24 dev veth0
                     ip -n guest route add default via ${bridgeAddress}
+                    ip netns add peer
+                    ip link add peer-port type veth peer name veth0 netns peer
+                    ip link set peer-port master ${bridge} up
+                    ip -n peer link set veth0 up
                     ip netns add tail
                     ip link add ${tailInterface} type veth peer name veth-tail netns tail
                     ip addr add 100.64.0.1/24 dev ${tailInterface}
@@ -296,6 +299,14 @@
                 host.wait_for_open_port(port)
             host.wait_until_succeeds("printf control | nc -u -w1 127.0.0.1 18080 | grep -qx control")
 
+            # No gateway or static neighbors: this exercises bridge forwarding,
+            # ARP, and the established reply path independently of inet rules.
+            peer_address = str(IPv4Address("${guestAddress}") + 2)
+            host.succeed(f"ip -n peer addr add {peer_address}/24 dev veth0")
+            observed = host.succeed("ip netns exec peer nc -w3 ${guestAddress} ${toString nodePort}").strip()
+            assert observed == peer_address, observed
+            host.fail("ip netns exec peer nc -z -w2 ${guestAddress} 8443")
+
             # Both production ingress interfaces retain DNAT and client source.
             for machine, prefix, address, source in (
                 (client, "", "192.168.55.1", "192.168.55.10"),
@@ -357,8 +368,9 @@
             client.succeed('ssh-keygen -q -t ed25519 -N "" -f /root/recovery')
             public_key = client.succeed("cat /root/recovery.pub").strip()
             host.succeed("install -d -m 0700 /root/.ssh; printf '%s\\n' " + shlex.quote(public_key) + " > /root/.ssh/authorized_keys")
-            ssh = "ssh -i /root/recovery -o ConnectTimeout=3 -o StrictHostKeyChecking=accept-new -o BatchMode=yes root@192.168.55.1 "
-            recovered = client.succeed(ssh + shlex.quote("incus --force-local query /1.0"))
+            # The driver sends its exit-status query on stdin after stdout closes.
+            ssh = "ssh -n -i /root/recovery -o ConnectTimeout=3 -o StrictHostKeyChecking=accept-new -o BatchMode=yes root@192.168.55.1 "
+            recovered = client.succeed(ssh + shlex.quote("incus --force-local query /1.0"), timeout=15)
             assert json.loads(recovered)["api_version"] == "1.0", recovered
 
           '';

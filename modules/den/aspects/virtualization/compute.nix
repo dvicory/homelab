@@ -298,12 +298,6 @@ in
           inherit (cfg) idmapBase idmapSize;
           inherit capabilityGids;
         };
-        # An identity-mapped capability host ID must live outside the ordinary
-        # host range, or the same host ID would be claimed twice.
-        overlappingCapabilities = builtins.filter (
-          hostId: hostId >= cfg.idmapBase && hostId < cfg.idmapBase + cfg.idmapSize
-        ) idmapPlan.identityHostIds;
-        capabilitySubGidRanges = builtins.filter (entry: entry != null) idmapPlan.subordinateGidRanges;
         instanceConfig =
           assert lib.assertMsg (unknownCapabilities == [ ])
             "Declared storage capabilities are not fleet groups: ${lib.concatStringsSep ", " unknownCapabilities}";
@@ -311,12 +305,11 @@ in
             "Storage capabilities must be POSIX groups with a GID between 1 and idmapSize: ${lib.concatStringsSep ", " invalidCapabilities}";
           assert lib.assertMsg capabilityNamesUnique "Storage capability names must be unique.";
           assert lib.assertMsg capabilityGidsUnique "Storage capabilities resolve to the same GID.";
-          assert lib.assertMsg (overlappingCapabilities == [ ])
-            "A capability host ID overlaps the ordinary subordinate range: ${lib.concatStringsSep ", " (map toString overlappingCapabilities)}";
           assert lib.assertMsg (
             !(cfg.instanceConfig ? "raw.idmap")
           ) "raw.idmap is derived from storageCapabilities and must not be declared directly on the instance";
-          cfg.instanceConfig // { "raw.idmap" = idmapPlan.rawIdmap; };
+          cfg.instanceConfig
+          // lib.optionalAttrs (capabilityGids != [ ]) { "raw.idmap" = idmapPlan.rawIdmap; };
         baseDevices = lib.mapAttrs (_: entry: removeAttrs entry [ "requiredPath" ]) cfg.devices;
         requiredDeviceEntries = lib.filterAttrs (
           _: entry:
@@ -383,12 +376,10 @@ in
           restricted = "true";
           "restricted.containers.interception" = "block";
           "restricted.containers.lowlevel" = "block";
-          # Incus classifies security.idmap.base/size as unrestricted low-level
-          # config. A range-limited raw.idmap keeps raw LXC/AppArmor blocked.
-          "restricted.idmap.uid" = idmapPlan.permittedHostUidRanges;
-          "restricted.idmap.gid" = idmapPlan.permittedHostGidRanges;
+          ${if capabilityGids == [ ] then null else "restricted.idmap.gid"} =
+            idmapPlan.permittedHostGidRanges;
           "restricted.containers.nesting" = "allow";
-          "restricted.containers.privilege" = "unprivileged";
+          "restricted.containers.privilege" = "isolated";
           "restricted.devices.disk" = "allow";
           "restricted.devices.disk.paths" = lib.concatStringsSep "," (
             lib.unique (
@@ -531,10 +522,12 @@ in
       in
       {
         environment.systemPackages = [ computeRuntime ];
-        # The kernel's setuid helpers refuse to build a map containing host IDs
-        # the caller has no subordinate range for, so a crossing capability needs
-        # its own line here — narrow, one ID per capability, not a band.
-        users.users.root.subGidRanges = capabilitySubGidRanges;
+        # Replace the Incus module's billion-ID default, rather than appending
+        # a second range that the daemon would not use for its first allocation.
+        users.users.root = {
+          subUidRanges = lib.mkForce idmapPlan.subordinateUidRanges;
+          subGidRanges = lib.mkForce idmapPlan.subordinateGidRanges;
+        };
         virtualisation.incus.preseed = preseed;
         # Keep the read-only adoption check and any native preseed in one
         # lifecycle lock; a conflict therefore aborts before preseed mutation.
@@ -639,11 +632,14 @@ in
           content = ''
             chain forward {
               type filter hook forward priority -50; policy accept;
-              oifname "${cfg.devices.eth0.host_name}" ct state { established, related } accept
+              # Incus names the ports. Match their dedicated bridge and allow
+              # address resolution in both directions before filtering traffic.
+              meta obrname "${cfg.network}" arp operation { request, reply } accept
+              meta obrname "${cfg.network}" ct state { established, related } accept
               ${lib.optionalString directIngress ''
-                oifname "${cfg.devices.eth0.host_name}" ip daddr ${cfg.address} tcp dport ${toString ingressNodePort} accept
+                meta obrname "${cfg.network}" ip daddr ${cfg.address} tcp dport ${toString ingressNodePort} accept
               ''}
-              oifname "${cfg.devices.eth0.host_name}" drop
+              meta obrname "${cfg.network}" drop
             }
           '';
         };

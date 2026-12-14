@@ -176,7 +176,7 @@ func run(argv []string) error {
 		fmt.Println()
 		return nil
 	}
-	instance, err := inspectEnvelope(server, projectServer, spec)
+	instance, err := inspectEnvelope(server, projectServer, spec, args.operation == "create")
 	if err != nil {
 		return err
 	}
@@ -202,29 +202,44 @@ func run(argv []string) error {
 	if args.operation == "replace" && instance == nil {
 		return errors.New("instance is absent; use create with a declared bundle")
 	}
-	oldReference := ""
-	if instance != nil {
-		oldReference = instance.Config["user.homelab.bundle"]
-	}
+	var fingerprint string
 	if args.operation == "create" && instance != nil {
+		oldReference := instance.Config["user.homelab.bundle"]
 		if oldReference == "" {
 			return errors.New("existing instance has unknown image provenance; use replace")
 		}
 		if selected != oldReference {
 			return errors.New("creation cannot update an existing instance; use replace")
 		}
-		fmt.Printf("%s/%s already exists and conforms; its root was preserved.\n", spec.Project, spec.Instance)
-		return nil
+		if !pendingFirstStart(instance) {
+			if instance.Status != "Running" {
+				return fmt.Errorf("existing instance is %s; create will not start a previously used guest", instance.Status)
+			}
+			if err := waitReady(projectServer, spec.Instance); err != nil {
+				return err
+			}
+			fmt.Printf("%s/%s already exists and conforms; its root was preserved.\n", spec.Project, spec.Instance)
+			return nil
+		}
+		fingerprint, err = imageFingerprint(selected)
+		if err != nil {
+			return err
+		}
+		if instance.Config["volatile.base_image"] != fingerprint {
+			return errors.New("initialized instance has a different base image; refusing first start")
+		}
+		err = startInstance(projectServer, spec)
+	} else {
+		if err := retainBundle(spec, selected); err != nil {
+			return err
+		}
+		fingerprint, err = importImage(projectServer, selected)
+		if err != nil {
+			return err
+		}
+		err = lifecycle(projectServer, spec, instance, selected, fingerprint)
 	}
-
-	if err := retainBundle(spec, selected); err != nil {
-		return err
-	}
-	fingerprint, err := importImage(projectServer, selected)
 	if err != nil {
-		return err
-	}
-	if err := lifecycle(projectServer, spec, instance, selected, fingerprint); err != nil {
 		if !errors.Is(err, incusops.ErrUnknownOutcome) {
 			if cleanupErr := stopIfRunning(projectServer, spec.Instance); cleanupErr != nil {
 				fmt.Fprintf(os.Stderr, "compute-guest: failed to stop guest after lifecycle error: %v\n", cleanupErr)
@@ -333,7 +348,7 @@ func loadDescriptor(path string) (descriptorData, error) {
 	return descriptorData{spec: spec, raw: raw}, nil
 }
 
-func inspectEnvelope(server, projectServer incus.InstanceServer, spec descriptor) (*api.Instance, error) {
+func inspectEnvelope(server, projectServer incus.InstanceServer, spec descriptor, creating bool) (*api.Instance, error) {
 	missing, err := checkPreseed(server, spec)
 	if err != nil {
 		return nil, err
@@ -348,7 +363,7 @@ func inspectEnvelope(server, projectServer incus.InstanceServer, spec descriptor
 	if err := checkInstance(spec, instance); err != nil {
 		return nil, err
 	}
-	if err := checkIDMap(server, spec, instance); err != nil {
+	if err := checkIDMap(server, spec, instance, creating); err != nil {
 		return nil, err
 	}
 	if err := checkRequiredPaths(spec); err != nil {
@@ -488,32 +503,82 @@ func checkIdentity(spec descriptor) error {
 	return nil
 }
 
-func checkIDMap(server incus.InstanceServer, spec descriptor, instance *api.Instance) error {
+func pendingFirstStart(instance *api.Instance) bool {
+	// Incus initializes last_use_date to the Unix epoch, not Go's zero time.
+	_, local := instance.Config["volatile.idmap.current"]
+	_, expanded := instance.ExpandedConfig["volatile.idmap.current"]
+	return instance.Status == "Stopped" && instance.LastUsedAt.Equal(time.Unix(0, 0)) && !local && !expanded
+}
+
+func checkInstanceIDMap(instance *api.Instance, required string, expectedUID, expectedGID []idRange) error {
+	for _, key := range []string{"volatile.idmap.current", "volatile.idmap.next"} {
+		raw, local := instance.Config[key]
+		expanded, present := instance.ExpandedConfig[key]
+		if !local && !present && key != required {
+			continue
+		}
+		if local && present && raw != expanded {
+			return fmt.Errorf("conflicting %s; refusing mutation", key)
+		}
+		if !local {
+			// Incus reads next from local config, not the profile, at start.
+			if key == "volatile.idmap.next" {
+				return fmt.Errorf("missing local %s; refusing mutation", key)
+			}
+			raw = expanded
+		}
+		uid, gid, err := parseEffectiveIDMap(raw)
+		if err != nil {
+			return fmt.Errorf("instance has no valid effective ID map; refusing mutation (%s): %w", key, err)
+		}
+		if !reflect.DeepEqual(uid, expectedUID) || !reflect.DeepEqual(gid, expectedGID) {
+			return fmt.Errorf("instance has incompatible effective ID map; refusing mutation (%s)", key)
+		}
+	}
+	return nil
+}
+
+func checkIsolatedRange(allocations []subordinateAllocation, spec descriptor, desired []idRange) error {
+	// Incus reserves the first 65536 IDs of its first POSIX-sized range.
+	const reserved = 65536
+	found := false
+	for _, allocation := range allocations {
+		if allocation.owner != "root" {
+			candidate := idRange{hostid: allocation.base, rangeN: allocation.count}
+			if overlapsAnyHostRange(candidate, desired) ||
+				(allocation.base < spec.IDMapBase+spec.IDMapSize && allocation.base+allocation.count > spec.IDMapBase-reserved) {
+				return errors.New("declared ID map overlaps another owner")
+			}
+			continue
+		}
+		if !found && allocation.count >= reserved {
+			if allocation.base != spec.IDMapBase-reserved || allocation.count-reserved < spec.IDMapSize {
+				return errors.New("first root subordinate range cannot allocate the declared isolated ID map")
+			}
+			found = true
+		}
+	}
+	if !found {
+		return errors.New("no POSIX-sized root subordinate range")
+	}
+	return nil
+}
+
+func checkIDMap(server incus.InstanceServer, spec descriptor, instance *api.Instance, creating bool) error {
 	if spec.IDMapBase <= 0 || spec.IDMapSize <= 0 || spec.IDMapBase > int64(^uint64(0)>>1)-spec.IDMapSize {
 		return errors.New("Nix descriptor has an invalid ID map")
 	}
-	expectedUID, err := desiredIDMap(spec, "uid")
-	if err != nil {
-		return err
-	}
-	expectedGID, err := desiredIDMap(spec, "gid")
-	if err != nil {
-		return err
+	expectedUID, expectedGID := desiredIDMap(spec, "uid"), desiredIDMap(spec, "gid")
+	if len(expectedUID) == 0 || len(expectedGID) == 0 {
+		return errors.New("Nix descriptor carries no expected ID map")
 	}
 	if instance != nil {
-		raw, ok := instance.Config["volatile.idmap.current"]
-		if !ok {
-			raw, ok = instance.ExpandedConfig["volatile.idmap.current"]
+		required := "volatile.idmap.current"
+		if creating && pendingFirstStart(instance) {
+			required = "volatile.idmap.next"
 		}
-		if !ok || raw == "" {
-			return errors.New("existing instance has no valid effective ID map; refusing mutation")
-		}
-		uidRanges, gidRanges, err := parseEffectiveIDMap(raw)
-		if err != nil {
-			return fmt.Errorf("existing instance has no valid effective ID map; refusing mutation: %w", err)
-		}
-		if !reflect.DeepEqual(uidRanges, expectedUID) || !reflect.DeepEqual(gidRanges, expectedGID) {
-			return errors.New("existing instance has incompatible effective ID map; refusing mutation")
+		if err := checkInstanceIDMap(instance, required, expectedUID, expectedGID); err != nil {
+			return err
 		}
 	}
 
@@ -538,14 +603,8 @@ func checkIDMap(server incus.InstanceServer, spec descriptor, instance *api.Inst
 				return fmt.Errorf("root lacks subordinate coverage for host IDs %d-%d in %s", row.hostid, row.hostid+row.rangeN-1, allocationPath)
 			}
 		}
-		for _, allocation := range allocations {
-			if allocation.owner == "root" {
-				continue
-			}
-			candidate := idRange{hostid: allocation.base, rangeN: allocation.count}
-			if overlapsAnyHostRange(candidate, desired) {
-				return fmt.Errorf("declared ID map overlaps another owner in %s", allocationPath)
-			}
+		if err := checkIsolatedRange(allocations, spec, desired); err != nil {
+			return fmt.Errorf("%s: %w", allocationPath, err)
 		}
 	}
 
@@ -687,17 +746,14 @@ func parseAllIDMapRows(raw string) ([]idRange, error) {
 	return rows, nil
 }
 
-func desiredIDMap(spec descriptor, kind string) ([]idRange, error) {
+func desiredIDMap(spec descriptor, kind string) []idRange {
 	rows := spec.IDMap[kind]
-	if len(rows) == 0 {
-		return nil, errors.New("Nix descriptor carries no expected ID map")
-	}
 	result := make([]idRange, 0, len(rows))
 	for _, row := range rows {
 		result = append(result, idRange{nsid: row.NSID, hostid: row.HostID, rangeN: row.Range})
 	}
 	sort.Slice(result, func(i, j int) bool { return lessIDRange(result[i], result[j]) })
-	return result, nil
+	return result
 }
 
 func lessIDRange(left, right idRange) bool {
@@ -835,7 +891,7 @@ func retainBundle(spec descriptor, bundle string) error {
 	return err
 }
 
-func importImage(server incus.InstanceServer, bundle string) (string, error) {
+func imageFingerprint(bundle string) (string, error) {
 	digest := sha256.New()
 	for _, member := range []string{"metadata.tar.xz", "rootfs.tar.xz"} {
 		file, err := os.Open(filepath.Join(bundle, member))
@@ -851,7 +907,14 @@ func importImage(server incus.InstanceServer, bundle string) (string, error) {
 			return "", fmt.Errorf("close image member %s: %w", member, closeErr)
 		}
 	}
-	fingerprint := hex.EncodeToString(digest.Sum(nil))
+	return hex.EncodeToString(digest.Sum(nil)), nil
+}
+
+func importImage(server incus.InstanceServer, bundle string) (string, error) {
+	fingerprint, err := imageFingerprint(bundle)
+	if err != nil {
+		return "", err
+	}
 	images, err := server.GetImages()
 	if err != nil {
 		return "", fmt.Errorf("inspect Incus images: %w", err)
@@ -931,7 +994,18 @@ func lifecycle(projectServer incus.InstanceServer, spec descriptor, instance *ap
 		return err
 	}
 
-	op, err = projectServer.UpdateInstanceState(spec.Instance, api.InstanceStatePut{Action: "start"}, "")
+	created, _, err := projectServer.GetInstance(spec.Instance)
+	if err != nil {
+		return fmt.Errorf("inspect initialized instance: %w; retry create with the same bundle", err)
+	}
+	if err := checkInstanceIDMap(created, "volatile.idmap.next", desiredIDMap(spec, "uid"), desiredIDMap(spec, "gid")); err != nil {
+		return err
+	}
+	return startInstance(projectServer, spec)
+}
+
+func startInstance(projectServer incus.InstanceServer, spec descriptor) error {
+	op, err := projectServer.UpdateInstanceState(spec.Instance, api.InstanceStatePut{Action: "start"}, "")
 	if err != nil {
 		return fmt.Errorf("start instance: %w", err)
 	}
@@ -1021,7 +1095,7 @@ func waitReady(server incus.InstanceServer, name string) error {
 	if lastErr == nil {
 		lastErr = errors.New("readiness probes did not complete")
 	}
-	return fmt.Errorf("readiness failed at %s: %w; the guest was stopped and retained inputs were not removed", layer, lastErr)
+	return fmt.Errorf("readiness failed at %s: %w", layer, lastErr)
 }
 
 func sleepReadiness(deadline time.Time) {

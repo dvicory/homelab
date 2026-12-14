@@ -10,7 +10,6 @@ let
   idmap = import ../den/aspects/virtualization/_idmap.nix { inherit lib; };
   base = 1000000;
   size = 65536;
-  last = base + size - 1;
   planFor =
     capabilityGids:
     idmap.plan {
@@ -29,9 +28,7 @@ let
 
   fixtures = {
     "no-capability-rows" = none.uid == [ (row 0 base size) ] && none.gid == [ (row 0 base size) ];
-    "no-capability-raw" =
-      none.rawIdmap
-      == "uid ${toString base}-${toString last} 0-${toString (size - 1)}\ngid ${toString base}-${toString last} 0-${toString (size - 1)}";
+    "no-capability-raw" = none.rawIdmap == "" && none.permittedHostGidRanges == "";
     "one-capability-rows" =
       one.gid == [
         (row 0 base 505)
@@ -44,18 +41,14 @@ let
       && one.hostGid 504 == base + 504
       && one.hostGid 505 == 505
       && one.hostGid 506 == base + 506;
-    "one-capability-raw" =
-      one.rawIdmap
-      == "uid ${toString base}-${toString last} 0-${toString (size - 1)}\ngid ${toString base}-${toString (base + 504)} 0-504\ngid 505 505\ngid ${toString (base + 506)}-${toString last} 506-${toString (size - 1)}";
-    "one-capability-project-ranges" =
-      one.permittedHostGidRanges
-      == "${toString base}-${toString (base + 504)},505,${toString (base + 506)}-${toString last}"
-      && one.permittedHostUidRanges == "${toString base}-${toString last}";
+    "one-capability-raw" = one.rawIdmap == "gid 505 505" && one.permittedHostGidRanges == "505";
+    "multiple-grants" =
+      two.rawIdmap == "gid 505 505\ngid 600 600" && two.permittedHostGidRanges == "505,600";
     "one-capability-subordinate" =
       one.subordinateGidRanges == [
         {
-          startGid = base;
-          count = size;
+          startGid = 934464;
+          count = 131072;
         }
         {
           startGid = 505;

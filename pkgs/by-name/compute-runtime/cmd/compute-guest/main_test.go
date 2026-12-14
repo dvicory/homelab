@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/lxc/incus/v7/shared/api"
 )
@@ -25,6 +26,84 @@ func TestEffectiveIDMap(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			if _, _, err := parseEffectiveIDMap(raw); err == nil {
 				t.Fatal("invalid effective mapping must refuse lifecycle mutation")
+			}
+		})
+	}
+}
+
+func TestInstanceIDMap(t *testing.T) {
+	const current, next = "volatile.idmap.current", "volatile.idmap.next"
+	const exact = `[
+		{"Isuid":true,"Isgid":false,"Nsid":0,"Hostid":1000000,"Maprange":65536},
+		{"Isuid":false,"Isgid":true,"Nsid":505,"Hostid":505,"Maprange":1},
+		{"Isuid":false,"Isgid":true,"Nsid":0,"Hostid":1000000,"Maprange":505},
+		{"Isuid":false,"Isgid":true,"Nsid":506,"Hostid":1000506,"Maprange":65030}]`
+	const contiguous = `[{"Isuid":true,"Isgid":true,"Nsid":0,"Hostid":1000000,"Maprange":65536}]`
+	uid := []idRange{{0, 1000000, 65536}}
+	gid := []idRange{{0, 1000000, 505}, {505, 505, 1}, {506, 1000506, 65030}}
+	for _, tc := range []struct {
+		name, required  string
+		local, expanded api.ConfigMap
+		valid           bool
+	}{
+		{"initialized", next, api.ConfigMap{next: exact}, api.ConfigMap{next: exact}, true},
+		{"current cannot substitute", next, api.ConfigMap{current: exact}, nil, false},
+		{"expanded only", next, nil, api.ConfigMap{next: exact}, false},
+		{"malformed", next, api.ConfigMap{next: "{"}, nil, false},
+		{"missing capability", next, api.ConfigMap{next: contiguous}, nil, false},
+		{"conflicting next", next, api.ConfigMap{next: exact}, api.ConfigMap{next: contiguous}, false},
+		{"conflicting current", next, api.ConfigMap{next: exact, current: contiguous}, nil, false},
+		{"existing", current, nil, api.ConfigMap{current: exact}, true},
+		{"next cannot substitute", current, api.ConfigMap{next: exact}, nil, false},
+		{"pending drift", current, api.ConfigMap{current: exact, next: contiguous}, nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			instance := &api.Instance{InstancePut: api.InstancePut{Config: tc.local}, ExpandedConfig: tc.expanded}
+			if err := checkInstanceIDMap(instance, tc.required, uid, gid); (err == nil) != tc.valid {
+				t.Fatalf("valid=%v err=%v", tc.valid, err)
+			}
+		})
+	}
+}
+
+func TestPendingFirstStart(t *testing.T) {
+	epoch := time.Unix(0, 0)
+	if !pendingFirstStart(&api.Instance{Status: "Stopped", LastUsedAt: epoch}) {
+		t.Fatal("initialized instance cannot resume")
+	}
+	for _, instance := range []api.Instance{
+		{Status: "Running", LastUsedAt: epoch},
+		{Status: "Stopped", LastUsedAt: time.Unix(1, 0)},
+		{Status: "Stopped"},
+		{Status: "Stopped", LastUsedAt: epoch, InstancePut: api.InstancePut{Config: api.ConfigMap{"volatile.idmap.current": ""}}},
+		{Status: "Stopped", LastUsedAt: epoch, ExpandedConfig: api.ConfigMap{"volatile.idmap.current": "[]"}},
+	} {
+		if pendingFirstStart(&instance) {
+			t.Fatalf("unsafe first start accepted: %+v", instance)
+		}
+	}
+}
+
+func TestIsolatedRange(t *testing.T) {
+	spec := descriptor{IDMapBase: 1000000, IDMapSize: 65536}
+	root := subordinateAllocation{"root", 934464, 131072}
+	group := subordinateAllocation{"root", 505, 1}
+	desired := []idRange{{505, 505, 1}}
+	if err := checkIsolatedRange([]subordinateAllocation{group, root}, spec, desired); err != nil {
+		t.Fatal(err)
+	}
+	for name, rows := range map[string][]subordinateAllocation{
+		"singleton only":     {group},
+		"wrong first range":  {{"root", 100000, 65536}, root},
+		"no reserved space":  {{"root", 1000000, 65536}},
+		"too small":          {{"root", 934464, 131071}},
+		"reserved overlap":   {root, {"other", 934464, 1}},
+		"mapped overlap":     {root, {"other", 1000000, 1}},
+		"capability overlap": {root, group, {"other", 505, 1}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := checkIsolatedRange(rows, spec, desired); err == nil {
+				t.Fatal("unsafe allocation allowed before replacement")
 			}
 		})
 	}
