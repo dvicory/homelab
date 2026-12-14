@@ -156,6 +156,8 @@ in
         and the current run must observe the same runner image, kernel and
         Docker version. Otherwise CI runs the affected work. Required CI checks
         each result against its source and checks the combined Kubernetes reports.
+        CI retains handoff artifacts for 30 days so failed jobs can use the
+        original plan. This does not extend the 24-hour window for new plans.
 
         Main and manual runs execute native applications afresh. Nightly CI
         builds checks and VMs on clean workers using only cache.nixos.org for
@@ -182,7 +184,7 @@ in
         and a separate qualification. To run qualification without publishing:
 
         ```sh
-        gh workflow run ci.yml --ref "$REF" -f check=rewind-heartbeat
+        gh workflow run ci.yml --ref "$REF" -f check=rewind-heartbeat -f system=x86_64-linux
         ```
 
         In the Actions run, inspect the first failing job and its evidence
