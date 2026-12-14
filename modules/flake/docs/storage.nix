@@ -192,6 +192,11 @@ in
         boot files and pre-unlock credentials, stop and establish which copy is
         current before running the installer.
 
+        Before changing remote unlock, run
+        `nix build .#checks.x86_64-linux.root-esp-mirror` on a KVM builder.
+        It exercises single-disk and offline console recovery, not live
+        Tailscale access.
+
         Switching a running host to the mirrored layout remounts `/boot`.
         Before relying on redundancy, obtain authorization for a maintenance
         window and verify that firmware can select either physical ESP and that
