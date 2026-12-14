@@ -117,6 +117,20 @@
             pull_case([throttled, ""], None, [2])
             pull_case(["unauthorized"], "image pull failed", [])
             pull_case([throttled] * 4, "still throttling", [2, 8, 20])
+            connected = acceptance["connected_to_api"]
+            endpoint = "radarr.media.svc:7878"
+            assert connected("sl local_address rem_address st\n0: 0100007F:C002 0200007F:1EC6 01", endpoint)
+            assert not connected("0: 0100007F:1EC6 0200007F:C002 01\n1: 0100007F:C002 0200007F:1EC6 06", endpoint)
+            refusal = acceptance["require_sab_refusal"]
+            refusal("ERROR Failed to update download client SABnzbd: 400 Bad Request")
+            for output in ("ERROR failed to create Git index.lock", "ERROR download client SABnzbd: 500",
+                           "ERROR 400 Bad Request\nunrelated download client SABnzbd"):
+                try:
+                    refusal(output)
+                except AssertionError as error:
+                    assert output not in str(error)
+                else:
+                    raise AssertionError("unrelated failure satisfied the SAB credential refusal")
             require_exit = acceptance["require_application_exit"]
             require_exit(0, False, "successful producer")
             require_exit(1, True, "refusing producer")
