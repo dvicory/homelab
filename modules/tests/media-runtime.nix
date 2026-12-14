@@ -98,6 +98,25 @@
             python - ${./media-live-acceptance.py} <<'PY'
             import contextlib, io, re, runpy, subprocess, sys
             acceptance = runpy.run_path(sys.argv[1])
+            # Replay the registry's pull-only failures, never a failed container.
+            from unittest.mock import patch
+            image = "example.invalid/app@sha256:" + "a" * 64
+            def pull_case(errors, expected, delays):
+                missing = subprocess.CompletedProcess(["docker", "image", "inspect"], 1)
+                pulls = [subprocess.CompletedProcess(["docker", "pull"], int(bool(e)), stderr=e) for e in errors]
+                with patch("subprocess.run", side_effect=[missing, *pulls]) as run, patch("time.sleep") as pause:
+                    try:
+                        acceptance["ensure_image"](("docker",), {}, image, "linux/amd64")
+                    except AssertionError as error:
+                        assert expected and expected in str(error)
+                    else:
+                        assert not expected
+                    assert [call.args[0][1] for call in run.call_args_list] == ["image"] + ["pull"] * len(errors)
+                    assert [call.args[0] for call in pause.call_args_list] == delays
+            throttled = "download failed after attempts=1: toomanyrequests: retry-after: 110.566µs"
+            pull_case([throttled, ""], None, [2])
+            pull_case(["unauthorized"], "image pull failed", [])
+            pull_case([throttled] * 4, "still throttling", [2, 8, 20])
             require_exit = acceptance["require_application_exit"]
             require_exit(0, False, "successful producer")
             require_exit(1, True, "refusing producer")
