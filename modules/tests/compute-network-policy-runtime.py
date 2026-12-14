@@ -19,7 +19,7 @@ guest restart (every Pod gets a new address), it checks the representative
 boundaries, a new Pod's first connection, the enforcer's health and metrics,
 that no kube-router rule is left, that neither K3s's controller nor
 kube-proxy reports a failed restore and that kube-proxy's tables fit the
-buffer. On the migrated boot it also kills the enforcer, requires an observed
+buffer. On both boots it also kills the enforcer twice, requires an observed
 caller refusal in the kill-to-ready timestamp window and a fresh successful
 connection after readiness. It also checks NET_ADMIN-only effective capabilities,
 render-node visibility and mknod refusal under the declared security context,
@@ -61,8 +61,10 @@ RESTORE_FAILURES = re.compile(
     r"Aborting sync|Failed to run iptables-restore|Failed to execute iptables-restore|nftables sync failed"
     r"|Message too long")
 KUBE_ROUTER = re.compile(r"KUBE-ROUTER|KUBE-POD-FW|KUBE-NWPLCY")
-POD_CHAIN = re.compile(
-    r"^-A KUBE-ROUTER-FORWARD -d (?P<ip>[0-9.]+)/32 .*destined to POD name:(?P<name>\S+) namespace: (?P<namespace>\S+) ")
+POD_JUMP = re.compile(
+    r'^-A KUBE-ROUTER-FORWARD -d ([0-9.]+)/32 -m comment --comment "(\S+) in" -j (KUBE-POD-FW-\S+)$', re.M)
+POD_REJECT = re.compile(
+    r'^-A (KUBE-POD-FW-\S+) .*--comment "(\S+) reject" .* -j REJECT\b', re.M)
 ENFORCER = ("kube-system", "kube-network-policies")
 WATCH = ("for tool in wget date sleep setsid; do command -v \"$tool\" >/dev/null || exit 127; done; "
          "setsid sh -c 'while :; do wget -q -T 2 -O /dev/null http://{address}:{port}/ 2>/dev/null; "
@@ -88,6 +90,14 @@ def iov_bytes(line: str) -> int:
     return sum(map(int, re.findall(r"iov_len=(\d+)", line)))
 
 
+def missing_pod_rules(saved: str, selected: dict[tuple[str, str], str]) -> list[str]:
+    # A jump to another Pod's chain is not coverage for this Pod.
+    rejects = set(POD_REJECT.findall(saved))
+    covered = {(pod, ip) for ip, pod, chain in POD_JUMP.findall(saved) if (chain, pod) in rejects}
+    return sorted(f"{ns}/{name}@{ip}" for (ns, name), ip in selected.items()
+                  if (f"{ns}/{name}", ip) not in covered)
+
+
 def check_recovery(check, admitted, refused, recovered, label, crash_window=None) -> None:
     check(bool(admitted), f"{label}: the caller watcher recorded connections")
     if crash_window is not None:
@@ -108,6 +118,14 @@ def self_check() -> None:
     def check(condition, message):
         if not condition:
             raise AssertionError(message)
+
+    selected = {("media", "radarr"): "10.42.0.7"}
+    jump = '-A KUBE-ROUTER-FORWARD -d 10.42.0.7/32 -m comment --comment "media/radarr in" -j KUBE-POD-FW-A'
+    reject = '-A KUBE-POD-FW-A -m comment --comment "media/radarr reject" -m mark ! --mark 0x10000/0x10000 -j REJECT'
+    check(not missing_pod_rules(f"{jump}\n{reject}", selected), "valid Pod firewall not recognized")
+    for wrong in ("", jump.replace(".7/", ".8/"), jump.replace("FW-A", "FW-B"), jump.replace("media/", "other/")):
+        check(missing_pod_rules(f"{wrong}\n{reject}", selected) == ["media/radarr@10.42.0.7"],
+              "missing or mismatched Pod firewall accepted")
 
     class CrashGuest:
         def __init__(self, admitted, refused, recovered):
@@ -256,15 +274,6 @@ class Guest:
             if (key[1] in self.plan["selected"] and names.get(key[1]) == key[0])
             or (key[0] == filler["namespace"] and key[1].startswith(filler["name"] + "-"))
         }
-
-    def router_chains_missing(self) -> list[str]:
-        chains = {}
-        for line in self.iptables("iptables-save -t filter").splitlines():
-            match = POD_CHAIN.match(line)
-            if match:
-                chains[(match["namespace"], match["name"])] = match["ip"]
-        return sorted(f"{ns}/{name}@{ip}" for (ns, name), ip in self.selected_pods().items()
-                      if chains.get((ns, name)) != ip)
 
     def router_rules(self) -> int:
         saved = self.iptables("iptables-save; ip6tables-save")
@@ -503,7 +512,16 @@ def migrate(lib, guest: Guest, args) -> None:
     """From K3s's embedded controller to the committed enforcer, in the
     runbook's order, with a refused Pod probing throughout."""
     runtime = guest.runtime
-    guest.wait_ready("embedded controller", lambda: not guest.router_chains_missing(), timeout=900)
+    def router_ready():
+        selected = guest.selected_pods()
+        if not selected:
+            raise AssertionError("no Pods selected by policy")
+        missing = missing_pod_rules(guest.iptables("iptables-save -t filter"), selected)
+        if missing:
+            raise AssertionError(f"{len(missing)} missing or mismatched Pod firewall jumps: {missing[:5]}")
+        return True
+
+    guest.wait_ready("embedded controller and per-Pod firewall jumps", router_ready)
     observe("migration.before", {"router_rules": guest.router_rules(), "pods": len(guest.active())})
     lib.check(not guest.reaches("stranger", "radarr", 7878), "before migration: kube-router refuses the stranger")
     stranger = guest.watch_start("stranger", "radarr", 7878)
@@ -662,7 +680,7 @@ def capture_enforce_failure(guest: Guest, label: str) -> None:
     capture("iptables.filter", "sh", "-c", tools + "iptables-save -t filter")
 
 
-def crash(lib, guest: Guest) -> None:
+def crash(lib, guest: Guest, label: str = "crash") -> None:
     """Kill the enforcer twice, observe caller refusal in the kill-to-ready
     timestamp window and stranger denial, then require fresh caller recovery.
 
@@ -691,7 +709,7 @@ def crash(lib, guest: Guest) -> None:
     refused = guest.watch_read("stranger", stranger)
     after_kill = [state for at, state in admitted if at >= killed]
     crash_window = [state for at, state in admitted if killed <= at <= ready]
-    observe("crash", {"caller_after_kill": {s: after_kill.count(s) for s in ("reached", "refused")},
+    observe(label, {"caller_after_kill": {s: after_kill.count(s) for s in ("reached", "refused")},
                       "caller_kill_to_ready": {s: crash_window.count(s) for s in ("reached", "refused")},
                       "stranger": {s: sum(1 for _, x in refused if x == s) for s in ("reached", "refused")},
                       "first_kill": killed, "second_kill": killed_again, "ready_observed": ready,
@@ -705,10 +723,10 @@ def crash(lib, guest: Guest) -> None:
                       "recovery": {"started": recovery_started, "completed": recovery_completed, "reached": recovered},
                       "restarts": guest.enforcer()["restarts"] - before})
     try:
-        check_recovery(lib.check, admitted, refused, recovered, "crash", (killed, ready))
+        check_recovery(lib.check, admitted, refused, recovered, label, (killed, ready))
     except AssertionError:
         try:
-            capture_enforce_failure(guest, "crash")
+            capture_enforce_failure(guest, label)
         except Exception:
             pass  # A secondary capture error must not replace the oracle failure.
         raise
@@ -835,6 +853,7 @@ def run_scenario(args) -> None:
     workspace = Path(tempfile.mkdtemp(prefix="network-policy-"))
     with lib.phase("create the compute guest"):
         runtime = create_guest(lib, args, workspace)
+        observe("guest.rootfs", runtime.check_rootfs())
     guest = Guest(lib, runtime, args.inputs, workspace)
     # Enforcement must work at the kernel's default buffer, not at a tuned one.
     lib.check(args.kernel_default_wmem == KERNEL_DEFAULT and int(WMEM.read_text()) == KERNEL_DEFAULT,
@@ -887,6 +906,8 @@ def run_scenario(args) -> None:
         # The restart drops the pre-change unit: this is the guest as the
         # bundle declares it, kube-proxy in nftables mode.
         enforce(lib, guest, "restarted", restarted, expect_nftables=True)
+    with lib.phase("enforcer crash after nftables restart"):
+        crash(lib, guest, "nftables-crash")
 
 
 def main() -> int:
