@@ -63,7 +63,7 @@
       };
     in
     {
-      checks.prod-home-manifests-schema = pkgs.runCommandLocal "prod-home-manifests-schema" { } ''
+      checks.prod-home-manifests-schema = pkgs.runCommand "prod-home-manifests-schema" { } ''
         mkdir -p "$out"
         ${lib.getExe runner} ${manifests} ${schemas} "$out/report.json"
         ${python}/bin/python ${./_kubernetes-schema-mutations.py} \

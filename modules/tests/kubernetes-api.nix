@@ -7,7 +7,7 @@
 }:
 {
   perSystem =
-    { pkgs, ... }:
+    { pkgs, system, ... }:
     let
       # Container contents execute as x86_64-linux, never from host/store binds.
       # Non-target frontends explicitly materialize them with a Linux builder;
@@ -52,6 +52,39 @@
           };
       imageReference = image: image.imageReference or "${image.imageName}:${image.imageTag}";
       helperPaths = lib.concatMap (fixture: fixture.settings.paths or [ ]) fixtureList;
+      # Keep the complete package, but load only the selected family's images
+      # and clients. CEL admission precedes the ordered controller suites.
+      plan =
+        selected:
+        let
+          families = lib.filter (name: builtins.hasAttr name selected) [
+            "argo"
+            "secret"
+            "gateway"
+          ];
+          members = builtins.attrValues selected;
+        in
+        {
+          testDirectories =
+            lib.optional (selected ? gateway) ./_kubernetes-api/gateway-cel-admission
+            ++ lib.concatMap (
+              family: selected.${family}.testDirectories or [ (./_kubernetes-api + "/${family}") ]
+            ) families;
+          images = map (image: {
+            archive = image;
+            reference = imageReference image;
+          }) (lib.concatMap (fixture: fixture.images) members);
+          kubernetesImages = lib.unique (lib.concatMap (fixture: fixture.kubernetesImages or [ ]) members);
+          containers = lib.concatMap (fixture: fixture.containers or [ ]) members;
+          registryImages = lib.unique (
+            lib.concatMap (fixture: fixture.settings.registryImages or [ ]) members
+          );
+          registryManifestDirectories = [
+            ../../generated/manifests/prod-home/network-policy
+          ]
+          ++ lib.concatMap (fixture: fixture.settings.registryManifestDirectories or [ ]) members;
+          setup = lib.mapAttrs (_: fixture: fixture.setup) selected;
+        };
       settings =
         assert lib.assertMsg (
           lib.versions.majorMinor nativeKubectl.version == "1.35"
@@ -84,33 +117,9 @@
                 "gateway-cel-admission"
               ]
               ++ lib.concatMap (fixture: fixture.scenarios) fixtureList;
-              testDirectories = [
-                ./_kubernetes-api/gateway-cel-admission
-              ]
-              ++
-                lib.concatMap (family: fixtures.${family}.testDirectories or [ (./_kubernetes-api + "/${family}") ])
-                  [
-                    "argo"
-                    "secret"
-                    "gateway"
-                  ];
-              images = map (image: {
-                archive = image;
-                reference = imageReference image;
-              }) (lib.concatMap (fixture: fixture.images) fixtureList);
-              kubernetesImages = lib.unique (
-                lib.concatMap (fixture: fixture.kubernetesImages or [ ]) fixtureList
-              );
-              containers = lib.concatMap (fixture: fixture.containers or [ ]) fixtureList;
-              registryImages = lib.unique (
-                lib.concatMap (fixture: fixture.settings.registryImages or [ ]) fixtureList
-              );
-              registryManifestDirectories = [
-                ../../generated/manifests/prod-home/network-policy
-              ]
-              ++ lib.concatMap (fixture: fixture.settings.registryManifestDirectories or [ ]) fixtureList;
-              setup = lib.mapAttrs (_: fixture: fixture.setup) fixtures;
+              familyPlans = lib.mapAttrs (name: fixture: plan { ${name} = fixture; }) fixtures;
             }
+            // plan fixtures
             // lib.mapAttrs (_: fixture: fixture.settings) fixtures
           )
         );
@@ -121,8 +130,7 @@
       ) "--fixture-settings ${settings}";
       runner = pkgs.writeShellScriptBin "verify-kubernetes-api" ''
         if [ "''${1-}" = "--check-report" ]; then
-          shift
-          exec ${python}/bin/python3 ${./_kubernetes-api}/report.py --check-full "$@"
+          exec ${python}/bin/python3 ${./_kubernetes-api}/report.py "$@"
         fi
         exec ${python}/bin/python3 ${./_kubernetes-api}/run.py ${defaultFixture} "$@"
       '';
@@ -133,9 +141,36 @@
         export PYTHONPATH=${./_kubernetes-api}
         ${python}/bin/python3 ${./_kubernetes-api}/report.py
         ${python}/bin/python3 -c 'import run; run.self_check()'
-        ${python}/bin/python3 ${../../.github/required-ci.py} --self-test
+        ${python}/bin/python3 ${../../.github/ci/verify.py} --self-test
         touch "$out"
       '';
+      hostedNativeApplications = lib.mkAfter (
+        lib.optionals (system == "x86_64-linux") (
+          map (family: {
+            inherit family;
+            name = "verify-kubernetes-api-${family}";
+            app = "verify-kubernetes-api";
+            arguments = [
+              "--docker-context"
+              "default"
+              "--family"
+              family
+              "--report"
+              "kubernetes-api-result.json"
+            ];
+            reportFile = "kubernetes-api-result.json";
+            reportCheckArguments = [
+              "--check-report"
+              "kubernetes-api-result.json"
+              "--family"
+              family
+            ];
+            timeoutSeconds = 7200;
+            requirements.docker = true;
+            cleanupPrefix = "homelab-api-";
+          }) (builtins.attrNames fixtures)
+        )
+      );
       apps.verify-kubernetes-api = {
         type = "app";
         program = lib.getExe runner;

@@ -6,11 +6,29 @@
   ...
 }:
 let
-  ciSystems = [
-    "x86_64-linux"
-    "aarch64-linux"
-    "aarch64-darwin"
-  ];
+  # A runner is a capability, not a second inventory of the fleet.
+  runners = {
+    x86_64-linux = "ubuntu-24.04";
+    aarch64-linux = "ubuntu-24.04-arm";
+    aarch64-darwin = "macos-15";
+  };
+  ciSystems = lib.unique config.systems;
+  topology =
+    let
+      unknown = lib.subtractLists (builtins.attrNames runners) ciSystems;
+      darwin = lib.elem "aarch64-darwin" ciSystems;
+    in
+    assert lib.assertMsg (unknown == [ ]) "No hosted runner for: ${lib.concatStringsSep ", " unknown}";
+    assert lib.assertMsg (lib.elem "x86_64-linux" ciSystems)
+      "Required KVM and Docker checks need x86_64-linux";
+    assert lib.assertMsg (
+      !darwin || lib.elem "aarch64-linux" ciSystems
+    ) "Darwin bootstrap needs aarch64-linux";
+    {
+      inherit darwin;
+      linux = lib.filter (lib.hasSuffix "-linux") ciSystems;
+      runners = lib.getAttrs ciSystems runners;
+    };
 
   grouped =
     system: group: drv:
@@ -43,9 +61,15 @@ let
   configurationsFor =
     system: output: build:
     lib.mapAttrs (_: configuration: grouped system output (build configuration)) (
-      lib.filterAttrs (_: configuration: configuration.pkgs.stdenv.hostPlatform.system == system) (
-        self.${output} or { }
-      )
+      lib.filterAttrs (
+        name: configuration:
+        let
+          target = configuration.pkgs.stdenv.hostPlatform.system;
+        in
+        assert lib.assertMsg (lib.elem target ciSystems)
+          "${output}.${name} has no configured CI system: ${target}";
+        target == system
+      ) (self.${output} or { })
     );
   checksFor =
     system:
@@ -82,6 +106,7 @@ let
     "prod-home-manifests-fresh"
     "prod-home-manifests-schema"
     "prod-home-manifests-policy"
+    "prod-home-policy-binding"
     "argocd-application-health"
     "monitoring-contracts"
     "monitoring-rules"
@@ -111,12 +136,17 @@ let
     "host-telemetry-runtime"
     "monitoring-k3s-runtime"
     "monitoring-grafana-runtime"
+  ]
+  ++ heartbeatChecks;
+  heartbeatChecks = [
     "monitoring-heartbeat-ingestion-stop"
     "monitoring-heartbeat-storage-read-only"
     "monitoring-heartbeat-single-source-down"
   ];
   requiredNativeApplications = [
-    "verify-kubernetes-api"
+    "verify-kubernetes-api-argo"
+    "verify-kubernetes-api-gateway"
+    "verify-kubernetes-api-secret"
     "media-live-acceptance"
     "household-sign-in-runtime"
   ];
@@ -182,6 +212,7 @@ let
           # Unsupported Linux tests on Darwin must remain inspectable, not evaluated.
           drvPath = if hosted then check.drvPath else null;
           runtime = isRuntime check;
+          sharedPolicy = check.hostedSharedPolicy or null;
           reason = lib.concatMapStringsSep "; " (
             feature:
             if feature == "kvm" then
@@ -209,6 +240,13 @@ let
     assert lib.assertMsg (lib.all (
       name: (lib.findFirst (entry: entry.name == name) null inventory).hosted
     ) required) "Required CI checks for ${system} must remain hosted on their required platform";
+    assert lib.all (
+      entry:
+      entry.sharedPolicy == null
+      || lib.assertMsg (lib.any (
+        binding: binding.name == entry.sharedPolicy && binding.sharedPolicy == null
+      ) fast) "Missing independent policy binding for ${entry.name} on ${system}"
+    ) fast;
     assert builtins.isList (nativeApplicationsFor system);
     assert lib.assertMsg (
       builtins.length (fast ++ runtime ++ unsupported) == builtins.length inventory
@@ -228,7 +266,10 @@ let
   hostedChecksFor =
     system:
     let
-      names = map (entry: entry.name) (checkInventory system).fast;
+      names = map (entry: entry.name) (
+        lib.filter (entry: entry.sharedPolicy == null || system == "x86_64-linux")
+          (checkInventory system).fast
+      );
     in
     lib.filterAttrs (name: _: lib.elem name names) (checksFor system);
 
@@ -261,70 +302,61 @@ let
     let
       packages = (self.packages or { }).${system} or { };
       apps = (self.apps or { }).${system} or { };
+      registrations = withSystem system ({ config, ... }: config.hostedNativeApplications);
+      names = map (entry: entry.name) registrations;
+      missing = lib.subtractLists names requiredNativeApplications;
+      appName = entry: entry.app or entry.name;
       valid =
-        name:
-        builtins.hasAttr name packages
+        application:
+        let
+          name = appName application;
+          inherit (application) requirements;
+          docker = requirements.docker or false;
+        in
+        lib.hasSuffix "-linux" system
+        && builtins.match "[a-zA-Z0-9_-]+" application.name != null
+        && !(lib.hasInfix "." name)
+        && builtins.hasAttr name packages
         && lib.isDerivation packages.${name}
         && builtins.hasAttr name apps
         && (apps.${name}.type or "") == "app"
-        && (apps.${name}.program or "") == lib.getExe packages.${name};
-      descriptors = [
-        {
-          name = "media-live-acceptance";
-          package = "packages.${system}.media-live-acceptance";
-          arguments = [
-            "--docker-host"
-            "unix:///var/run/docker.sock"
-            "--platform"
-            "linux/amd64"
-          ];
-          timeoutSeconds = 2700;
-          requirements.docker = true;
-          cleanupPrefix = "homelab-media-live-";
-        }
-        {
-          name = "household-sign-in-runtime";
-          package = "packages.${system}.household-sign-in-runtime";
-          arguments = [ ];
-          timeoutSeconds = 3000;
-          requirements = {
-            docker = true;
-            root = true;
-            ownedStorage = true;
-          };
-          loopbackHost = builtins.head config.flake.clusterRoutes.prod-home.routes.idm.hostnames;
-          cleanupPrefix = "household";
-        }
-        {
-          name = "verify-kubernetes-api";
-          package = "packages.${system}.verify-kubernetes-api";
-          arguments = [
-            "--docker-context"
-            "default"
-            "--report"
-            "kubernetes-api-result.json"
-          ];
-          reportFile = "kubernetes-api-result.json";
-          reportCheckArguments = [
-            "--check-report"
-            "kubernetes-api-result.json"
-          ];
-          timeoutSeconds = 7200;
-          requirements.docker = true;
-          cleanupPrefix = "homelab-api-";
-        }
-      ];
+        && (apps.${name}.program or "") == lib.getExe packages.${name}
+        && lib.types.ints.positive.check application.timeoutSeconds
+        && lib.all builtins.isString application.arguments
+        && lib.all (
+          key:
+          lib.elem key [
+            "docker"
+            "root"
+            "ownedStorage"
+          ]
+          && builtins.isBool requirements.${key}
+        ) (builtins.attrNames requirements)
+        && (requirements.ownedStorage or false -> docker)
+        && (docker -> builtins.match "[a-zA-Z0-9_-]+" application.cleanupPrefix != null)
+        && (application ? loopbackHost -> builtins.match "[a-zA-Z0-9.-]+" application.loopbackHost != null)
+        && (application ? reportFile == application ? reportCheckArguments)
+        && (
+          application ? reportFile
+          -> (
+            builtins.match "[a-zA-Z0-9_-]+[.]json" application.reportFile != null
+            && lib.all builtins.isString application.reportCheckArguments
+          )
+        );
     in
-    if system != "x86_64-linux" then
-      [ ]
-    else
-      assert lib.assertMsg (lib.all valid requiredNativeApplications)
-        "Required native CI apps must have matching executable packages: ${lib.concatStringsSep ", " requiredNativeApplications}";
-      assert lib.assertMsg (
-        lib.sort builtins.lessThan (map (entry: entry.name) descriptors)
-        == lib.sort builtins.lessThan requiredNativeApplications
-      ) "Required native CI apps must be registered exactly once";
-      descriptors;
+    assert lib.assertMsg (
+      system != "x86_64-linux" || missing == [ ]
+    ) "Missing required native CI apps: ${lib.concatStringsSep ", " missing}";
+    assert lib.assertMsg (
+      builtins.length names == builtins.length (lib.unique names)
+    ) "Duplicate native CI app registration on ${system}";
+    assert lib.all (
+      application:
+      lib.assertMsg (valid application) "Invalid native CI executable or execution requirements for ${application.name} on ${system}"
+    ) registrations;
+    map (
+      application: application // { package = "packages.${system}.${appName application}"; }
+    ) registrations;
 
   hostedPlanFor =
     system:
@@ -339,9 +371,39 @@ let
       inventory = builtins.mapAttrs (_: map (entry: builtins.removeAttrs entry [ "drvPath" ])) (
         checkInventory system
       );
-      groups = builtins.attrNames ciJobs.${system};
+      groups = builtins.attrNames self.hostedCiJobs.${system};
+      # Launch long cold builds ahead of small, usually substituted checks.
+      priority = [
+        "identity-provision-runtime"
+        "prod-home-consumer-resilience"
+        "prod-home-replacement"
+        "compute-network-policy-runtime"
+        "compute-guest-upgrade"
+      ];
       inherit nativeApplications;
     };
+
+  # Do not expose Rewind as a fleet package or as a replacement for local tests.
+  rewindFor =
+    vendor:
+    withSystem "x86_64-linux" (
+      { pkgs, ... }:
+      let
+        adapter = ../tests/_rewind-heartbeat.nix;
+        experiment = import adapter { inherit pkgs vendor; };
+        # Publish this vendor-specific closure only after the three unchanged
+        # tests and the negative control have passed on a trusted main runner.
+        qualified = pkgs.linkFarm "heartbeat-rewind-${vendor}" {
+          inherit adapter;
+          inherit (experiment) runtime;
+        };
+      in
+      {
+        qualified = artifactFor qualified;
+        tests = lib.mapAttrs (_: artifactFor) experiment.tests;
+        negative = artifactFor experiment.negative;
+      }
+    );
 
   artifactFor = package: {
     inherit (package) drvPath;
@@ -357,7 +419,12 @@ let
     in
     {
       inherit inventory;
-      groups = lib.mapAttrs (_: artifactFor) (ciJobs.${system} // self.hostedCiJobs.${system});
+      source = {
+        path = self.outPath;
+        inherit (self) narHash;
+        revision = self.rev or self.dirtyRev or null;
+      };
+      groups = lib.mapAttrs (_: artifactFor) self.hostedCiJobs.${system};
       checks = lib.listToAttrs (
         map (entry: lib.nameValuePair entry.name (artifactFor (checksFor system).${entry.name})) (
           inventory.fast ++ inventory.runtime
@@ -369,23 +436,90 @@ let
           lib.nameValuePair application.name (
             artifactFor (lib.getAttrFromPath (lib.splitString "." application.package) self)
             // {
-              program = self.apps.${system}.${application.name}.program;
+              program = self.apps.${system}.${application.app or application.name}.program;
             }
           )
         ) (nativeApplicationsFor system)
       );
-      bootstrap = lib.optionalAttrs (system == "aarch64-linux") {
-        darwinLinuxBuilder = artifactFor self.darwinConfigurations.daniels-2021-mbp.config.nix.linux-builder.package.nixosConfig.system.build.toplevel;
+      bootstrap = lib.optionalAttrs (topology.darwin && system == "aarch64-linux") {
+        darwinLinuxBuilder = withSystem system (
+          { pkgs, ... }:
+          let
+            enabled = lib.filterAttrs (_: host: host.config.nix.linux-builder.enable) self.darwinConfigurations;
+            builders = lib.mapAttrs (
+              _: host: host.config.nix.linux-builder.package.nixosConfig.system.build.toplevel
+            ) enabled;
+          in
+          artifactFor (pkgs.linkFarm "ci-darwin-builders" builders)
+        );
       };
     };
 in
 {
+  perSystem =
+    { ... }:
+    {
+      options.hostedNativeApplications = lib.mkOption {
+        type = lib.types.listOf lib.types.attrs;
+        default = [ ];
+        description = "Explicit native acceptance runs for this system's hosted CI executor.";
+      };
+    };
+
   flake = {
     # Pick up standard flake outputs without duplicating their inventory in CI.
     inherit ciJobs;
+    hostedCiTopology = topology;
     hostedCiInventory = lib.genAttrs ciSystems checkInventory;
-    hostedCiPlan = lib.genAttrs ciSystems hostedPlanFor;
+    hostedCiPlan =
+      let
+        nativeNames = lib.concatMap (s: map (app: app.name) (nativeApplicationsFor s)) ciSystems;
+        unplanned = lib.subtractLists ciSystems (
+          lib.unique (
+            lib.concatMap (name: builtins.attrNames (self.${name} or { })) [
+              "checks"
+              "packages"
+              "devShells"
+              "formatter"
+            ]
+          )
+        );
+        registered = lib.unique (lib.concatMap (s: builtins.attrNames (checksFor s)) ciSystems);
+        executable = lib.concatMap (
+          s:
+          let
+            inv = checkInventory s;
+          in
+          map (entry: entry.name) (inv.fast ++ inv.runtime)
+        ) ciSystems;
+        uncovered = lib.subtractLists executable registered;
+      in
+      assert lib.assertMsg (
+        lib.length nativeNames == lib.length (lib.unique nativeNames)
+      ) "Native CI registration names must be unique across platforms";
+      assert lib.assertMsg (
+        unplanned == [ ]
+      ) "Flake outputs have no CI platform: ${lib.concatStringsSep ", " unplanned}";
+      assert lib.assertMsg (
+        uncovered == [ ]
+      ) "No capable hosted executor for: ${lib.concatStringsSep ", " uncovered}";
+      lib.genAttrs (builtins.attrNames topology.runners) hostedPlanFor;
     hostedCiArtifacts = lib.genAttrs ciSystems hostedArtifactsFor;
+    hostedRewind = lib.genAttrs [ "amd" "intel" ] rewindFor;
+    hostedRuntime =
+      let
+        system = "x86_64-linux";
+        p = self.hostedCiArtifacts.${system};
+      in
+      {
+        inherit (p) source;
+        inherit (self.hostedCiPlan.${system}) priority;
+        checks = map (entry: {
+          inherit (entry) name requirements;
+          rewind = lib.elem entry.name heartbeatChecks;
+          artifact = p.checks.${entry.name};
+        }) p.inventory.runtime;
+      };
     ciBundles = lib.mapAttrs (
       system: jobs: withSystem system ({ pkgs, ... }: pkgs.linkFarm "ci-${system}" jobs)
     ) ciJobs;
@@ -393,7 +527,20 @@ in
       system:
       withSystem system (
         { pkgs, ... }:
-        {
+        let
+          jobs = ciJobs.${system};
+          # Keep native system closures on dedicated runners. The opposite
+          # platform's (normally empty) group still participates in the build.
+          small = [
+            "devShells"
+            "formatters"
+            "homeConfigurations"
+            (if system == "aarch64-darwin" then "nixosConfigurations" else "darwinConfigurations")
+          ];
+        in
+        builtins.removeAttrs jobs small
+        // {
+          development = pkgs.linkFarm "ci-development" (lib.genAttrs small (name: jobs.${name}));
           checks = pkgs.linkFarm "ci-checks-hosted" (project system "checks" (hostedChecksFor system));
         }
       )

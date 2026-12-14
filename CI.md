@@ -88,6 +88,9 @@ Native application commands below come from the same descriptors the
 hosted executor uses. Run them only on their named native platform with
 an exclusive disposable Docker daemon. Cleanup failure is a failure;
 scoped, skipped or mutated runs are not full acceptance.
+Kubernetes acceptance requires all three families on separate fixtures.
+A family report alone is diagnostic. Omit `--family` from both local
+commands to run and check the entire suite on one disposable cluster.
 
 ### `media-live-acceptance` on `x86_64-linux`
 
@@ -124,7 +127,7 @@ To use the hosted executor for a reviewed ref instead:
 gh workflow run ci.yml --ref "$REF" -f system=x86_64-linux -f check=household-sign-in-runtime
 ```
 
-### `verify-kubernetes-api` on `x86_64-linux`
+### `verify-kubernetes-api-argo` on `x86_64-linux`
 
 Executor requirements: `docker`.
 Run in an owned evidence directory where `kubernetes-api-result.json` does
@@ -133,14 +136,52 @@ or raw logs.
 
 
 ```sh
-nix run .#verify-kubernetes-api -- --docker-context default --report kubernetes-api-result.json
-nix run .#verify-kubernetes-api -- --check-report kubernetes-api-result.json
+nix run .#verify-kubernetes-api -- --docker-context default --family argo --report kubernetes-api-result.json
+nix run .#verify-kubernetes-api -- --check-report kubernetes-api-result.json --family argo
 ```
 
 To use the hosted executor for a reviewed ref instead:
 
 ```sh
-gh workflow run ci.yml --ref "$REF" -f system=x86_64-linux -f check=verify-kubernetes-api
+gh workflow run ci.yml --ref "$REF" -f system=x86_64-linux -f check=verify-kubernetes-api-argo
+```
+
+### `verify-kubernetes-api-gateway` on `x86_64-linux`
+
+Executor requirements: `docker`.
+Run in an owned evidence directory where `kubernetes-api-result.json` does
+not already exist. Preserve the sanitized report, not fixture credentials
+or raw logs.
+
+
+```sh
+nix run .#verify-kubernetes-api -- --docker-context default --family gateway --report kubernetes-api-result.json
+nix run .#verify-kubernetes-api -- --check-report kubernetes-api-result.json --family gateway
+```
+
+To use the hosted executor for a reviewed ref instead:
+
+```sh
+gh workflow run ci.yml --ref "$REF" -f system=x86_64-linux -f check=verify-kubernetes-api-gateway
+```
+
+### `verify-kubernetes-api-secret` on `x86_64-linux`
+
+Executor requirements: `docker`.
+Run in an owned evidence directory where `kubernetes-api-result.json` does
+not already exist. Preserve the sanitized report, not fixture credentials
+or raw logs.
+
+
+```sh
+nix run .#verify-kubernetes-api -- --docker-context default --family secret --report kubernetes-api-result.json
+nix run .#verify-kubernetes-api -- --check-report kubernetes-api-result.json --family secret
+```
+
+To use the hosted executor for a reviewed ref instead:
+
+```sh
+gh workflow run ci.yml --ref "$REF" -f system=x86_64-linux -f check=verify-kubernetes-api-secret
 ```
 
 
@@ -156,8 +197,47 @@ gh workflow run ci.yml --ref "$REF"
 Set `check` and `system` only to diagnose a selected registration. Manual
 runs are diagnostic: they do not replace a PR's final required status or
 publish helpers, even when every selected job passes.
+
+PRs can reuse verified builds and native results from successful
+first-attempt main pushes or nightly runs at the exact base commit
+within 24 hours. The verifier tree and each derivation and its outputs
+must match. For native tests the application arguments must also match,
+and the current run must observe the same runner image, kernel and
+Docker version. Otherwise CI runs the affected work. Required CI checks
+each result against its source and checks the combined Kubernetes reports.
+CI retains handoff artifacts for 30 days so failed jobs can use the
+original plan. This does not extend the 24-hour window for new plans.
+
+Main and manual runs execute native applications afresh. Nightly CI
+builds checks and VMs on clean workers using only cache.nixos.org for
+substitutions. It cannot publish to Cachix or release helpers.
+
+PR checks start alongside the inventory. A hosted Linux runner can
+evaluate the Darwin check graph using signed evaluation inputs.
+With an exact prior result and a matching current inventory, neither a
+Darwin check nor an ARM runtime test needs a separate worker. Missing
+evidence sends the work to its native platform. Darwin builds run on macOS.
+
+For remaining x86 Linux runtime checks the PR plan verifies signed
+results from Homelab Cachix. A single ordinary KVM miss can run on the
+planner with its evaluated derivation. Other misses get dedicated
+runners. A failed execution is never retried. Each platform renders and
+validates its own manifests and schemas. Hosted Kyverno scenarios run
+once on x86 Linux; different policy input digests fail Required CI.
+Run `prod-home-manifests-policy` directly to diagnose a platform.
+
+An uncached heartbeat test can use Rewind when the runner matches a
+qualified driver in Homelab Cachix. Otherwise CI selects QEMU. A failed
+Rewind test fails the job; it is never retried on another backend.
+Main keeps QEMU and publishes the driver only after successful main CI
+and a separate qualification. To run qualification without publishing:
+
+```sh
+gh workflow run ci.yml --ref "$REF" -f check=rewind-heartbeat -f system=x86_64-linux
+```
+
 In the Actions run, inspect the first failing job and its evidence
-artifacts; a missing or skipped job is not passing evidence. Start with
+artifacts; every check requires a result, including reused results. Start with
 collected sanitized reports. Remove credentials, kubeconfigs and workload
 data before sharing additional diagnostics.
 
@@ -166,11 +246,33 @@ For Gateway prerequisite failures, inspect the sanitized
 hints, not a root-cause diagnosis; unavailable or unclassified results
 remain unresolved. A witness does not replace the failed acceptance.
 
-Keep output selection, capabilities and registration decisions in
-[`modules/flake/ci.nix`](modules/flake/ci.nix), not check-name branches in
-the workflow. [The workflow](.github/workflows/ci.yml) owns dispatch and
-artifacts; [`required-ci.py`](.github/required-ci.py) owns their final
-join. Maintainers must require the final `Required CI` status in branch
+CI discovers hosts, packages, development outputs and checks on the
+configured flake systems. Register native acceptance with the app's
+`perSystem.hostedNativeApplications`, not by editing the workflow.
+Inspect `nix eval --json .#hostedCiPlan` when changing coverage.
+[CI policy](modules/flake/ci.nix) protects mandatory checks against
+accidental deletion. A new platform needs a supported runner; a check
+with no capable executor fails planning.
+
+## How the jobs fit together
+
+[Nix](modules/flake/ci.nix) declares the work. The [workflow](.github/workflows/ci.yml)
+assigns runners and transfers evidence. The scripts in [.github/ci](.github/ci)
+have these jobs:
+
+| Stage | Script | Result |
+| --- | --- | --- |
+| Select | `evidence.py` | Eligible main executions for this exact PR base |
+| Plan | `plan_outputs.py` | Output groups already verified, built on Linux or sent to macOS |
+| Plan | `plan_runtime.py` | Verified runtime results and a job matrix for misses |
+| Prepare | `prepare_darwin.sh` | Current Darwin graph or a request for native evaluation |
+| Execute | `rewind.sh` | Qualify or select an optional heartbeat driver before testing |
+| Measure | `nix_timing.py` | Build timings and realized evaluation inputs, never pass criteria |
+| Verify | `verify.py` | Match native evidence, record builds and reconcile all receipts with the plan |
+
+The final gate runs without Nix. A separate [release check](.github/release/verify_source.py)
+authorizes helper publication only for the exact trusted main run.
+Maintainers must require the final `Required CI` status in branch
 protection; repository source alone cannot configure that protection.
 
 ## Update workflow dependencies

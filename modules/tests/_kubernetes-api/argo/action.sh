@@ -119,7 +119,8 @@ LUA
   for resource in statefulset/argocd-application-controller deployment/argocd-repo-server deployment/argocd-redis deployment/argocd-server deployment/argocd-applicationset-controller; do
     k -n argocd rollout status "$resource" --timeout=300s >&2
   done
-  for namespace in runtime local-path-storage; do k create namespace "$namespace" >&2; done
+  # Both the reader and retained app target identity before either has synced.
+  for namespace in runtime local-path-storage identity; do k create namespace "$namespace" >&2; done
   jq -n --arg url "$url" '{apiVersion:"argoproj.io/v1alpha1",kind:"AppProject",metadata:{name:"native-argo",namespace:"argocd"},spec:{sourceRepos:[$url],destinations:[{server:"https://kubernetes.default.svc",namespace:"*"}],clusterResourceWhitelist:[{group:"",kind:"Namespace"},{group:"",kind:"PersistentVolume"}]}}' | k apply -f - >&2
   hostname=$(k get nodes -o jsonpath='{.items[0].metadata.labels.kubernetes\.io/hostname}')
   printf %s "$hostname" > "$work/hostname"
