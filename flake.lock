@@ -96,22 +96,6 @@
         "type": "github"
       }
     },
-    "crowdsec-pr": {
-      "locked": {
-        "lastModified": 1788724433,
-        "narHash": "sha256-Ssrb+imztb6EX+aNSQkyL9AGBRZFilDFH7nfs7h2ts8=",
-        "owner": "dvicory",
-        "repo": "nixpkgs",
-        "rev": "98dbf12cb2bb49c47f82bbdb4a6a3190792bdb00",
-        "type": "github"
-      },
-      "original": {
-        "owner": "dvicory",
-        "ref": "crowdsec",
-        "repo": "nixpkgs",
-        "type": "github"
-      }
-    },
     "darwin": {
       "inputs": {
         "nixpkgs": [
@@ -1202,17 +1186,17 @@
         ]
       },
       "locked": {
-        "lastModified": 1787578205,
-        "narHash": "sha256-lACQjfZXTffq+V92ktoomxrNG5LBcDO1elKKowmmbUA=",
+        "lastModified": 1796567483,
+        "narHash": "sha256-zqz/2Dspj18m/LG0DoSJGMe4l3L/1gjFVMmARCTn0aI=",
         "owner": "boinkor-net",
         "repo": "hoopsnake",
-        "rev": "106a95e01352db2143f355fba1a328c887e0c807",
+        "rev": "58bcf4fd1c8b1893912324eb6afa0d947b438fa3",
         "type": "github"
       },
       "original": {
         "owner": "boinkor-net",
         "repo": "hoopsnake",
-        "rev": "106a95e01352db2143f355fba1a328c887e0c807",
+        "rev": "58bcf4fd1c8b1893912324eb6afa0d947b438fa3",
         "type": "github"
       }
     },
@@ -1222,17 +1206,17 @@
         "nixpkgs": "nixpkgs_5"
       },
       "locked": {
-        "lastModified": 1788598344,
-        "narHash": "sha256-Zzbfrqh/dLyFNuA4VKdn6Ao2a9C6YBKAMjGC36yQDFk=",
-        "owner": "dvicory",
+        "lastModified": 1792739756,
+        "narHash": "sha256-s0TeXWG5Ci75Y/Hzon0Z7NrN/fG773Rc54/z6oPFszQ=",
+        "owner": "nix-community",
         "repo": "impermanence",
-        "rev": "0aba88a5241d0a2786168aa72ee2e25f2cf5707b",
+        "rev": "fa627f4c8b8e92f58f58a73d99ee4e1304e64eb2",
         "type": "github"
       },
       "original": {
-        "owner": "dvicory",
-        "ref": "systemd-requires",
+        "owner": "nix-community",
         "repo": "impermanence",
+        "rev": "fa627f4c8b8e92f58f58a73d99ee4e1304e64eb2",
         "type": "github"
       }
     },
@@ -1644,11 +1628,11 @@
     },
     "nixpkgs_7": {
       "locked": {
-        "lastModified": 1788531059,
-        "narHash": "sha256-/Mz6ovEL+KZ9b0UkWEBd/DtmODXuXW3FhNnuGQYghvg=",
-        "rev": "801bef6abd86b91e51083066b83fb354a11fc640",
+        "lastModified": 1796840808,
+        "narHash": "sha256-/BtPGTioJrhfoKmAmXocXl74Wx/yhWGm0HCiJ/Fvmmk=",
+        "rev": "a349d4b3ce421fa2a68b233bf13609665ebf0884",
         "type": "tarball",
-        "url": "https://releases.nixos.org/nixos/unstable/nixos-26.11pre1067334.801bef6abd86/nixexprs.tar.xz"
+        "url": "https://releases.nixos.org/nixos/unstable/nixos-27.05pre1139489.a349d4b3ce42/nixexprs.tar.xz"
       },
       "original": {
         "type": "tarball",
@@ -1856,7 +1840,6 @@
       "inputs": {
         "agenix": "agenix",
         "agenix-rekey": "agenix-rekey",
-        "crowdsec-pr": "crowdsec-pr",
         "den": "den",
         "deploy-rs": "deploy-rs",
         "devshell": "devshell_2",
