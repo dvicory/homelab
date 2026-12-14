@@ -106,6 +106,7 @@ let
     "identity-provision-runtime"
     "incus-mount-isolation"
     "incus-security-runtime"
+    "tailscale-security-runtime"
     "crowdsec-upgrade"
     "root-esp-mirror"
     "prod-home-replacement"
