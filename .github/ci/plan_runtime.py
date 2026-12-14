@@ -17,25 +17,6 @@ def nix(*args):
     return json.loads(subprocess.check_output(['nix', *args]))
 
 
-def foreign_hits(proofs):
-    # An unavailable cross-evaluation is a miss, never evidence for skipping a job.
-    try:
-        platforms = nix('eval', '--json', '--max-jobs', '0', '--builders', '', '.#hostedCiArtifacts',
-                        '--apply', '''platforms: builtins.mapAttrs (_: p: builtins.listToAttrs
-                          (map (e: { name = e.name; value = p.checks.${e.name}; }) p.inventory.runtime))
-                          (builtins.removeAttrs platforms ["x86_64-linux"])''')
-    except subprocess.CalledProcessError:
-        print("Evaluating remaining runtime checks on native runners.", file=sys.stderr)
-        return []
-    hits = []
-    for system, checks in platforms.items():
-        for name, artifact in checks.items():
-            declaration = dict(role='build', system=system, group='runtime', check=name, artifact=artifact)
-            if lookup(proofs, declaration):
-                hits.append(declaration)
-    return hits
-
-
 def substitute(entry):
     artifact = entry['artifact']
     paths = list(artifact['outputs'].values())
@@ -52,7 +33,7 @@ def substitute(entry):
     return json.loads(built.stdout)
 
 
-def plan(projection, proofs):
+def plan(projection, proofs, *, in_place=True):
     checks = []
     for entry in projection['checks']:
         hit = lookup(proofs, dict(role='build', system='x86_64-linux', group='runtime',
@@ -67,7 +48,7 @@ def plan(projection, proofs):
                 entry['build'] = build
     misses = [entry for entry in checks if 'build' not in entry]
     # Preserve one VM per worker. Containers and Rewind need dedicated setup.
-    if len(misses) == 1:
+    if in_place and len(misses) == 1:
         entry = misses[0]
         req = entry['requirements']
         if (req['kvm'] and not req['uidRange'] and not req['cgroups'] and not entry['rewind']

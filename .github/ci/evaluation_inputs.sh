@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# PR only. Re-evaluate the current checkout; never build Darwin checks on Linux.
+# Signed import-from-derivation inputs are fetch hints, never test evidence.
 set -euo pipefail
 work=$RUNNER_TEMP/darwin-checks
 mkdir -p "$work"
@@ -10,20 +10,24 @@ native() {
   exit 0
 }
 
-# BASELINE is a successful main execution selected for proof reuse. Its
-# path list is a fetch hint, not evidence of a successful check.
-gh run download "$BASELINE" -R "$GITHUB_REPOSITORY" \
-  -n "check-inventory-aarch64-darwin-checks-$BASELINE" -D "$work/base" || native
-inputs=$work/base/evaluation-paths
-test -s "$inputs" || native
-mapfile -t paths < "$inputs"
-for path in "${paths[@]}"; do
-  [[ $path =~ $store_path && $path != *.drv ]] || native
-done
-nix copy --from https://dvicory-homelab.cachix.org --option require-sigs true "${paths[@]}" || native
-# New import-from-derivation inputs require a native evaluator.
-nix eval --max-jobs 0 --builders '' --json .#hostedCiArtifacts.aarch64-darwin \
-  --apply 'p: { inherit (p) source inventory groups; artifact = p.groups.checks; }' > "$work/projection.json" || native
+if [[ $1 == prefetch ]]; then
+  gh run download "$BASELINE" -R "$GITHUB_REPOSITORY" \
+    -p "check-inventory-*-checks-$BASELINE" -D "$work/base" || exit 0
+  for inputs in "$work"/base/*/evaluation-paths; do
+    test -s "$inputs" || continue
+    mapfile -t paths < "$inputs"
+    for path in "${paths[@]}"; do
+      [[ $path =~ $store_path && $path != *.drv ]] || exit 1
+    done
+    nix copy --from https://dvicory-homelab.cachix.org --option require-sigs true "${paths[@]}" ||
+      echo "Missing signed evaluation inputs; unresolved checks will run natively."
+  done
+  exit 0
+fi
+
+[[ $1 == transfer ]]
+test -s "$RUNNER_TEMP/projection.json" || exit 0
+mv "$RUNNER_TEMP/projection.json" "$work/projection.json"
 jq -e --arg rev "$GITHUB_SHA" '.source.revision == $rev' "$work/projection.json" || native
 drv=$(jq -er .artifact.drvPath "$work/projection.json") || native
 [[ $drv =~ $store_path && $drv == *.drv ]] || native

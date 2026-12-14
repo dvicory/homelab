@@ -33,14 +33,23 @@ jobs:
     permissions:
       contents: read
 
-  baseline:
-    name: Discover hosted platforms and approved main executions
+  plan:
+    name: Resolve hosted verification
     runs-on: ubuntu-24.04
     outputs:
       topology: ${{ steps.platforms.outputs.topology }}
       digest: ${{ steps.proof.outputs.digest }}
       archive: ${{ steps.proof.outputs.archive }}
-      run: ${{ steps.proof.outputs.run }}
+      graph_archive: ${{ steps.graph.outputs.archive }}
+      exact: ${{ steps.proof.outputs.exact }}
+      matrix: ${{ steps.inventory.outputs.matrix }}
+      darwin: ${{ steps.inventory.outputs.darwin }}
+      build: ${{ steps.inventory.outputs.build }}
+      native: ${{ steps.inventory.outputs.native }}
+      applications: ${{ steps.inventory.outputs.applications }}
+      executor_attempt: ${{ steps.inventory.outputs.executor_attempt }}
+      bootstrap: ${{ steps.inventory.outputs.bootstrap }}
+      graph: ${{ steps.graph.outputs.digest }}
     steps:
       - &checkout
         name: Check out repository
@@ -67,9 +76,9 @@ jobs:
             if $requested == "" or $requested == "all" or (.runners | has($requested)) then .
             else error("not a configured CI platform: " + $requested) end')
           echo "topology=$topology" >> "$GITHUB_OUTPUT"
-      - name: Find fresh, independently verified results for this exact base
+      - name: Find fresh independent main executions for this verifier
         id: proof
-        if: github.event_name == 'pull_request' && github.repository == 'dvicory/homelab' && github.base_ref == 'main'
+        if: github.event_name == 'pull_request' && github.repository == 'dvicory/homelab'
         env:
           GH_TOKEN: ${{ github.token }}
           BASE: ${{ github.event.pull_request.base.sha }}
@@ -79,36 +88,10 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: ${{ steps.proof.outputs.archive }}
-          path: ${{ runner.temp }}/evidence.json
+          path: ${{ runner.temp }}/baseline/evidence.json
           # Reruns need the original inputs; new plans still enforce 24-hour freshness.
           retention-days: &rerun-days 30
           if-no-files-found: error
-
-  plan:
-    needs: baseline
-    env: &evidence
-      PROOF_DIGEST: ${{ needs.baseline.outputs.digest }}
-      PROOF_ARCHIVE: ${{ needs.baseline.outputs.archive }}
-    if: inputs.check != 'rewind-heartbeat'
-    name: Inventory hosted checks
-    runs-on: ${{ inputs.check != '' && inputs.system != 'all' && fromJSON(needs.baseline.outputs.topology).runners[inputs.system] || 'ubuntu-24.04' }}
-    outputs:
-      matrix: ${{ steps.inventory.outputs.matrix }}
-      darwin: ${{ steps.inventory.outputs.darwin }}
-      build: ${{ steps.inventory.outputs.build }}
-      native: ${{ steps.inventory.outputs.native }}
-      applications: ${{ steps.inventory.outputs.applications }}
-      executor_attempt: ${{ steps.inventory.outputs.executor_attempt }}
-    steps:
-      - *checkout
-      - &download-proof
-        name: Download selected base executions
-        if: env.PROOF_DIGEST != ''
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: ${{ env.PROOF_ARCHIVE }}
-          path: ${{ runner.temp }}/baseline
-      - *install-nix
       - &shared-public-caches
         name: Configure shared public caches
         env:
@@ -128,30 +111,37 @@ jobs:
             '
             printf 'EOF\n'
           } >> "$GITHUB_ENV"
-      - &runner-fingerprint
-        name: Identify the disposable Docker runner
-        if: runner.os == 'Linux' && (github.job == 'native-applications' || (runner.arch == 'X64' && env.PROOF_DIGEST != ''))
-        run: |
+      - name: Identify the planner's Docker environment
+        if: steps.proof.outputs.digest != ''
+        run: &runner-fingerprint |
           set -euo pipefail
           docker_version=$(docker --host unix:///var/run/docker.sock version --format '{{.Server.Version}}')
           jq -n --arg os "$ImageOS" --arg image "$ImageVersion" --arg kernel "$(uname -r)" \
             --arg docker "$docker_version" \
             '{os:$os,image:$image,kernel:$kernel,docker:$docker}' > "$RUNNER_TEMP/runner.json"
-      - &share-runner
-        name: Record this run's available Docker environments
-        if: env.PROOF_DIGEST != '' && runner.os == 'Linux' && runner.arch == 'X64' && github.job != 'build'
+      - name: Bind the observed Docker environment to this plan
+        if: steps.proof.outputs.digest != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: executor-${{ github.job }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/runner.json
           retention-days: *rerun-days
           if-no-files-found: error
-      - name: Partition actual check derivations
+      - name: Fetch signed evaluation inputs for foreign platforms
+        if: steps.proof.outputs.run != ''
+        env:
+          BASELINE: ${{ steps.proof.outputs.run }}
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/ci/evaluation_inputs.sh prefetch
+      - name: Evaluate current identities and dispatch unresolved work
         id: inventory
+        if: inputs.check != 'rewind-heartbeat'
         env:
           CHECK: ${{ inputs.check }}
           REQUESTED_SYSTEM: ${{ inputs.system }}
-          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          EXACT: ${{ steps.proof.outputs.exact }}
+          PROOF_DIGEST: ${{ steps.proof.outputs.digest }}
         run: |
           set -euo pipefail
           system=x86_64-linux
@@ -166,76 +156,47 @@ jobs:
             nix eval --json .#hostedCiPlan > "$RUNNER_TEMP/check-inventory.json"
           fi
           cat "$RUNNER_TEMP/check-inventory.json"
-          echo '{}' > "$RUNNER_TEMP/reuse.json"
-          echo '[]' > "$RUNNER_TEMP/runtime-reuse.json"
           if [ -n "$PROOF_DIGEST" ]; then
-            nix eval --json .#hostedCiArtifacts.x86_64-linux.nativeApplications > "$RUNNER_TEMP/native-artifacts.json"
-            gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -p "executor-*-$GITHUB_RUN_ATTEMPT" -D "$RUNNER_TEMP/runners"
-            python3 .github/ci/verify.py --plan-reuse "$RUNNER_TEMP"
+            if [ "$EXACT" != true ]; then
+              nix eval --json "github:$GITHUB_REPOSITORY/$BASE#hostedCiPlan" > "$RUNNER_TEMP/base-plan.json"
+            fi
             echo "executor_attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
           fi
-          jq -ce --arg check "$CHECK" --arg system "$system" --arg event "$GITHUB_EVENT_NAME" \
-            --slurpfile prior "$RUNNER_TEMP/runtime-reuse.json" \
-            --slurpfile reuse "$RUNNER_TEMP/reuse.json" '
-            def check_row($system):
-              {system: $system, group: (if .runtime then "runtime" else "checks" end),
-               check: .name, artifact: (.name | @uri), requirements: .requirements};
-            if $check != "" then
-              [.[$system].inventory.inventory[] | select(.name == $check)] as $checks |
-              [.[$system].nativeApplications[] | select(.name == $check)] as $apps |
-              if ($checks | length) + ($apps | length) != 1 then
-                error("check or application is not uniquely registered for the platform")
-              elif ($checks | length) == 1 then
-                if $checks[0].hosted | not then error($checks[0].reason)
-                else {matrix: {include: [$checks[0] | check_row($system)]},
-                      applications: {include: []}, darwin: false} end
-              else {matrix: {include: []},
-                    applications: {include: [$apps[0] + {system: $system}]}, darwin: false}
-              end
-            else
-              {matrix: {include: (
-                 [to_entries[] as $platform | $platform.value.groups[] as $group |
-                    select($group == "checks" and $event != "pull_request") |
-                    {system: $platform.key, group: $group, check: "", artifact: "", requirements: {}}]
-                 + [to_entries[] as $platform |
-                    select($event != "pull_request" or $platform.key != "x86_64-linux") |
-                    $platform.value.inventory.runtime |
-                    sort_by(.name as $name | $platform.value.priority | index($name) // length)[] |
-                    select(.name as $name | all($prior[0][]; .system != $platform.key or .check != $name)) |
-                    check_row($platform.key)]
-                 + [to_entries[] as $platform | $platform.value.groups[] as $group |
-                    select($event != "pull_request" and $group != "checks" and ($platform.key != "aarch64-darwin" or $group != "darwinConfigurations")) |
-                    {system: $platform.key, group: $group, check: "", artifact: "", requirements: {}}]
-               )},
-               applications: {include: [to_entries[] as $platform |
-                 $platform.value.nativeApplications[] | select($reuse[0][.name] == null) | . + {system: $platform.key}]},
-               darwin: has("aarch64-darwin")}
-            end
-          ' "$RUNNER_TEMP/check-inventory.json" > "$RUNNER_TEMP/execution-plan.json"
-          {
-            printf 'matrix=%s\n' "$(jq -c .matrix "$RUNNER_TEMP/execution-plan.json")"
-            printf 'applications=%s\n' "$(jq -c .applications "$RUNNER_TEMP/execution-plan.json")"
-            printf 'darwin=%s\n' "$(jq -r .darwin "$RUNNER_TEMP/execution-plan.json")"
-            printf 'build=%s\n' "$(jq -r '.matrix.include | length > 0' "$RUNNER_TEMP/execution-plan.json")"
-            printf 'native=%s\n' "$(jq -r '.applications.include | length > 0' "$RUNNER_TEMP/execution-plan.json")"
-          } >> "$GITHUB_OUTPUT"
-          cat "$RUNNER_TEMP/execution-plan.json"
+          python3 .github/ci/plan_outputs.py --inventory
+      - name: Export the current graph only for a Darwin check miss
+        id: graph
+        if: steps.proof.outputs.digest != ''
+        run: |
+          echo "archive=darwin-checks-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          bash .github/ci/evaluation_inputs.sh transfer
+      - name: Transfer current check derivation and sources
+        if: steps.graph.outputs.digest != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ steps.graph.outputs.archive }}
+          path: ${{ runner.temp }}/checks.tar
+          compression-level: 0
+          retention-days: *rerun-days
+          if-no-files-found: error
       - name: Upload required check inventory
-        if: always()
+        if: always() && inputs.check != 'rewind-heartbeat'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: required-check-inventory-${{ github.run_id }}
           path: |
             ${{ runner.temp }}/check-inventory.json
             ${{ runner.temp }}/reuse.json
-            ${{ runner.temp }}/runtime-reuse.json
+            ${{ runner.temp }}/resolved.json
+            ${{ runner.temp }}/runtime-plan.json
+            ${{ runner.temp }}/base-plan.json
+          overwrite: true
           if-no-files-found: error
 
   bootstrap-darwin-builder:
-    needs: baseline
+    needs: plan
     name: Bootstrap Darwin Linux builder
-    if: fromJSON(needs.baseline.outputs.topology).darwin && inputs.check == '' && (inputs.system == '' || inputs.system == 'all' || inputs.system == 'aarch64-darwin')
-    runs-on: ${{ fromJSON(needs.baseline.outputs.topology).runners['aarch64-linux'] }}
+    if: needs.plan.outputs.bootstrap == 'true'
+    runs-on: ${{ fromJSON(needs.plan.outputs.topology).runners['aarch64-linux'] }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -302,11 +263,13 @@ jobs:
 
   # Nix discovers runtime checks and their capabilities for each native runner.
   build:
-    needs: [plan, baseline]
-    env: *evidence
+    needs: plan
+    env: &evidence
+      PROOF_DIGEST: ${{ needs.plan.outputs.digest }}
+      PROOF_ARCHIVE: ${{ needs.plan.outputs.archive }}
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.build == 'true' }}
     name: ${{ matrix.check || matrix.group }} (${{ matrix.system }})
-    runs-on: &hosted-runner ${{ fromJSON(needs.baseline.outputs.topology).runners[matrix.system] }}
+    runs-on: &hosted-runner ${{ fromJSON(needs.plan.outputs.topology).runners[matrix.system] }}
     environment:
       name: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CACHIX_CACHE != '' && 'cachix-publish' || '' }}
     strategy:
@@ -333,9 +296,13 @@ jobs:
           fi
 
       - *checkout
-      - *download-proof
-      - *runner-fingerprint
-      - *share-runner
+      - &download-proof
+        name: Download selected base executions
+        if: env.PROOF_DIGEST != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: ${{ env.PROOF_ARCHIVE }}
+          path: ${{ runner.temp }}/baseline
 
       - &linux-storage
         name: Prepare compressed Nix storage
@@ -404,10 +371,10 @@ jobs:
           sudo nix copy --option require-sigs false --from "file://$RUNNER_TEMP/darwin-builder-cache" "$system_path"
 
       - name: Download current Darwin check graph
-        if: env.DARWIN_GRAPH != '' && matrix.group == 'checks'
+        if: needs.plan.outputs.graph != '' && matrix.system == 'aarch64-darwin' && matrix.group == 'checks'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: ${{ env.DARWIN_ARCHIVE }}
+          name: ${{ needs.plan.outputs.graph_archive }}
           path: ${{ runner.temp }}
       - name: Select a qualified driver on this runner
         if: github.event_name == 'pull_request' && matrix.group == 'runtime' && matrix.vendors
@@ -419,8 +386,8 @@ jobs:
           SYSTEM: ${{ matrix.system }}
           GROUP: ${{ matrix.group }}
           CHECK: ${{ matrix.check }}
-          GRAPH_DIGEST: ${{ env.DARWIN_GRAPH }}
-          RECORD_EVALUATION_PATHS: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.system == 'aarch64-darwin' && matrix.group == 'checks' && vars.CACHIX_CACHE == 'dvicory-homelab' }}
+          GRAPH_DIGEST: ${{ matrix.system == 'aarch64-darwin' && needs.plan.outputs.graph || '' }}
+          RECORD_EVALUATION_PATHS: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.system != 'x86_64-linux' && matrix.group == 'checks' && vars.CACHIX_CACHE == 'dvicory-homelab' }}
         run: |
           set -euo pipefail
           # Restrict import-from-derivation as well as the final check build.
@@ -558,17 +525,15 @@ jobs:
             } | nix shell --inputs-from . nixpkgs#cachix --command cachix push "$CACHIX_CACHE"
           fi
 
-  # Every automatic PR needs the same three check aggregates. Start them
-  # without waiting for the dynamic application and output-group inventory.
+  # No proof: use native Linux workers for cold groups and VM substitutions.
   linux-checks:
-    needs: baseline
-    env: *evidence
-    if: github.event_name == 'pull_request'
+    needs: plan
+    if: github.event_name == 'pull_request' && needs.plan.outputs.digest == ''
     name: checks (${{ matrix.system }})
     strategy:
       fail-fast: false
       matrix:
-        system: ${{ fromJSON(needs.baseline.outputs.topology).linux }}
+        system: ${{ fromJSON(needs.plan.outputs.topology).linux }}
         include:
           - group: checks
             check: ""
@@ -580,33 +545,28 @@ jobs:
 
   linux-outputs:
     name: Non-check outputs (${{ matrix.system }})
-    needs: baseline
-    if: github.event_name == 'pull_request'
-    env: *evidence
+    needs: plan
+    if: github.event_name == 'pull_request' && needs.plan.outputs.digest == ''
     strategy:
       fail-fast: false
       matrix:
-        system: ${{ fromJSON(needs.baseline.outputs.topology).linux }}
+        system: ${{ fromJSON(needs.plan.outputs.topology).linux }}
     runs-on: *hosted-runner
     steps:
       - *checkout
-      - *runner-fingerprint
-      - *share-runner
-      - *download-proof
       - *linux-storage
       - *install-nix
       - *shared-public-caches
-      - name: Verify exact matches and build every remaining group
+      - name: Build all non-check Linux groups together
         env:
           SYSTEM: ${{ matrix.system }}
         run: python3 .github/ci/plan_outputs.py
       - name: Read the exact PR base inventory when no verified main plan is available
-        if: matrix.system == 'x86_64-linux' && env.PROOF_DIGEST == ''
+        if: matrix.system == 'x86_64-linux'
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: nix eval --json "github:$GITHUB_REPOSITORY/$BASE#hostedCiPlan" > "$RUNNER_TEMP/base-plan.json"
-      - &group-receipts
-        name: Save evaluated groups and execution evidence
+      - name: Save evaluated groups and execution evidence
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: ci-receipt-${{ github.job }}-${{ runner.arch }}-${{ github.run_id }}
@@ -616,19 +576,15 @@ jobs:
           if-no-files-found: error
 
   runtime-plan:
-    needs: baseline
-    env: *evidence
+    needs: plan
     name: Resolve signed runtime results
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && needs.plan.outputs.digest == ''
     runs-on: ubuntu-24.04
     outputs:
       matrix: ${{ steps.runtime.outputs.matrix }}
       dispatch: ${{ steps.runtime.outputs.dispatch }}
     steps:
       - *checkout
-      - *runner-fingerprint
-      - *share-runner
-      - *download-proof
       - name: Enable KVM when available for an in-place test
         run: if [ -c /dev/kvm ]; then sudo chmod a+rw /dev/kvm; fi
       - *linux-storage
@@ -645,64 +601,8 @@ jobs:
           path: ${{ runner.temp }}/runtime-plan.json
           if-no-files-found: error
 
-  darwin-plan:
-    needs: baseline
-    env: *evidence
-    if: github.event_name == 'pull_request' && fromJSON(needs.baseline.outputs.topology).darwin
-    name: Prepare Darwin checks
-    runs-on: ${{ fromJSON(needs.baseline.outputs.topology).runners['aarch64-linux'] }}
-    outputs:
-      digest: ${{ steps.graph.outputs.digest }}
-      archive: ${{ steps.graph.outputs.archive }}
-      matrix: ${{ steps.groups.outputs.matrix }}
-      dispatch: ${{ steps.groups.outputs.dispatch }}
-    steps:
-      - *checkout
-      - *download-proof
-      - *install-nix
-      - *shared-public-caches
-      - name: Evaluate the current graph with signed evaluation inputs
-        id: graph
-        if: needs.baseline.outputs.run != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-          BASELINE: ${{ needs.baseline.outputs.run }}
-        run: |
-          echo "archive=darwin-checks-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
-          bash .github/ci/prepare_darwin.sh
-      - name: Select Darwin builds
-        id: groups
-        env:
-          SYSTEM: aarch64-darwin
-        run: python3 .github/ci/plan_outputs.py
-      - name: Transfer current check derivation and sources
-        if: steps.graph.outputs.digest != '' && steps.groups.outputs.transfer == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: ${{ steps.graph.outputs.archive }}
-          path: ${{ runner.temp }}/checks.tar
-          compression-level: 0
-          retention-days: *rerun-days
-          if-no-files-found: error
-      - *group-receipts
-
-  darwin-checks:
-    needs: [baseline, darwin-plan, bootstrap-darwin-builder]
-    if: needs.darwin-plan.outputs.dispatch == 'true'
-    name: ${{ matrix.group }} (${{ matrix.system }})
-    runs-on: *hosted-runner
-    env:
-      PROOF_DIGEST: ${{ needs.baseline.outputs.digest }}
-      PROOF_ARCHIVE: ${{ needs.baseline.outputs.archive }}
-      DARWIN_GRAPH: ${{ needs.darwin-plan.outputs.digest }}
-      DARWIN_ARCHIVE: ${{ needs.darwin-plan.outputs.archive }}
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.darwin-plan.outputs.matrix) }}
-    steps: *build-steps
-
   runtime-build:
-    needs: runtime-plan
+    needs: [plan, runtime-plan]
     if: needs.runtime-plan.outputs.dispatch == 'true'
     name: ${{ matrix.check }} (${{ matrix.system }})
     runs-on: ubuntu-24.04
@@ -713,9 +613,9 @@ jobs:
 
   rewind:
     name: Qualify heartbeat driver
-    needs: [baseline, required-ci]
+    needs: [plan, required-ci]
     if: >-
-      !cancelled() && needs.baseline.result == 'success' &&
+      !cancelled() && needs.plan.result == 'success' &&
       ((github.event_name == 'workflow_dispatch' && inputs.check == 'rewind-heartbeat') ||
       (needs.required-ci.result == 'success' && github.repository == 'dvicory/homelab' &&
       github.event_name == 'push' && github.ref == 'refs/heads/main' && github.sha == github.workflow_sha &&
@@ -756,8 +656,8 @@ jobs:
       source_attempt: ${{ github.run_attempt }}
 
   build-darwin-configuration:
-    needs: [plan, baseline, bootstrap-darwin-builder]
-    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.plan.result == 'success' && needs.bootstrap-darwin-builder.result == 'success' && needs.plan.outputs.darwin == 'true' }}
+    needs: [plan, bootstrap-darwin-builder]
+    if: needs.plan.outputs.darwin == 'true'
     name: darwinConfigurations (aarch64-darwin)
     runs-on: *hosted-runner
     environment:
@@ -778,7 +678,7 @@ jobs:
 
   native-applications:
     name: ${{ matrix.name }} (${{ matrix.system }})
-    needs: [plan, baseline]
+    needs: plan
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.native == 'true' }}
     runs-on: *hosted-runner
     strategy:
@@ -890,7 +790,8 @@ jobs:
           drv=$(jq -er .drvPath "$RUNNER_TEMP/artifact.json")
           /usr/bin/time -p python3 .github/ci/nix_timing.py nix build "$drv^*" --out-link "$RUNNER_TEMP/native-app" --json \
             > "$RUNNER_TEMP/native-evidence/build.json"
-      - *runner-fingerprint
+      - name: Identify the native Docker environment
+        run: *runner-fingerprint
       - name: Run complete declared native acceptance
         run: |
           set -euo pipefail
@@ -1026,7 +927,7 @@ jobs:
   required-ci:
     # Even a skipped manual job must never satisfy branch protection.
     name: ${{ github.event_name == 'workflow_dispatch' && 'Manual CI (diagnostic only)' || github.event_name == 'schedule' && 'Nightly independent CI' || 'Required CI' }}
-    needs: [baseline, plan, runtime-plan, runtime-build, linux-checks, linux-outputs, darwin-plan, darwin-checks, bootstrap-darwin-builder, build, build-darwin-configuration, native-applications, workflow-security]
+    needs: [plan, runtime-plan, runtime-build, linux-checks, linux-outputs, bootstrap-darwin-builder, build, build-darwin-configuration, native-applications, workflow-security]
     env: *evidence
     if: always() && (github.event_name != 'workflow_dispatch' || (inputs.check == '' && inputs.system == 'all'))
     runs-on: ubuntu-24.04
@@ -1036,18 +937,17 @@ jobs:
           CHECK: ${{ inputs.check }}
           SYSTEM: ${{ inputs.system }}
           RESULTS: ${{ toJSON(needs) }}
-          TOPOLOGY: ${{ needs.baseline.outputs.topology }}
         run: |
           set -euo pipefail
           test -z "$CHECK"
           [[ -z "$SYSTEM" || "$SYSTEM" = all ]]
-          jq -e --arg event "$GITHUB_EVENT_NAME" --argjson topology "$TOPOLOGY" '
+          jq -e --arg event "$GITHUB_EVENT_NAME" '
             . as $jobs | to_entries | all(.[];
-              .value.result == (if ((.key == "runtime-plan" or .key == "linux-checks" or .key == "linux-outputs" or .key == "darwin-plan" or .key == "darwin-checks") and $event != "pull_request")
-                or (.key == "build-darwin-configuration" and $event == "pull_request")
-                or (($topology.darwin | not) and (.key == "bootstrap-darwin-builder" or .key == "build-darwin-configuration" or .key == "darwin-plan" or .key == "darwin-checks"))
+              .value.result == (if ((.key == "runtime-plan" or .key == "linux-checks" or .key == "linux-outputs")
+                  and ($event != "pull_request" or ($jobs.plan.outputs.digest // "") != ""))
+                or (.key == "build-darwin-configuration" and $jobs.plan.outputs.darwin == "false")
+                or (.key == "bootstrap-darwin-builder" and $jobs.plan.outputs.bootstrap == "false")
                 or (.key == "build" and $jobs.plan.outputs.build == "false")
-                or (.key == "darwin-checks" and $jobs["darwin-plan"].outputs.dispatch == "false")
                 or (.key == "runtime-build" and $jobs["runtime-plan"].outputs.dispatch != "true")
                 or (.key == "native-applications" and $jobs.plan.outputs.native == "false")
                 then "skipped" else "success" end))' <<< "$RESULTS"
@@ -1068,7 +968,7 @@ jobs:
           pattern: executor-*-${{ needs.plan.outputs.executor_attempt }}
           path: ${{ runner.temp }}/runners
       - name: Download runtime substitutions
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && env.PROOF_DIGEST == ''
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: runtime-plan-${{ github.run_id }}
@@ -1090,10 +990,15 @@ jobs:
           path: ${{ runner.temp }}/required-receipts
       - name: Review changes to hosted coverage
         if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          EXACT: ${{ needs.plan.outputs.exact }}
         run: |
           set -euo pipefail
-          if [ -n "$PROOF_DIGEST" ]; then
-            jq -e '.[0].plan' "$RUNNER_TEMP/baseline/evidence.json" > "$RUNNER_TEMP/base-plan.json"
+          if [ "$EXACT" = true ]; then
+            jq -e --arg base "$BASE" '.[0] | select(.source == $base) | .plan' "$RUNNER_TEMP/baseline/evidence.json" > "$RUNNER_TEMP/base-plan.json"
+          elif [ -n "$PROOF_DIGEST" ]; then
+            cp "$RUNNER_TEMP/required-plan/base-plan.json" "$RUNNER_TEMP/base-plan.json"
           else
             cp "$RUNNER_TEMP"/required-receipts/ci-receipt-linux-outputs-*/base-plan.json "$RUNNER_TEMP/base-plan.json"
           fi
@@ -1108,14 +1013,14 @@ jobs:
       - name: Reject missing platforms executions or checked report bytes
         env:
           RUN_ID: ${{ github.run_id }}
-          TOPOLOGY: ${{ needs.baseline.outputs.topology }}
+          TOPOLOGY: ${{ needs.plan.outputs.topology }}
           PYTHONPATH: modules/tests/_kubernetes-api
         run: python3 .github/ci/verify.py "$RUNNER_TEMP"
       - name: Bind verified results to the main verifier
         id: verified
         if: github.repository == 'dvicory/homelab' && (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && github.sha == github.workflow_sha && github.run_attempt == '1'
         run: echo "name=ci-proof-$(git rev-parse HEAD:.github)" >> "$GITHUB_OUTPUT"
-      - name: Save independently verified executions for this base only
+      - name: Save independent executions for matching future PR inputs
         if: steps.verified.outputs.name != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

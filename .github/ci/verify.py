@@ -39,27 +39,6 @@ def matches(proof, application, artifact, runner):
             and all(runner.get(k) for k in ("os", "image", "kernel", "docker")))
 
 
-def plan_reuse(root):
-    plan = json.loads((root / "check-inventory.json").read_bytes())["x86_64-linux"]
-    from evidence import load as load_proofs
-    from plan_runtime import foreign_hits
-    proofs = load_proofs(root)
-    artifacts = json.loads((root / "native-artifacts.json").read_bytes())
-    current = runners(root) + [json.loads((root / "runner.json").read_bytes())]
-    reuse = {}
-    for application in plan["nativeApplications"]:
-        name = application["name"]
-        for proof in proofs:
-            prior = proof["results"].get(name)
-            if prior and prior["runner"] in current and matches(
-                    prior, application | {"system": "x86_64-linux"}, artifacts[name], prior["runner"]):
-                reuse[name] = {"artifact": artifacts[name], "runner": prior["runner"], "run": proof["run"]}
-                break
-    print("Matched native results:", {name: item["run"] for name, item in reuse.items()})
-    (root / "reuse.json").write_text(json.dumps(reuse))
-    (root / "runtime-reuse.json").write_text(json.dumps(foreign_hits(proofs)))
-
-
 def runtime_receipts(preflight, inventories, receipts, artifacts):
     system = "x86_64-linux"
     checks = {entry["name"]: entry for entry in preflight["checks"]}
@@ -173,7 +152,7 @@ def account(plan, inventories, receipts, reports, artifacts, *, prior=None, reus
         require(result["drvPath"] == artifact["drvPath"] and outputs == artifact["outputs"],
                 "execution built an artifact other than its Nix declaration")
         if receipt.get("reusedFrom") is not None:
-            require(identity[0] == "build", "unexpected receipt reuse")
+            require(identity[0] in ("build", "bootstrap"), "unexpected receipt reuse")
             source = [r for p in proofs if p["run"] == receipt["reusedFrom"]
                       for r in p["builds"] if key(r) == identity]
             require(len(source) == 1 and all(
@@ -417,6 +396,10 @@ def coverage_summary(base, current):
 
 
 def self_test():
+    from evidence import lookup
+    from plan_outputs import partition
+    from plan_runtime import plan as plan_runtime
+
     # One runnable accounting check; real report semantics belong to the packaged app.
     def build(name):
         return {"drvPath": f"/nix/store/{name}.drv", "outputs": {"out": f"/nix/store/{name}"}}
@@ -431,7 +414,8 @@ def self_test():
 
     for system in ("aarch64-darwin", "aarch64-linux", "x86_64-linux"):
         result = build(f"{system}-contract")
-        fast = {"name": "contract", "drvPath": result["drvPath"], "hosted": True, "runtime": False, "reason": ""}
+        fast = {"name": "contract", "drvPath": result["drvPath"], "hosted": True,
+                "runtime": False, "reason": "", "requirements": {}}
         runtime_result = build(f"{system}-runtime")
         runtime = fast | {"name": "runtime-proof", "drvPath": runtime_result["drvPath"], "runtime": True}
         unsupported = fast | {"name": "unsupported-proof", "drvPath": None, "hosted": False, "reason": "unsupported feature"}
@@ -439,7 +423,8 @@ def self_test():
         inventories[system] = inventory
         plan[system] = {"inventory": {part: [{k: v for k, v in entry.items() if k != "drvPath"} for entry in entries]
                                              for part, entries in inventory.items()},
-                        "groups": ["checks", "packages", "darwinConfigurations", "futureOutputGroup"], "nativeApplications": []}
+                        "groups": ["checks", "packages", "darwinConfigurations", "futureOutputGroup"],
+                        "priority": [], "nativeApplications": []}
         for group in plan[system]["groups"]:
             execution("build", system, group, "", build(f"{system}-{group}"),
                       checks=[{"name": "contract", "drvPath": result["drvPath"]}] if group == "checks" else [])
@@ -520,6 +505,35 @@ def self_test():
         return account(plan, inventories, receipts[:index] + receipts[index+1:], reports,
                        artifacts[:index] + artifacts[index+1:], preflight={"checks": items})
     assert cached([entry]) == proof
+
+    # First proof has only native results. A later proof covers the builds,
+    # including bootstrap. No executor may be needed, but every receipt is.
+    history = [{"run": "1", "results": proof, "builds": []},
+               {"run": "2", "results": {}, "builds": [r for r in receipts if r["role"] != "native"]}]
+    projections = {s: {"groups": {}, "runtime": {}, "inventory": inv} for s, inv in inventories.items()}
+    for declaration in artifacts:
+        role, system, group, check = key(declaration)
+        section = {"native": "nativeApplications", "bootstrap": "bootstrap"}.get(role)
+        section = section or ("runtime" if check else "groups")
+        projections[system].setdefault(section, {})[check or group] = declaration["artifact"]
+    preflight = {"checks": [{"name": entry["name"], "artifact": entry["artifact"]}], "priority": []}
+    assert not plan_runtime(preflight, history, in_place=False)
+    dispatch, resolved, choices = partition(plan, "pull_request", history, projections, [args[2]])
+    assert not any(dispatch[k] for k in ("build", "native", "darwin", "bootstrap"))
+    declarations = resolved["artifacts"]
+    assert account(plan, resolved["inventories"], [lookup(history, d) for d in declarations], {},
+                   declarations, prior=selected_prior(history, choices, [args[2]]), reuse=choices,
+                   preflight=preflight, proofs=history) == proof
+    projections["aarch64-linux"]["groups"]["packages"] = build("changed")
+    dispatch, resolved, choices = partition(plan, "pull_request", history, projections, [])
+    assert dispatch["native"] and not choices
+    assert [(r["system"], r["group"]) for r in dispatch["matrix"]["include"]] == [("aarch64-linux", "packages")]
+    projections["aarch64-darwin"].pop("groups")
+    dispatch, resolved, _ = partition(plan, "pull_request", history, projections)
+    assert dispatch["darwin"] and dispatch["bootstrap"]
+    assert "aarch64-darwin" not in resolved["inventories"]
+    assert not any(d["role"] == "bootstrap" for d in resolved["artifacts"])
+
     previous = [{"run": "7", "builds": receipts}]
     reused = copy.deepcopy(receipts)
     reused[0]["reusedFrom"] = "7"
@@ -633,8 +647,6 @@ if __name__ == "__main__":
         print(coverage_summary(json.loads(Path(base).read_bytes()), json.loads(Path(current).read_bytes())))
     elif sys.argv[1] == "--record-checks":
         record_checks(Path(sys.argv[2]), sys.argv[3])
-    elif sys.argv[1] == "--plan-reuse":
-        plan_reuse(Path(sys.argv[2]))
     elif sys.argv[1] == "--reuse-build":
         from evidence import load as load_proofs, lookup
         root = Path(sys.argv[2])
@@ -652,13 +664,18 @@ if __name__ == "__main__":
         reuse = json.loads((root / "required-plan/reuse.json").read_bytes())
         preflight = None
         if os.environ["GITHUB_EVENT_NAME"] == "pull_request":
-            preflight = json.loads((root / "runtime/runtime-plan.json").read_bytes())
+            folder = "required-plan" if proofs else "runtime"
+            preflight = json.loads((root / folder / "runtime-plan.json").read_bytes())
         plan, inventories, receipts, reports, artifacts = load(root, os.environ["RUN_ID"])
         if proofs:
             from evidence import lookup
-            for declaration in json.loads((root / "required-plan/runtime-reuse.json").read_bytes()):
+            resolved = json.loads((root / "required-plan/resolved.json").read_bytes())
+            for system, inventory in resolved["inventories"].items():
+                require(system in plan and system not in inventories, "unexpected/duplicate reused inventory")
+                inventories[system] = inventory
+            for declaration in resolved["artifacts"]:
                 receipt = lookup(proofs, declaration)
-                require(receipt and declaration["group"] == "runtime", "unbound runtime proof")
+                require(receipt, "unbound prior execution")
                 receipts.append(receipt)
                 artifacts.append(declaration)
         require(set(plan) == set(json.loads(os.environ["TOPOLOGY"])["runners"]),
@@ -679,6 +696,6 @@ if __name__ == "__main__":
                 "run": os.environ["RUN_ID"], "source": os.environ["GITHUB_SHA"],
                 "event": os.environ["GITHUB_EVENT_NAME"], "results": verified,
                 "plan": plan,
-                "builds": [r for r in receipts if r["role"] == "build"],
+                "builds": [r for r in receipts if r["role"] in ("build", "bootstrap")],
             }))
         print("all required platforms, output groups, runtime/native executions, bootstrap and checked report bytes accounted for")

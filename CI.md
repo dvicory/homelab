@@ -198,10 +198,11 @@ Set `check` and `system` only to diagnose a selected registration. Manual
 runs are diagnostic: they do not replace a PR's final required status or
 publish helpers, even when every selected job passes.
 
-PRs can reuse verified builds and native results from successful
-first-attempt main pushes or nightly runs at the exact base commit
-within 24 hours. The verifier tree and each derivation and its outputs
-must match. For native tests the application arguments must also match,
+PRs, including stacked PRs, can reuse verified builds and native results
+from successful first-attempt main pushes and nightly runs within 24 hours.
+CI prefers the exact base, then checks recent main revisions. It never
+trusts results from another PR. The verifier tree, current derivation and
+outputs must match. For native tests the application arguments must also match,
 and the current run must observe the same runner image, kernel and
 Docker version. Otherwise CI runs the affected work. Required CI checks
 each result against its source and checks the combined Kubernetes reports.
@@ -212,15 +213,16 @@ Main and manual runs execute native applications afresh. Nightly CI
 builds checks and VMs on clean workers using only cache.nixos.org for
 substitutions. It cannot publish to Cachix or release helpers.
 
-PR checks start alongside the inventory. A hosted Linux runner can
-evaluate the Darwin check graph using signed evaluation inputs.
-With an exact prior result and a matching current inventory, neither a
-Darwin check nor an ARM runtime test needs a separate worker. Missing
-evidence sends the work to its native platform. Darwin builds run on macOS.
+With main evidence, one Linux planner resolves current Nix identities
+and requests workers only for missing results. Signed evaluation inputs
+allow Linux to check foreign graphs. Missing inputs require native
+evaluation. Darwin builds run on macOS; a configuration build also
+needs the Linux builder closure. Without evidence, CI uses the cold
+Linux workers. The coverage summary always compares the actual PR base.
 
 For remaining x86 Linux runtime checks the PR plan verifies signed
-results from Homelab Cachix. A single ordinary KVM miss can run on the
-planner with its evaluated derivation. Other misses get dedicated
+results from Homelab Cachix. On the cold path, a single ordinary KVM
+miss can run on the runtime planner. Other misses get dedicated
 runners. A failed execution is never retried. Each platform renders and
 validates its own manifests and schemas. Hosted Kyverno scenarios run
 once on x86 Linux; different policy input digests fail Required CI.
@@ -271,10 +273,10 @@ have these jobs:
 
 | Stage | Script | Result |
 | --- | --- | --- |
-| Select | `evidence.py` | Eligible main executions for this exact PR base |
-| Plan | `plan_outputs.py` | Output groups already verified, built on Linux or sent to macOS |
+| Select | `evidence.py` | Eligible independent main executions, exact base first |
+| Plan | `plan_outputs.py` | Current verification identities and workers for unresolved work |
 | Plan | `plan_runtime.py` | Verified runtime results and a job matrix for misses |
-| Prepare | `prepare_darwin.sh` | Current Darwin graph or a request for native evaluation |
+| Prepare | `evaluation_inputs.sh` | Signed evaluation inputs and optional Darwin graph transfer |
 | Execute | `rewind.sh` | Qualify or select an optional heartbeat driver before testing |
 | Measure | `nix_timing.py` | Build timings and realized evaluation inputs, never pass criteria |
 | Verify | `verify.py` | Match native evidence, record builds and reconcile all receipts with the plan |

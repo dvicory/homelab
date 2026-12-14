@@ -464,6 +464,7 @@ in
       in
       {
         inherit (p) source;
+        inventory = p.inventory.runtime;
         inherit (self.hostedCiPlan.${system}) priority;
         checks = map (entry: {
           inherit (entry) name requirements;
