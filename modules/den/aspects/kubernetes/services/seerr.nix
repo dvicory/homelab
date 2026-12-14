@@ -9,8 +9,8 @@ let
   };
   images.seerr = {
     repository = "ghcr.io/seerr-team/seerr";
-    tag = "v3.4.1";
-    digest = "sha256:f4768de5f616248d723e05891f3345a1402123775d03bf0890dbfedc0831bda1";
+    tag = "v3.5.2";
+    digest = "sha256:aadee014b40e28cf9aa4928bc9d1183a6eb08f8c44d543cddc9efdcb16549be2";
   };
   retainedEntry =
     computeResources: key:

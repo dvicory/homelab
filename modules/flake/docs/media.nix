@@ -112,10 +112,9 @@ in
         formats and scores, so a shared quality ladder does not mean identical
         release preferences. Review those differences before changing policy.
 
-        Configarr reconciles managed profile names, quality structure and scores,
-        but pinned Configarr 1.32 does **not** repair allowed-checkbox-only drift
-        when names/grouping/order still match. Inspect allowed qualities after a
-        policy change; do not expect a scheduled run to undo that isolated UI edit.
+        After a policy change, check the allowed qualities in Radarr and
+        Sonarr. A successful Configarr run may leave a manually toggled
+        checkbox unchanged when the quality names and order still match.
 
         ## Update managed policy
 
@@ -128,7 +127,7 @@ in
         1. Review the candidate upstream changes. In `source.json`, update `revision`
            and/or `templateRevision` to full immutable Git commit SHAs; unchanged
            repositories need no pin bump. Keep a template revision compatible with
-           Configarr 1.32's legacy template layout. Review selected profile IDs and
+           the selected Configarr release's template layout. Review selected profile IDs and
            each app's resulting qualities, custom formats and scores; a new SHA is
            not approval of changed guide preferences.
         2. Use [Deploy configuration](../operations.md#deploy-configuration) for
@@ -612,6 +611,32 @@ in
         these records by hand; reconciliation owns them. Other clients and servers
         are left alone, although Seerr clears another server's default flag when
         selecting the managed default for that tier.
+
+        ### Upgrade or roll back Seerr
+
+        **Schedule downtime before merging to `main`.** Argo can deploy Seerr
+        without a host switch. Block other syncs during the window.
+
+        1. Disable automatic sync on the root `apps` Application first. Let its
+           operation finish or terminate it and wait until idle. Otherwise it can
+           restore child automation. Repeat for `seerr` and `media-configuration`.
+           Confirm all three holds and no pending, running or terminating operations.
+        2. Check the live schedules and catch-up windows for `media-configarr`
+           and `media-config-seerr` (both declared as 900 seconds). Work outside
+           those windows. Suspend both CronJobs, record the hook Job UIDs, and
+           drain Jobs and Pods, including retries. Stop Seerr. Verify no writers
+           remain, then take and verify a cold backup of its database and settings
+           together **before merge**.
+        3. Keep automatic sync off through verification. At the merged revision,
+           manually sync `seerr` first, then the whole `media-configuration` app.
+           This resumes both schedules **before** the PostSync hooks. Require both
+           hook Jobs to complete with new UIDs. Check sign-in, selected libraries,
+           Arr connections and request options.
+        4. On failure, drain Argo operations, suspend both schedules again, drain
+           helpers and stop Seerr. Restore the cold copy, old image and matching
+           helper. Never start the old image on the migrated database. Verify again
+           and revert the desired release in Git before restoring automation.
+        5. After verification, restore the child policies, then `apps` last.
 
         ### Source cache and offline recovery
 

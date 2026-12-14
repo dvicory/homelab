@@ -165,7 +165,7 @@ data:
         }
       }
 
-      // The Seerr library GET mutates enabled flags. Discover the ID from Jellyfin first.
+      // Discover the declared IDs from Jellyfin before mutating Seerr's library flags.
       const jellyfinUrl = (jellyfinSettings.useSsl ? 'https://' : 'http://') +
         jellyfinSettings.ip + ':' + jellyfinSettings.port + jellyfinSettings.urlBase;
       const configuredJellyfin = await request('/settings/jellyfin');
@@ -184,21 +184,43 @@ data:
       const selected = declaredLibraries.map(library => {
         const folder = one(folders?.Items, item => item.Name === library.name && item.Type === 'CollectionFolder' &&
           item.CollectionType === library.collectionType, library.name + ' library');
-        if (typeof folder?.Id !== 'string' || !folder.Id || folder.Id.includes(',')) {
+        if (typeof folder?.Id !== 'string' || !folder.Id) {
           throw new Error('Configured ' + library.name + ' library not found or invalid');
         }
         if (folders.Items.filter(item => item.Id === folder.Id).length !== 1) throw new Error('Ambiguous ' + library.name + ' library ID');
         return { ...library, id: folder.Id };
       });
       const ids = selected.map(library => library.id);
-      // enable takes a comma-separated list; Jellyfin IDs never contain commas.
-      const enabled = await request('/settings/jellyfin/library?sync=true&enable=' + encodeURIComponent(ids.join(',')));
-      for (const library of selected) {
-        const active = one(enabled, item => item.id === library.id, 'enabled ' + library.name + ' library');
-        if (active?.name !== library.name || active.type !== seerrType[library.collectionType] || active.enabled !== true) {
-          throw new Error('Seerr did not enable the configured ' + library.name + ' library');
+      // Seerr 3.5 separates discovery from flag updates; library GETs are read-only.
+      function checkLibraries(libraries, verifyFlags) {
+        if (!Array.isArray(libraries)) throw new Error('Invalid Seerr library list');
+        const byId = new Map();
+        for (const library of libraries) {
+          const id = library?.id;
+          if (typeof id !== 'string' || !id || id === '.' || id === '..' || byId.has(id) ||
+              typeof library.enabled !== 'boolean') throw new Error('Invalid or duplicate Seerr library');
+          if (verifyFlags && library.enabled !== ids.includes(id)) throw new Error('Unexpected Seerr library selection');
+          byId.set(id, library);
+        }
+        for (const library of selected) {
+          const found = byId.get(library.id);
+          if (found?.name !== library.name || found.type !== seerrType[library.collectionType]) {
+            throw new Error('Seerr did not discover the configured ' + library.name + ' library');
+          }
         }
       }
+      const discovered = await request('/settings/jellyfin/library/sync', 'POST');
+      checkLibraries(discovered, false);
+      for (const library of discovered) {
+        const enabled = ids.includes(library.id);
+        if (library.enabled !== enabled) {
+          const updated = await request('/settings/jellyfin/library/' + encodeURIComponent(library.id), 'PUT', { enabled });
+          if (updated?.id !== library.id || updated.enabled !== enabled) {
+            throw new Error('Seerr did not update the configured library flag');
+          }
+        }
+      }
+      checkLibraries(await request('/settings/jellyfin/library'), true);
       const started = checkedStatus(await request('/settings/jellyfin/sync', 'POST', { start: true }), ids);
       if (!started.running) throw new Error('Jellyfin full sync did not start');
       let completed = false;
@@ -211,13 +233,7 @@ data:
         }
       }
       if (!completed) throw new Error('Jellyfin full sync exceeded deadline');
-      const libraries = (await request('/settings/jellyfin'))?.libraries;
-      for (const library of selected) {
-        const ready = one(libraries, item => item.id === library.id, 'ready ' + library.name + ' library');
-        if (ready?.name !== library.name || ready.enabled !== true) {
-          throw new Error('Configured ' + library.name + ' library did not remain enabled');
-        }
-      }
+      checkLibraries((await request('/settings/jellyfin'))?.libraries, true);
       await request('/settings/initialize', 'POST');
     }
 
