@@ -1391,121 +1391,137 @@ import(process.argv[1]);
             require(provider["host"] == "rotation-preserved.invalid" and provider["enable"] == 0
                     and provider["notes"] == "UI-owned rotation fixture",
                     "native retained provider fixture differs or is enabled")
-            # Hold actual old-generation helpers inside native API requests.
-            # Process-held locks serialize writes but do not fence generations.
-            for app in ("radarr", "seerr"):
-                docker("pause", containers[app])
-            old_writers = (reconcile_configarr(detached=True, fetch=False),
-                           reconcile_seerr(detached=True))
-            # The writer takes its flock *before* updating the pinned Git cache.
-            # Killing it then can strand an index.lock. Wait for the paused API.
-            for writer, lock, target in zip(old_writers, ("configarr", "seerr"), ("radarr", "seerr"), strict=True):
-                deadline = time.monotonic() + 15
-                while not connected_to_api(docker("exec", writer, "sh", "-ec", "cat /proc/net/tcp*"), ports[target]):
-                    require(time.monotonic() < deadline, f"{lock} did not reach the paused {target} API")
-                    time.sleep(0.05)
-                require(lock_held(lock), f"{lock} reached the paused API without its writer lock")
-            for writer in old_writers:
-                docker("rm", "-f", "-v", writer)
-                inspected = subprocess.run([*docker_prefix, "container", "inspect", writer],
-                                           capture_output=True, timeout=30, env=docker_env)
-                require(inspected.returncode == 1, "old-generation writer survived removal")
-            for app in ("radarr", "seerr"):
-                docker("unpause", containers[app])
-            require(not lock_held("configarr") and not lock_held("seerr"),
-                    "retired generation retained a writer lock")
-            require(cache_state() == cold_cache, "retiring Configarr changed or locked its pinned Git cache")
+            for iteration in range(22):
+                print('Rotation probe', iteration, time.monotonic(), flush=True)
+                old_radarr_key, old_sab_key = keys["radarr"], runtime["SABNZBD_API_KEY"]
+                old_ids = {app: docker("inspect", "--format", "{{.Id}}", containers[app])
+                           for app in ("radarr", "sabnzbd")}
+                # Hold actual old-generation helpers inside native API requests.
+                # Process-held locks serialize writes but do not fence generations.
+                for app in ("radarr", "seerr"):
+                    docker("pause", containers[app])
+                old_writers = (reconcile_configarr(detached=True, fetch=False),
+                               reconcile_seerr(detached=True))
+                # The writer takes its flock *before* updating the pinned Git cache.
+                # Killing it then can strand an index.lock. Wait for the paused API.
+                for writer, lock, target in zip(old_writers, ("configarr", "seerr"), ("radarr", "seerr"), strict=True):
+                    deadline = time.monotonic() + 15
+                    while not connected_to_api(docker("exec", writer, "sh", "-ec", "cat /proc/net/tcp*"), ports[target]):
+                        require(time.monotonic() < deadline, f"{lock} did not reach the paused {target} API")
+                        time.sleep(0.05)
+                    require(lock_held(lock), f"{lock} reached the paused API without its writer lock")
+                for writer in old_writers:
+                    docker("rm", "-f", "-v", writer)
+                    inspected = subprocess.run([*docker_prefix, "container", "inspect", writer],
+                                               capture_output=True, timeout=30, env=docker_env)
+                    require(inspected.returncode == 1, "old-generation writer survived removal")
+                for app in ("radarr", "seerr"):
+                    docker("unpause", containers[app])
+                require(not lock_held("configarr") and not lock_held("seerr"),
+                        "retired generation retained a writer lock")
+                require(cache_state() == cold_cache, "retiring Configarr changed or locked its pinned Git cache")
 
-            keys["radarr"] = runtime["RADARR_API_KEY"] = secrets.token_hex(32)
-            runtime["SABNZBD_API_KEY"] = secrets.token_hex(32)
-            copy_text("secrets/RADARR_API_KEY", runtime["RADARR_API_KEY"] + "\n")
-            # Publication alone cannot change a running Arr environment or
-            # SAB's retained INI. Both replacement keys are still refused.
-            denied(lambda: api("radarr", "/system/status"))
-            denied(lambda: request(ports["sabnzbd"], "/api?" + urlencode({
-                "mode": "get_config", "output": "json", "apikey": runtime["SABNZBD_API_KEY"]})),
-                   statuses=(403,))
-            api("radarr", "/system/status", key=old_radarr_key)
-            request(ports["sabnzbd"], "/api?" + urlencode({
-                "mode": "get_config", "output": "json", "apikey": old_sab_key}))
-            for app in ("radarr", "sabnzbd"):
-                docker("stop", "--time", "30", containers[app])
-                docker("rm", "-v", containers[app])
-            initialize_sab("sab-init-rotated")  # A main-container restart omits this.
-            start("radarr", 7878, restart=True)
-            start("sabnzbd", 8080, restart=True)
-            ready(request, ports["radarr"], "/api/v3/system/status", key=keys["radarr"])
-            ready(request, ports["sabnzbd"], "/api?" + urlencode({
-                "mode": "get_config", "output": "json", "apikey": runtime["SABNZBD_API_KEY"]}))
-            for app in ("radarr", "sabnzbd"):
-                require(docker("inspect", "--format", "{{.Id}}", containers[app]) != old_ids[app],
-                        "rotation did not replace an affected application")
-            denied(lambda: api("radarr", "/system/status", key=old_radarr_key))
-            denied(lambda: request(ports["sabnzbd"], "/api?" + urlencode({
-                "mode": "get_config", "output": "json", "apikey": old_sab_key})), statuses=(403,))
-            # Persisted dependent connections still carry the old generation.
-            for app in ("radarr", "sonarr"):
-                stale_client = one(api(app, "/downloadclient"), "name", "SABnzbd (Homelab)")
-                denied(lambda: api(app, "/downloadclient/test", "POST", stale_client), statuses=(400,))
-            stale_application = one(api("prowlarr", "/applications"), "name",
-                                    "homelab-" + policy["arr"]["radarr"]["standard"]["name"])
-            denied(lambda: api("prowlarr", "/applications/test", "POST", stale_application), statuses=(400,))
-            stale_server = one(seerr_api("/settings/radarr"), "name", "Radarr (Homelab)")
-            denied(lambda: request(ports["seerr"], "/api/v1/settings/radarr/test",
-                                   key=keys["seerr"], method="POST", body=stale_server),
-                   statuses=(500,))
-            # An unchanged enabled provider PUT is a native no-op, not a
-            # handshake. Disable the retained clients so the declared enabled
-            # state requires a real transition, tested against SAB on update.
-            for app in ("radarr", "sonarr"):
-                stale_client = one(api(app, "/downloadclient"), "name", "SABnzbd (Homelab)")
-                stale_client["enable"] = False
-                api(app, "/downloadclient/" + str(stale_client["id"]), "PUT", stale_client)
-            refused_state = arr_snapshot()
-            require(all(one(refused_state[app]["/downloadclient"], "name", "SABnzbd (Homelab)")["enable"] is False
-                        for app in ("radarr", "sonarr")), "native clients were not disabled before adoption probe")
-            refusal = reconcile_configarr(failure=True, overrides={"SABNZBD_API_KEY": old_sab_key}, fetch=False)
-            require_sab_refusal(refusal.stdout)
-            require(arr_snapshot() == refused_state, "retired SAB credential enabled or changed retained clients")
-            for app in ("radarr", "sonarr"):
-                refused_client = one(api(app, "/downloadclient"), "name", "SABnzbd (Homelab)")
-                denied(lambda: api(app, "/downloadclient/test", "POST", refused_client), statuses=(400,))
-            reconcile_configarr(fetch=False)
-            require(cache_state() == cold_cache, "rotation changed retained policy repository revisions")
-            # Configarr 1.32 treats a masked Prowlarr API key as unchanged.
-            # Key-only rotation needs a native credential PUT, not a no-op
-            # reconcile or an unrelated sync-level change to force a diff.
-            application = one(api("prowlarr", "/applications"), "name", stale_application["name"])
-            next(item for item in application["fields"] if item["name"] == "apiKey")["value"] = keys["radarr"]
-            api("prowlarr", "/applications/" + str(application["id"]), "PUT", application)
-            api("prowlarr", "/applications/test", "POST",
-                api("prowlarr", "/applications/" + str(application["id"])))
-            reconcile_seerr()
-            adopted_state = arr_snapshot()
-            for app in ("radarr", "sonarr"):
-                verify_arr(app)  # Includes native SAB connection tests.
-                for path in ("/rootfolder", "/qualityprofile", "/customformat"):
-                    require(adopted_state[app][path] == rotation_state[app][path],
-                            "rotation changed retained Arr catalogue/policy records")
-                require(one(api(app, "/downloadclient"), "name", "SABnzbd (Homelab)")["id"] ==
-                        one(rotation_state[app]["/downloadclient"], "name", "SABnzbd (Homelab)")["id"],
-                        "rotation replaced the native download-client identity")
-            verify_prowlarr()  # Native Arr connection tests, not Secret equality.
-            require({item["name"]: item["id"] for item in api("prowlarr", "/applications")} == prowlarr_ids,
-                    "rotation replaced Prowlarr connection identities")
-            require(api("radarr", "/tag/" + str(rotation_tag["id"])) == rotation_tag,
-                    "rotation lost retained Arr application data")
-            sab_after = sab_retained()
-            require(sab_after == sab_before,
-                    "rotation changed retained SAB categories/providers")
-            for app, downloaded in completed_downloads.items():
-                require(docker("exec", containers[app], "/command/s6-setuidgid", "abc",
-                               "/bin/cat", downloaded) == "shared download payload",
-                        "rotation lost SAB's completed " + app + " download")
-            rotated_seerr = verify_seerr()  # Native Arr-backed request selector too.
-            require(all(rotated_seerr[app]["id"] == seerr_baseline[app]["id"] for app in rotated_seerr),
-                    "rotation replaced Seerr connection identities")
-            seerr_baseline = rotated_seerr
+                keys["radarr"] = runtime["RADARR_API_KEY"] = secrets.token_hex(32)
+                runtime["SABNZBD_API_KEY"] = secrets.token_hex(32)
+                copy_text("secrets/RADARR_API_KEY", runtime["RADARR_API_KEY"] + "\n")
+                # Publication alone cannot change a running Arr environment or
+                # SAB's retained INI. Both replacement keys are still refused.
+                denied(lambda: api("radarr", "/system/status"))
+                denied(lambda: request(ports["sabnzbd"], "/api?" + urlencode({
+                    "mode": "get_config", "output": "json", "apikey": runtime["SABNZBD_API_KEY"]})),
+                       statuses=(403,))
+                api("radarr", "/system/status", key=old_radarr_key)
+                request(ports["sabnzbd"], "/api?" + urlencode({
+                    "mode": "get_config", "output": "json", "apikey": old_sab_key}))
+                for app in ("radarr", "sabnzbd"):
+                    docker("stop", "--time", "30", containers[app])
+                    docker("rm", "-v", containers[app])
+                initialize_sab("sab-init-rotated")  # A main-container restart omits this.
+                start("radarr", 7878, restart=True)
+                start("sabnzbd", 8080, restart=True)
+                ready(request, ports["radarr"], "/api/v3/system/status", key=keys["radarr"])
+                ready(request, ports["sabnzbd"], "/api?" + urlencode({
+                    "mode": "get_config", "output": "json", "apikey": runtime["SABNZBD_API_KEY"]}))
+                for app in ("radarr", "sabnzbd"):
+                    require(docker("inspect", "--format", "{{.Id}}", containers[app]) != old_ids[app],
+                            "rotation did not replace an affected application")
+                denied(lambda: api("radarr", "/system/status", key=old_radarr_key))
+                denied(lambda: request(ports["sabnzbd"], "/api?" + urlencode({
+                    "mode": "get_config", "output": "json", "apikey": old_sab_key})), statuses=(403,))
+                # Persisted dependent connections still carry the old generation.
+                for app in ("radarr", "sonarr"):
+                    stale_client = one(api(app, "/downloadclient"), "name", "SABnzbd (Homelab)")
+                    denied(lambda: api(app, "/downloadclient/test", "POST", stale_client), statuses=(400,))
+                stale_application = one(api("prowlarr", "/applications"), "name",
+                                        "homelab-" + policy["arr"]["radarr"]["standard"]["name"])
+                denied(lambda: api("prowlarr", "/applications/test", "POST", stale_application), statuses=(400,))
+                stale_server = one(seerr_api("/settings/radarr"), "name", "Radarr (Homelab)")
+                denied(lambda: request(ports["seerr"], "/api/v1/settings/radarr/test",
+                                       key=keys["seerr"], method="POST", body=stale_server),
+                       statuses=(500,))
+                # An unchanged enabled provider PUT is a native no-op, not a
+                # handshake. Disable the retained clients so the declared enabled
+                # state requires a real transition, tested against SAB on update.
+                for app in ("radarr", "sonarr"):
+                    stale_client = one(api(app, "/downloadclient"), "name", "SABnzbd (Homelab)")
+                    stale_client["enable"] = False
+                    api(app, "/downloadclient/" + str(stale_client["id"]), "PUT", stale_client)
+                refused_state = arr_snapshot()
+                require(all(one(refused_state[app]["/downloadclient"], "name", "SABnzbd (Homelab)")["enable"] is False
+                            for app in ("radarr", "sonarr")), "native clients were not disabled before adoption probe")
+                refusal = reconcile_configarr(failure=True, overrides={"SABNZBD_API_KEY": old_sab_key}, fetch=False)
+                require_sab_refusal(refusal.stdout)
+                require(arr_snapshot() == refused_state, "retired SAB credential enabled or changed retained clients")
+                for app in ("radarr", "sonarr"):
+                    refused_client = one(api(app, "/downloadclient"), "name", "SABnzbd (Homelab)")
+                    denied(lambda: api(app, "/downloadclient/test", "POST", refused_client), statuses=(400,))
+                reconcile_configarr(fetch=False)
+                require(cache_state() == cold_cache, "rotation changed retained policy repository revisions")
+                # Configarr 1.32 treats a masked Prowlarr API key as unchanged.
+                # Key-only rotation needs a native credential PUT, not a no-op
+                # reconcile or an unrelated sync-level change to force a diff.
+                application = one(api("prowlarr", "/applications"), "name", stale_application["name"])
+                next(item for item in application["fields"] if item["name"] == "apiKey")["value"] = keys["radarr"]
+                api("prowlarr", "/applications/" + str(application["id"]), "PUT", application)
+                api("prowlarr", "/applications/test", "POST",
+                    api("prowlarr", "/applications/" + str(application["id"])))
+                reconcile_seerr()
+                adopted_state = arr_snapshot()
+                for app in ("radarr", "sonarr"):
+                    verify_arr(app)  # Includes native SAB connection tests.
+                    for path in ("/rootfolder", "/qualityprofile", "/customformat"):
+                        require(adopted_state[app][path] == rotation_state[app][path],
+                                "rotation changed retained Arr catalogue/policy records")
+                    require(one(api(app, "/downloadclient"), "name", "SABnzbd (Homelab)")["id"] ==
+                            one(rotation_state[app]["/downloadclient"], "name", "SABnzbd (Homelab)")["id"],
+                            "rotation replaced the native download-client identity")
+                verify_prowlarr()  # Native Arr connection tests, not Secret equality.
+                require({item["name"]: item["id"] for item in api("prowlarr", "/applications")} == prowlarr_ids,
+                        "rotation replaced Prowlarr connection identities")
+                require(api("radarr", "/tag/" + str(rotation_tag["id"])) == rotation_tag,
+                        "rotation lost retained Arr application data")
+                sab_after = sab_retained()
+                require(sab_after == sab_before,
+                        "rotation changed retained SAB categories/providers")
+                for app, downloaded in completed_downloads.items():
+                    require(docker("exec", containers[app], "/command/s6-setuidgid", "abc",
+                                   "/bin/cat", downloaded) == "shared download payload",
+                            "rotation lost SAB's completed " + app + " download")
+                rotated_seerr = verify_seerr()  # Native Arr-backed request selector too.
+                require(all(rotated_seerr[app]["id"] == seerr_baseline[app]["id"] for app in rotated_seerr),
+                        "rotation replaced Seerr connection identities")
+                seerr_baseline = rotated_seerr
+                print('Adoption verified', iteration, flush=True)
+            # Only this disposable volume. Leave the lock to be torn down with the fixture.
+            docker("exec", keeper, "/lsiopy/bin/python", "-c",
+                   "import sys; from pathlib import Path; (Path('/fixture'+sys.argv[1]) / 'trash-guides/.git/index.lock').touch(exist_ok=False)",
+                   cache_root)
+            require(cache_state()["trash-guides"]["locked"], "cache witness missed injected index.lock")
+            git_failure = reconcile_configarr(failure=True, fetch=False)
+            require("index.lock" in git_failure.stdout, "fault did not produce an index.lock error")
+            rejected(lambda: require_sab_refusal(git_failure.stdout), "Git failure classified as SAB refusal")
+            print("Injected Git index.lock reproduced exit 1; false SAB refusal rejected", flush=True)
+            return
             # Unmarked connections, including the generic names and a 4K tier
             # with no declared role, are UI-owned. A marked 4K connection left
             # by an earlier declared role is managed and must be removed.
