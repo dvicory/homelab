@@ -1,4 +1,4 @@
-name: Den recipe replay
+name: Matched Den replay
 on: workflow_dispatch
 permissions:
   contents: read
@@ -18,7 +18,7 @@ jobs:
       - uses: cachix/install-nix-action@448cde739abec1eaf0646249e3d25bb8d9bc7702
         with:
           github_access_token: ${{ github.token }}
-      - name: Evaluate head recipes before any exact evaluation
+      - name: Evaluate the same 13 guests, exact first
         env:
           PR: ${{ matrix.pr }}
         run: |
@@ -26,25 +26,32 @@ jobs:
           pair=$(jq -ce --arg n "$PR" '.[] | select(.pr==$n)' .github/ci/pairs.json)
           base=github:dvicory/homelab/$(jq -r .before <<< "$pair")
           head=github:dvicory/homelab/$(jq -r .after <<< "$pair")
-          args=(--impure --json --file modules/tests/_verification-impact.nix --argstr base "$base" --argstr head "$head" --arg requirements 'builtins.fromJSON (builtins.readFile ./.github/ci/cohort.json)')
-          for selector in after.recipes before.recipes report after.actual before.actual; do
+          cmd=(nix eval --impure --json --file modules/tests/_verification-impact.nix --argstr base "$base" --argstr head "$head" --arg requirements 'builtins.fromJSON (builtins.readFile ./.github/ci/matched.json)')
+          for selector in after.actual before.actual before.recipes after.recipes; do
             start=$(date +%s%3N)
-            nix eval "${args[@]}" "$selector" > "$RUNNER_TEMP/$selector"
-            echo "measurement $PR $selector $(( $(date +%s%3N) - start ))"
+            "${cmd[@]}" "$selector" > "$RUNNER_TEMP/$selector"
+            echo "matched $PR $selector $(( $(date +%s%3N) - start ))"
+            jq -e 'length==13 and all(.[]; .!=null)' "$RUNNER_TEMP/$selector"
           done
-          cd "$RUNNER_TEMP"
-          jq -c --slurpfile old before.actual --slurpfile new after.actual '
-            .actualChanges = [($old[0]+$new[0]|keys[]) as $k | select($old[0][$k]!=$new[0][$k]) | $k] |
-            .falseHits = (.predicted - (.predicted - .actualChanges))' report | tee result.json
-          jq -e '(.predicted|length)>0 and .falseHits==[]' result.json
-      - name: Keep measurements only
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: recipe-${{ matrix.pr }}
-          path: |
-            ${{ runner.temp }}/*.actual
-            ${{ runner.temp }}/*.recipes
-            ${{ runner.temp }}/result.json
-          if-no-files-found: warn
-          retention-days: 3
+          attr='checks.x86_64-linux.monitoring-grafana-runtime'
+          src=modules/tests/monitoring-grafana-runtime.nix
+          for side in before after; do
+            ref=github:dvicory/homelab/$(jq -r --arg s "$side" '.[$s]' <<< "$pair")
+            path=$(nix flake metadata --json "$ref" | jq -er .path)
+            dir="$RUNNER_TEMP/$side"
+            cp -r "$path" "$dir"
+            chmod -R u+w "$dir"
+            if [[ $side == after ]]; then
+              fixture="$attr.config.nodes.machine.environment.etc.\"grafana-test/objects.json\".source"
+              old=$(nix build --no-link --print-out-paths "path:$dir#$fixture")
+            fi
+            cp "$src" "$dir/$src"
+            nix eval --raw "path:$dir#$attr.drvPath" > "$RUNNER_TEMP/$side.drv"
+          done
+          cmp "$RUNNER_TEMP/before.drv" "$RUNNER_TEMP/after.drv"
+          new=$(nix build --no-link --print-out-paths "path:$dir#$fixture")
+          cmp "$old" "$new"
+          echo "grafana $PR identical fixture and stable derivation"
+          printf '\n# changed data\n' >> "$dir/generated/manifests/prod-home/monitoring/ConfigMap-grafana.yaml"
+          test "$(nix eval --raw "path:$dir#$attr.drvPath")" != "$(cat "$RUNNER_TEMP/after.drv")"
+          echo "grafana $PR changed manifest invalidated VM"
