@@ -289,7 +289,7 @@ jobs:
       # System builds and VM checks can fetch multi-GiB images. Hestia v3
       # buffers whole NARs in RAM; use durable/upstream caches for these groups.
       - name: Start Hestia cache
-        if: matrix.group != 'nixosConfigurations' && matrix.group != 'darwinConfigurations' && matrix.group != 'checks' && matrix.group != 'runtime'
+        if: matrix.group != 'nixosConfigurations' && matrix.group != 'darwinConfigurations' && matrix.group != 'checks' && matrix.group != 'runtime' && matrix.group != 'cacheRoots'
         uses: Mic92/hestia@dfed9ced335d28978ba74e513939a10db1f71025 # v3.1.0
         with:
           version: v3.1.0
@@ -405,8 +405,17 @@ jobs:
         env:
           CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
           CACHIX_CACHE: ${{ vars.CACHIX_CACHE }}
+          GROUP: ${{ matrix.group }}
+          SYSTEM: ${{ matrix.system }}
         run: |
           set -euo pipefail
+          if [ "$GROUP" = cacheRoots ]; then
+            root=$(readlink -f "$RUNNER_TEMP/result")
+            nix shell --inputs-from . nixpkgs#cachix --command cachix push "$CACHIX_CACHE" "$root"
+            nix shell --inputs-from . nixpkgs#cachix --command cachix pin "$CACHIX_CACHE" \
+              "ci-inputs-$SYSTEM" "$root" --keep-revisions 1
+            exit 0
+          fi
           shopt -s nullglob
           outputs=("$RUNNER_TEMP"/result*)
           if [ "${#outputs[@]}" -gt 0 ]; then
