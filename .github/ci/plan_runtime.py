@@ -33,7 +33,7 @@ def substitute(entry):
     return json.loads(built.stdout)
 
 
-def plan(projection, proofs, *, in_place=True):
+def plan(projection, proofs):
     checks = []
     for entry in projection['checks']:
         hit = lookup(proofs, dict(role='build', system='x86_64-linux', group='runtime',
@@ -48,7 +48,7 @@ def plan(projection, proofs, *, in_place=True):
                 entry['build'] = build
     misses = [entry for entry in checks if 'build' not in entry]
     # Preserve one VM per worker. Containers and Rewind need dedicated setup.
-    if in_place and len(misses) == 1:
+    if len(misses) == 1:
         entry = misses[0]
         req = entry['requirements']
         if (req['kvm'] and not req['uidRange'] and not req['cgroups'] and not entry['rewind']

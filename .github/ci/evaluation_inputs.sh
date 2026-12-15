@@ -12,16 +12,15 @@ native() {
 
 if [[ $1 == prefetch ]]; then
   gh run download "$BASELINE" -R "$GITHUB_REPOSITORY" \
-    -p "check-inventory-*-checks-$BASELINE" -D "$work/base" || exit 0
-  for inputs in "$work"/base/*/evaluation-paths; do
-    test -s "$inputs" || continue
-    mapfile -t paths < "$inputs"
-    for path in "${paths[@]}"; do
-      [[ $path =~ $store_path && $path != *.drv ]] || exit 1
-    done
-    nix copy --from https://dvicory-homelab.cachix.org --option require-sigs true "${paths[@]}" ||
-      echo "Missing signed evaluation inputs; unresolved checks will run natively."
+    -n "check-inventory-aarch64-darwin-checks-$BASELINE" -D "$work/base" || exit 0
+  inputs=$work/base/evaluation-paths
+  test -s "$inputs" || exit 0
+  mapfile -t paths < "$inputs"
+  for path in "${paths[@]}"; do
+    [[ $path =~ $store_path && $path != *.drv ]] || exit 1
   done
+  nix copy --from https://dvicory-homelab.cachix.org --option require-sigs true "${paths[@]}" ||
+    echo "Missing signed evaluation inputs; unresolved checks will run natively."
   exit 0
 fi
 

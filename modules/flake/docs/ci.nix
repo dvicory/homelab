@@ -164,15 +164,16 @@ in
         builds checks and VMs on clean workers using only cache.nixos.org for
         substitutions. It cannot publish to Cachix or release helpers.
 
-        With main evidence, one Linux planner resolves current Nix identities
-        and requests workers only for missing results. Signed evaluation inputs
-        allow Linux to check foreign graphs. Missing inputs require native
-        evaluation. Darwin builds run on macOS; a configuration build also
-        needs the Linux builder closure. Without evidence, CI uses the cold
-        Linux workers. The coverage summary always compares the actual PR base.
+        After platform discovery, Linux checks, system builds, VM resolution,
+        native application planning and Darwin preparation run independently.
+        Each worker checks for matching evidence before doing expensive work.
+        This uses more runners on a fully cached PR but lets misses start
+        without waiting for unrelated evaluations. Darwin builds run on macOS;
+        a configuration build also needs the Linux builder closure. The
+        coverage summary always compares the actual PR base.
 
         For remaining x86 Linux runtime checks the PR plan verifies signed
-        results from Homelab Cachix. On the cold path, a single ordinary KVM
+        results from Homelab Cachix. A single ordinary KVM
         miss can run on the runtime planner. Other misses get dedicated
         runners. A failed execution is never retried. Each platform renders and
         validates its own manifests and schemas. Hosted Kyverno scenarios run
