@@ -412,7 +412,18 @@ in
           checks = pkgs.linkFarm "ci-checks-hosted" (project system "checks" (hostedChecksFor system));
         }
         // lib.optionalAttrs (config.hostedCacheRoots != { }) {
-          cacheRoots = pkgs.linkFarm "ci-cache-roots" config.hostedCacheRoots;
+          # One missing output (e.g. Incus docs) can trigger the entire build.
+          cacheRoots = pkgs.linkFarm "ci-cache-roots" (
+            lib.concatLists (
+              lib.mapAttrsToList (
+                name: package:
+                map (output: {
+                  name = "${name}/${output}";
+                  path = package.${output};
+                }) package.outputs
+              ) config.hostedCacheRoots
+            )
+          );
         }
       )
     );
