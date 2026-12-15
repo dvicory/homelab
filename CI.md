@@ -161,6 +161,11 @@ artifacts; a missing or skipped job is not passing evidence. Start with
 collected sanitized reports. Remove credentials, kubeconfigs and workload
 data before sharing additional diagnostics.
 
+Main pushes retain the latest `ci-inputs-<system>` pin in Homelab
+Cachix. Fixtures declare expensive shared inputs in `hostedCacheRoots`,
+including compilers that the finished VM result does not reference.
+New inputs still need a first build. A pin is not test evidence.
+
 For Gateway prerequisite failures, inspect the sanitized
 `gatewayPrerequisiteWitness` in the native report. Its categories are
 hints, not a root-cause diagnosis; unavailable or unclassified results

@@ -112,6 +112,7 @@ let
     "root-esp-mirror"
     "prod-home-replacement"
     "prod-home-consumer-resilience"
+    "prod-home-media-boot"
     "host-telemetry-runtime"
     "monitoring-k3s-runtime"
     "monitoring-grafana-runtime"
@@ -343,7 +344,7 @@ let
       inventory = builtins.mapAttrs (_: map (entry: builtins.removeAttrs entry [ "drvPath" ])) (
         checkInventory system
       );
-      groups = builtins.attrNames ciJobs.${system};
+      groups = builtins.attrNames (ciJobs.${system} // self.hostedCiJobs.${system});
       inherit nativeApplications;
     };
 
@@ -384,6 +385,16 @@ let
     };
 in
 {
+  perSystem =
+    { ... }:
+    {
+      options.hostedCacheRoots = lib.mkOption {
+        type = lib.types.attrsOf lib.types.package;
+        default = { };
+        description = "Shared build inputs to retain in the rolling Cachix pin for this system.";
+      };
+    };
+
   flake = {
     # Pick up standard flake outputs without duplicating their inventory in CI.
     inherit ciJobs;
@@ -396,9 +407,23 @@ in
     hostedCiJobs = lib.genAttrs ciSystems (
       system:
       withSystem system (
-        { pkgs, ... }:
+        { pkgs, config, ... }:
         {
           checks = pkgs.linkFarm "ci-checks-hosted" (project system "checks" (hostedChecksFor system));
+        }
+        // lib.optionalAttrs (config.hostedCacheRoots != { }) {
+          # One missing output (e.g. Incus docs) can trigger the entire build.
+          cacheRoots = pkgs.linkFarm "ci-cache-roots" (
+            lib.concatLists (
+              lib.mapAttrsToList (
+                name: package:
+                map (output: {
+                  name = "${name}/${output}";
+                  path = package.${output};
+                }) package.outputs
+              ) config.hostedCacheRoots
+            )
+          );
         }
       )
     );

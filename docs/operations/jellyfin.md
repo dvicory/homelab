@@ -375,10 +375,11 @@ producer first, then select it only after normal main publication verifies it:
    nix build .#checks."$system".jellyfin-contracts \
      .#checks."$system".prod-home-manifests-fresh
    nix build .#checks.x86_64-linux.prod-home-replacement \
-     .#checks.x86_64-linux.prod-home-consumer-resilience
+     .#checks.x86_64-linux.prod-home-consumer-resilience \
+     .#checks.x86_64-linux.prod-home-media-boot
    ```
 
-   Both runtime checks are required. Each uses an independent x86_64 Linux
+   All three runtime checks are required. Each uses an independent x86_64 Linux
    KVM fixture, a builder permitting `sandbox = relaxed`, and registry access.
 6. Obtain separate consumer merge/rollout approval. Argo pulls the selected
    images; do not import helpers or activate the guest to deliver them.
@@ -387,13 +388,15 @@ producer first, then select it only after normal main publication verifies it:
 
 Expected result: selected source, patch and stock runtime cannot drift
 independently; changing an unselected producer leaves the selected release
-unchanged. `jellyfin-contracts` and both runtime checks pass. Each runtime
+unchanged. `jellyfin-contracts` and all three runtime checks pass. Each runtime
 fixture bootstraps the genuine Incus/ZFS/MergerFS/K3s/Argo stack from canonical
 manifests, provisions Jellyfin, delivers staged secrets, and verifies the stock
 image, administrator, libraries, and playback state.
 
-Both runtime checks must run their complete required scenario inventories;
-do not select scenarios by changed files.
+Consumer resilience exercises live media loss and return. Media boot restarts
+the guest without media, checks that Jellyfin stays blocked while CoreDNS stays
+available for three minutes, then restores media and verifies Argo self-healing.
+Run every scenario regardless of changed files.
 
 ### First real upgrade
 
@@ -409,8 +412,8 @@ record each item below in the upgrade pull request:
   mode replaced it and the patch is removed.
 - [ ] On the upgrade branch, a temporary edit that changes only the server
   image or digest, or only the provisioner source, fails evaluation.
-- [ ] Both `prod-home-replacement` and `prod-home-consumer-resilience` pass
-  their complete required scenario inventories at the upgrade's head.
+- [ ] `prod-home-replacement`, `prod-home-consumer-resilience` and
+  `prod-home-media-boot` pass at the upgrade's head.
 - [ ] After the Argo sync, the `provision` log on the production host reports
   that `/config` is initialized and left unchanged, the server reports the
   new version, and the administrator, libraries, and playback still work.

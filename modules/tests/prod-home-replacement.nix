@@ -240,7 +240,7 @@
             )
             "Replacement requires frozen main 90920/root 801bef6 K3s 1.35.8+k3s1 and the selected candidate K3s 1.36 guest";
           (pkgs.testers.runNixOSTest {
-            name = if family == "replacement" then "prod-home-replacement" else "prod-home-consumer-resilience";
+            name = "prod-home-${family}";
             globalTimeout = 4 * 60 * 60;
             requiredFeatures.kvm = true;
 
@@ -445,8 +445,15 @@
             });
         replacementTest = mkTest "replacement";
         consumerTest = mkTest "consumer-resilience";
+        mediaBootTest = mkTest "media-boot";
       in
       {
+        # The tiny VM result does not retain the patched daemon or the build-only compiler.
+        hostedCacheRoots = {
+          inherit (computeGuest) go;
+          incus = hostConfig.virtualisation.incus.package;
+          incus-client = hostConfig.virtualisation.incus.package.client;
+        };
         checks.prod-home-registry-failures =
           pkgs.runCommand "prod-home-registry-failures"
             {
@@ -456,8 +463,7 @@
               python3 ${./prod-home-registry-check.py} ${./prod-home-replacement.py}
               touch "$out"
             '';
-        # Replacement alone starts from the frozen 1.35 guest. Consumer
-        # resilience and registry classification remain candidate-only checks.
+        # Only replacement starts from the frozen 1.35 guest.
         legacyPackages.prod-home-replacement-test = replacementTest // {
           inherit
             fixture
@@ -477,6 +483,11 @@
         checks.prod-home-consumer-resilience = consumerTest // {
           meta = consumerTest.meta // {
             hestia.group = "${system}-prod-home-consumer-resilience";
+          };
+        };
+        checks.prod-home-media-boot = mediaBootTest // {
+          meta = mediaBootTest.meta // {
+            hestia.group = "${system}-prod-home-media-boot";
           };
         };
       }

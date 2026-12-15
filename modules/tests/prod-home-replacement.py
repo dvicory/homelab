@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the required prod-home replacement or consumer-resilience acceptance.
+"""Run a required prod-home recovery scenario.
 
 This is intentionally a real-runtime test on the fixture architecture. It
 never substitutes a fake Incus, Kubernetes, Argo, or Jellyfin API. The fixture
@@ -16,7 +16,7 @@ Jellyfin manifests, and Argo reconciles. K3s pulls the pinned registry images
 over the network. Jellyfin behavior itself is exercised through the
 jellyfin_smoke helper; this driver owns only platform orchestration.
 
-CI requires both fixture families on independent KVM runners. Replacement
+CI requires independent KVM runners for each scenario. Replacement
 alone creates frozen main 90920/root 801bef6's real K3s 1.35 guest, refuses
 different-bundle create, then explicitly replaces it with the selected 1.36.
 The old SQLite datastore is discarded, not migrated in place. Both guests use
@@ -24,8 +24,8 @@ the shipped bootstrap/Argo/application recovery with the same application
 manifests/images and host-owned data/identity. This is not a full historical
 host upgrade or a cold backup/restore test: the outer host and application
 releases are the candidate's. Host activation does not install a new guest
-bundle. Consumer resilience owns candidate-only accelerator, provision-failure,
-media-loss and self-healing transitions.
+bundle. Consumer resilience tests accelerator, provision failure and live media
+loss. Media boot tests restart without media, restoration and Argo self-healing.
 Detailed Argo resource retirement is required through the native API suite.
 
   sudo modules/tests/prod-home-replacement.py \
@@ -2007,9 +2007,8 @@ def run_scenario(args: argparse.Namespace) -> None:
                           "state-root mode drift cannot create a guest")
                 finally:
                     os.chmod(state_path, state_mode)
-            if args.scenario == "replacement":
-                # Hotplug/loss belongs to consumer resilience; replacement
-                # starts with the real granted device and must regain it.
+            if args.scenario != "consumer-resilience":
+                # Only the hotplug test starts without the granted device.
                 run("modprobe", "vgem")
                 run("udevadm", "settle")
             runtime.created_instance = True
@@ -2394,7 +2393,9 @@ def run_scenario(args: argparse.Namespace) -> None:
                     (runtime.media_path / "library" / ".returned").unlink()
                     after_init = runtime.guest("cat", "/proc/1/stat").split()[21]
                     check(after_init == before_init, "source return recovers Jellyfin without a node restart")
-    
+
+            if args.scenario == "media-boot":
+                # Keep the outage, restoration and self-healing on the same guest.
                 runtime.stop_media()
                 runtime.incus("stop", instance_name, "--timeout=120")
                 runtime.incus("start", instance_name)
@@ -2549,8 +2550,8 @@ def run_scenario(args: argparse.Namespace) -> None:
 
 def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser(description=__doc__)
-    result.add_argument("--scenario", required=True, choices=("replacement", "consumer-resilience"),
-                        help="required fixture family; CI runs both on independent KVM runners")
+    result.add_argument("--scenario", required=True, choices=("replacement", "consumer-resilience", "media-boot"),
+                        help="required fixture family; CI runs each on an independent KVM runner")
     result.add_argument("--bundle", required=True, type=Path, help="candidate Nix store guest bundle for the fixture architecture")
     result.add_argument("--baseline-bundle", type=Path, help="replacement only: frozen main 90920/root 801bef6 real K3s 1.35 bundle")
     result.add_argument("--versions", type=Path, help="replacement only: evaluated baseline/candidate source, system and K3s provenance JSON")
