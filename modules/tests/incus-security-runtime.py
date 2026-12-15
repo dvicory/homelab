@@ -217,6 +217,8 @@ with subtest("7.4 accepts the old compute profile but rejects tightening the pro
         if device["type"] == "disk" and "source" in device:
             machine.succeed(f"mkdir -p {shlex.quote(device['source'])}")
     for entry in descriptor["requiredPaths"]:
+        if entry["path"] == descriptor["devices"]["secrets"]["source"]:
+            continue  # The staging service mounts its own read-only tmpfs.
         path = shlex.quote(entry["path"])
         machine.succeed(
             f"install -d -m {entry['mode']} -o {entry['uid']} -g {entry['gid']} {path}",
@@ -224,9 +226,8 @@ with subtest("7.4 accepts the old compute profile but rejects tightening the pro
         )
         if entry.get("readOnly"):
             machine.succeed(f"mount -o remount,bind,ro {path}")
-    key = shlex.quote(descriptor["identityPath"] + "/ssh_host_ed25519_key")
-    machine.succeed(f"ssh-keygen -q -t ed25519 -N '' -f {key}")
-    descriptor["publicKey"] = machine.succeed(f"cat {key}.pub").strip()
+    descriptor["publicKey"] = machine.succeed(stage_inputs).strip()
+    machine.succeed("systemctl start compute-stage-secrets.service")
     for generation, seed in (("normal", normal), ("maintenance", compute), ("legacy", legacy)):
         profile = seed["profiles"][0]
         spec = {**descriptor, "projectConfig": seed["projects"][0]["config"],

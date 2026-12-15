@@ -441,6 +441,8 @@ def create_guest(lib, args, workspace: Path):
     # disposable backing directory with the declared owner and mode.
     for entry in descriptor["requiredPaths"]:
         target = Path(entry["path"])
+        if target == Path(descriptor["devices"]["secrets"]["source"]):
+            continue  # The real staging service owns this read-only tmpfs.
         backing = workspace / "persist" / str(target).lstrip("/")
         backing.mkdir(parents=True)
         target.mkdir(parents=True, exist_ok=True)

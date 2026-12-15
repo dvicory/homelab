@@ -31,6 +31,22 @@
           }
         );
         host = inputs.self.nixosConfigurations.hvn-hyp1.config;
+        descriptor = host.environment.etc."homelab/compute.json".text;
+        stageInputs = pkgs.writeText "incus-security-inputs.py" ''
+          import json
+          import runpy
+          from pathlib import Path
+
+          fixture = runpy.run_path("${./prod-home-replacement.py}")
+          descriptor = json.loads(Path("${pkgs.writeText "compute.json" descriptor}").read_text())
+          sources = Path("/run/agenix")
+          sources.mkdir(mode=0o700)
+          for name, entry in descriptor["runtimeSecrets"].items():
+              target = sources / name
+              target.write_bytes(fixture["fixture_secret_value"](entry))
+              target.chmod(0o400)
+          print(fixture["stage_identity"](descriptor, Path(descriptor["identityPath"])))
+        '';
         selected = host.virtualisation.incus;
         compute = {
           inherit (selected.preseed)
@@ -115,6 +131,14 @@
             systemd.tmpfiles.rules = [
               "d /var/lib/incus-storage-pools/fixture 0755 root root -"
             ];
+            systemd.services.compute-stage-secrets = {
+              inherit (host.systemd.services.compute-stage-secrets)
+                description
+                path
+                serviceConfig
+                script
+                ;
+            };
             environment.systemPackages = [
               pkgs.curl
               pkgs.openssh
@@ -136,7 +160,8 @@
           testScript = ''
             image = "${image}"
             normal: dict = ${builtins.toJSON compute}
-            descriptor_json = ${builtins.toJSON host.environment.etc."homelab/compute.json".text}
+            descriptor_json = ${builtins.toJSON descriptor}
+            stage_inputs = "${pkgs.python3}/bin/python ${stageInputs}"
             baseline_identity = ${builtins.toJSON (identity legacy legacy.client baseline.incus-ui-canonical)}
             selected_identity = ${
               builtins.toJSON (identity selected.package selected.clientPackage selected.ui.package)
