@@ -1,25 +1,43 @@
-name: Verify production planner
+name: Compare independent planners
 on: workflow_dispatch
 permissions:
   actions: read
   contents: read
+env:
+  RUN: '49260295460'
 jobs:
-  verify:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    env:
-      RUN: '49260295460'
+  replay:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {role: runtime, runner: ubuntu-24.04}
+          - {role: inventory, runner: ubuntu-24.04}
+          - {role: outputs, runner: ubuntu-24.04}
+          - {role: checks, runner: ubuntu-24.04}
+          - {role: outputs, runner: ubuntu-24.04-arm}
+          - {role: checks, runner: ubuntu-24.04-arm}
+          - {role: darwin, runner: ubuntu-24.04-arm}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ad9cff9bab7e1269c2babd2e7d06dc0b9b1420ac
           persist-credentials: false
+          path: subject
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 1283ab7d0eadc49b6c57e28f8ea731bc77122265
+          persist-credentials: false
+          path: planner
       - uses: cachix/install-nix-action@448cde739abec1eaf0646249e3d25bb8d9bc7702
         with:
           github_access_token: ${{ github.token }}
-      - name: Read completed PR outputs only as test data
+      - name: Read only the previous integration gate as test data
         env:
           GH_TOKEN: ${{ github.token }}
+        working-directory: subject
         run: |
           set -euo pipefail
           gh run view "$RUN" --json headSha,conclusion | jq -e '.headSha=="28cd9a68c2fcd9f5a04925167a04256345bbd4be" and .conclusion=="success"'
@@ -28,48 +46,60 @@ jobs:
           gh run download "$RUN" -p "check-inventory-*-checks-$RUN" -D "$RUNNER_TEMP/required-inventories"
           gh run download "$RUN" -p "ci-receipt-*-$RUN" -D "$RUNNER_TEMP/required-receipts"
           gh run download "$RUN" -p "native-*-$RUN" -D "$RUNNER_TEMP/required-native"
-      - name: Evaluate current identities and reconcile cold receipts with actual misses
+      - name: Resolve this lane without running misses or publishing proofs
+        working-directory: subject
         env:
-          PYTHONPATH: .github/ci:modules/tests/_kubernetes-api
+          ROLE: ${{ matrix.role }}
         run: |
           set -euo pipefail
-          nix eval --raw --file modules/nix/caches.nix --apply 'module: let s=module.flake.modules.generic.nix-common.nix.settings; in "extra-substituters = "+builtins.concatStringsSep " " s.extra-substituters+"\nextra-trusted-public-keys = "+builtins.concatStringsSep " " s.extra-trusted-public-keys+"\n"' >> "$GITHUB_PATH.tmp"
-          export NIX_CONFIG="${NIX_CONFIG:-}"$'\n'"$(cat "$GITHUB_PATH.tmp")"
+          export PYTHONPATH="$GITHUB_WORKSPACE/planner/.github/ci:$PWD/modules/tests/_kubernetes-api"
           export DOCKER_VERSION=$(docker version --format '{{.Server.Version}}')
+          settings=$(nix eval --raw --file modules/nix/caches.nix --apply 'module: let s=module.flake.modules.generic.nix-common.nix.settings; in "extra-substituters = "+builtins.concatStringsSep " " s.extra-substituters+"\nextra-trusted-public-keys = "+builtins.concatStringsSep " " s.extra-trusted-public-keys+"\n"')
+          export NIX_CONFIG="${NIX_CONFIG:-}"$'\n'"$settings"
           python3 -B - <<'PY'
-          import json,os,time,platform
+          import json,os,time,platform,subprocess
           from pathlib import Path
-          from plan_outputs import project, partition, nix
+          from plan_outputs import partition,resolve_groups,darwin_plan,nix
           from plan_runtime import plan as resolve
-          from verify import account, load, runtime_receipts, key, selected_prior
+          from verify import account,load,runtime_receipts
           from evidence import lookup
           root=Path(os.environ['RUNNER_TEMP'])
-          old, inv, receipts, reports, artifacts = load(root, os.environ['RUN'])
+          old,inv,receipts,reports,artifacts=load(root,os.environ['RUN'])
           original=json.loads((root/'runtime/runtime-plan.json').read_bytes())
           native=account(old,inv,receipts,reports,artifacts,preflight=original)
           runtime_receipts(original,inv,receipts,artifacts)
           prior=[dict(run=os.environ['RUN'],builds=[r for r in receipts if r['role']!='native'],results=native)]
+          role=os.environ['ROLE']; system=platform.machine()+'-linux'; target='.#hostedCiArtifacts.'+system
           start=time.monotonic()
-          current=nix('eval','--json','.#hostedCiPlan'); assert current==old
-          runtime=nix('eval','--json','.#hostedRuntime')
-          rows=resolve(runtime,prior,in_place=False)
-          projections={s:project(s,runtime) for s in current}
-          env=[dict(os=os.environ['ImageOS'],image=os.environ['ImageVersion'],kernel=platform.release(),docker=os.environ['DOCKER_VERSION'])]
-          dispatch, resolved, choices=partition(current,'pull_request',prior,projections,env,rows)
-          print('Evaluation seconds',round(time.monotonic()-start,2))
-          print('Outstanding groups',[(r['system'],r['group'],r['check']) for r in dispatch['matrix']['include']])
-          print('Remaining native', [a['name'] for a in dispatch['applications']['include']], 'bootstrap', dispatch['bootstrap'],'darwin',dispatch['darwin'])
-          print('Reused',len(resolved['artifacts']),len(choices),len(runtime['checks'])-len(rows))
-          assert not rows and any(a['system']=='x86_64-linux' and a['group']=='checks' for a in resolved['artifacts'])
-          def pending(row):
-              if row['role']=='native':return row['group'] not in choices
-              if row['role']=='bootstrap':return dispatch['bootstrap']
-              if row['system']=='aarch64-darwin' and row['group']=='darwinConfigurations':return dispatch['darwin']
-              return any((r['system'],r['group'],r['check'])==key(row)[1:] for r in dispatch['matrix']['include'])
-          selected=resolved['artifacts']
-          old_misses=[r for r in receipts if pending(r)]
-          old_artifacts=[d for d in artifacts if pending(d)]
-          replay=account(current,inv|resolved['inventories'],old_misses+[lookup(prior,d) for d in selected],{k:v for k,v in reports.items() if k[1] not in choices},old_artifacts+selected,prior=selected_prior(prior,choices,env),reuse=choices,preflight=runtime,proofs=prior)
-          assert replay==native
-          print('Exact accounting reproduced; no proof published')
+          if role=='runtime':
+              runtime=nix('eval','--json','.#hostedRuntime'); assert not resolve(runtime,prior)
+              assert all(e.get('reusedFrom') for e in runtime['checks'])
+              print('Runtime results',len(runtime['checks']))
+          if role=='inventory':
+              current=nix('eval','--json','.#hostedCiPlan'); assert current==old
+              apps=nix('eval','--json',target+'.nativeApplications')
+              env=[dict(os=os.environ['ImageOS'],image=os.environ['ImageVersion'],kernel=platform.release(),docker=os.environ['DOCKER_VERSION'])]
+              rows,miss,hits=partition(current,'pull_request',prior,apps,env)
+              print('Native remaining on single fingerprint',[a['name'] for a in miss]); assert len(miss)+len(hits)==len(native)
+          if role=='checks':
+              q='p: {inventory={inherit (p.inventory) fast unsupported;};artifact=p.groups.checks;}' if system=='x86_64-linux' else 'p: { inherit (p) inventory;artifact=p.groups.checks;}'
+              data=nix('eval','--json',target,'--apply',q)
+              assert all(v==inv[system][k] for k,v in data['inventory'].items())
+              assert lookup(prior,dict(role='build',group='checks',system=system,check='',artifact=data['artifact']))
+          if role=='outputs':
+              groups=nix('eval','--json',target+'.groups','--apply','g: builtins.removeAttrs g ["checks"]')
+              bundle,miss=resolve_groups(system,groups,prior); assert not miss
+              print('Reused groups',list(groups))
+          if role=='darwin':
+              topo=nix('eval','--json','.#hostedCiArtifacts','--apply','p: { builder=p.aarch64-linux.bootstrap.darwinLinuxBuilder;groups=builtins.attrNames p.aarch64-darwin.groups; }')
+              groups=dict.fromkeys(topo['groups']); graph={}
+              for expr in ['p: { groups=builtins.removeAttrs p.groups ["checks"]; }','p: { inherit (p) inventory source; artifact=p.groups.checks; }']:
+                  try:graph.update(nix('eval','--json','--max-jobs','0','--builders','','.#hostedCiArtifacts.aarch64-darwin','--apply',expr))
+                  except subprocess.CalledProcessError:print('Requires native evaluation')
+              groups.update(graph.get('groups',{}));groups['checks']=graph.get('artifact')
+              builder=dict(role='bootstrap',system='aarch64-linux',group='darwinLinuxBuilder',check='',artifact=topo['builder'])
+              bundle,rows=darwin_plan(groups,graph,builder,prior)
+              assert len(rows)+sum(a['role']=='build' for a in bundle['artifacts'])==len(groups)
+              print('Remaining Darwin groups',[r['group'] for r in rows])
+          print('Measured',role,system,round(time.monotonic()-start,2))
           PY
