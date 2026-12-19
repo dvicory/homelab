@@ -664,8 +664,9 @@ in
           };
           script = ''
             set -eu
-            exec 9>/run/lock/compute-${cfg.project}-${cfg.instance}.lock
-            flock -n 9
+            exec 9>${lib.escapeShellArg lifecycleLock}
+            # A failed or timed-out lock attempt would release Incus before the retry.
+            flock 9
             test -s ${publicKeyFile}
             key=/run/agenix/${cfg.instance}-host-key
             actual="$(ssh-keygen -y -f "$key" | cut -d ' ' -f 1-2)"
