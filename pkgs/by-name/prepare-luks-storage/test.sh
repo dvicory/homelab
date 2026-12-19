@@ -37,7 +37,13 @@ case "$*" in
     fi
     ;;
   "-dnro SERIAL -- "*) [[ ${CASE-} != missing-serial ]] && printf 'SERIAL-4\n' ;;
-  "-dnro WWN -- "*) [[ ${CASE-} != missing-wwn ]] && printf 'WWN-4\n' ;;
+  "-dnro WWN -- "*)
+    case ${CASE-} in
+      missing-wwn|udev-*) exit 1 ;;
+      conflicting-wwn) printf 'other\n' ;;
+      *) printf 'fixture\n' ;;
+    esac
+    ;;
   "-dnbo SIZE -- "*)
     if [[ ${CASE-} == missing-size ]]; then printf ''; elif [[ ${CASE-} == small-capacity ]]; then printf '100\n'; else printf '12000000000000\n'; fi
     ;;
@@ -111,7 +117,12 @@ set -eu
 printf 'udevadm %s\n' "$*" >> "$LOG"
 if [[ $* == *'--query=property'* ]]; then
   [[ ${CASE-} != missing-serial ]] && printf 'ID_SERIAL=SERIAL-4\n'
-  [[ ${CASE-} != missing-wwn ]] && printf 'ID_WWN=WWN-4\n'
+  case ${CASE-} in
+    missing-wwn) ;;
+    udev-extended) printf 'ID_WWN_WITH_EXTENSION=fixture\nID_WWN=fix\n' ;;
+    udev-conflict) printf 'ID_WWN=fixture\nID_WWN_WITH_EXTENSION=fixture-other\n' ;;
+    *) printf 'ID_WWN=fixture\n' ;;
+  esac
 fi
 EOF
 
@@ -224,7 +235,7 @@ MOUNTPOINT=$mountpoint
 FS_TYPE=xfs
 EOF
 
-confirm="/dev/disk/by-id/wwn-fixture|SERIAL-4|WWN-4|12000000000000"
+confirm="/dev/disk/by-id/wwn-fixture|SERIAL-4|fixture|12000000000000"
 source_dir=$tmp/source
 export SCRIPT=$formatter FIXTURE_DESCRIPTOR=$descriptor SOURCE=$source_dir MOUNTPOINT=$mountpoint
 export tmp
@@ -388,8 +399,10 @@ run_preflight_case() {
 # emptiness, signature/partition-table evidence, measurements, and capacity.
 run_preflight_case success pass
 base_evidence=$tmp/success.evidence
+run_preflight_case udev-base pass
+run_preflight_case udev-extended pass
 for refusal in \
-  wrong-identity partition-alias missing-serial missing-wwn missing-size \
+  wrong-identity partition-alias conflicting-wwn udev-conflict missing-serial missing-wwn missing-size \
   children children-probe mount mount-probe holders holders-probe \
   holders-probe-root holders-probe-child signature \
   partition-table signature-probe source-mount-probe source-pool source-nested \
@@ -397,6 +410,8 @@ for refusal in \
   mountpoint-confinement; do
   run_preflight_case "$refusal" fail
 done
+[[ ! -e $tmp/conflicting-wwn.evidence ]]
+[[ ! -e $tmp/udev-conflict.evidence ]]
 grep -q '^EVIDENCE_VERSION=3$' "$base_evidence"
 grep -q '^SOURCE=direct$' "$base_evidence"
 grep -q '^CAPACITY_CHECK=PASS$' "$base_evidence"
@@ -496,6 +511,12 @@ run_format_case() {
 stale_evidence=$tmp/stale.evidence
 sed 's/^TARGET_TOKEN=.*/TARGET_TOKEN=stale-token/' "$base_evidence" > "$stale_evidence"
 run_format_case stale-evidence fail yes "$stale_evidence"
+
+# Older preflight could bind a misdirected alias and the wrong disk's WWN together.
+sed -e 's/^TARGET_WWN=fixture$/TARGET_WWN=other/' -e 's/|fixture|/|other|/' \
+  "$base_evidence" > "$tmp/conflicting-wwn.evidence"
+CONFIRM=${confirm/|fixture|/|other|} run_format_case conflicting-wwn fail yes "$tmp/conflicting-wwn.evidence"
+grep -q 'declared WWN alias' "$tmp/format-conflicting-wwn.log.out"
 
 export CONFIRM=$confirm EVIDENCE=$base_evidence
 for refusal in \
