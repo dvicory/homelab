@@ -333,13 +333,24 @@ in
               }
             ];
           };
-          # Selecting each app's pods also refuses every other in-cluster
-          # client, including other pods in media. Wave 0 puts the policies
-          # in place before the wave-1 workloads start.
+          # Wave 0 isolates the wave-1 workloads before they start. Loginless
+          # apps admit only their configured clients; Seerr keeps local peers
+          # even while the Gateway route is unpublished.
           media-ingress = {
             namespace = "media";
             annotations."argocd.argoproj.io/sync-wave" = "0";
             objects = map ingressPolicy loginlessApps;
+            resources.networkPolicies.seerr-local-ingress.spec = {
+              podSelector.matchLabels = routes.requests.backendPodSelector;
+              policyTypes = [ "Ingress" ];
+              ingress = [
+                {
+                  from = [
+                    { namespaceSelector.matchLabels."kubernetes.io/metadata.name" = routes.requests.namespace; }
+                  ];
+                }
+              ];
+            };
           };
           media-storage = {
             namespace = "media";

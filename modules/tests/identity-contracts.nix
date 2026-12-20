@@ -459,6 +459,30 @@
         admin-gateway-session-renews = lib.all (policy: policy.spec.oidc.refreshToken) (
           lib.filter (object: object.kind == "SecurityPolicy") normalPolicyObjects
         );
+        argocd-server-local-ingress =
+          lib.all
+            (
+              phase:
+              let
+                app = (renderArgocd (withPhase phase)).applications.argocd;
+                policy = app.resources.networkPolicies.argocd-server-local-ingress;
+              in
+              policy.spec.podSelector == {
+                matchLabels = argocdRoute.backendPodSelector;
+              }
+              && policy.spec.policyTypes == [ "Ingress" ]
+              &&
+                policy.spec.ingress == [
+                  {
+                    from = [ { namespaceSelector.matchLabels."kubernetes.io/metadata.name" = argocdRoute.namespace; } ];
+                  }
+                ]
+            )
+            [
+              "initial"
+              "provisioning"
+              "normal"
+            ];
         argocd-sign-in-normal-only =
           lib.all
             (

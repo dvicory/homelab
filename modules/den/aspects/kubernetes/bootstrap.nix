@@ -78,7 +78,8 @@
         yq 'select(.kind == "Prometheus" or .kind == "Alertmanager")' "$out/controllers.yaml" > "$out/operator-readiness.yaml"
         yq 'select(.kind == "Job")' "$out/controllers.yaml" > "$out/jobs.yaml"
         yq 'select(.kind == "Job" and .spec.ttlSecondsAfterFinished == null)' "$out/controllers.yaml" > "$out/persistent-jobs.yaml"
-        yq 'select((.metadata.annotations."helm.sh/hook" // "") | contains("pre-install"))' "$out/controllers.yaml" > "$out/pre-install.yaml"
+        # Raw kubectl apply does not honor Argo sync waves. Install policies before controllers.
+        yq 'select(.kind == "NetworkPolicy" or ((.metadata.annotations."helm.sh/hook" // "") | contains("pre-install")))' "$out/controllers.yaml" > "$out/pre-install.yaml"
         yq 'select(.kind == "Job")' "$out/pre-install.yaml" > "$out/pre-install-jobs.yaml"
       '';
       runtime = config.packages.compute-runtime;
