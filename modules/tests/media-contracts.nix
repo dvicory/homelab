@@ -931,14 +931,16 @@
                     assert set(policy["spec"]["podSelector"]) == {"matchLabels"}, name
                     assert "Ingress" in policy["spec"]["policyTypes"], name
                     for rule in policy["spec"].get("ingress", []):
-                        assert "from" in rule, f"{name} admits every source"
+                        assert rule.get("from"), f"{name} admits every source"
                         ports = rule.get("ports")
                         for port in ports or []:
                             assert port.get("protocol", "TCP") == "TCP" and "endPort" not in port, name
-                        port_values = [None] if ports is None else [int(port["port"]) for port in ports]
+                        port_values = [int(port["port"]) for port in ports] if ports else [None]
                         for peer in rule["from"]:
                             if peer == gateway_peer:
                                 who = {"gateway"}
+                            elif server == "seerr" and peer == {"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "media"}}}:
+                                who = {"media"}
                             else:
                                 assert set(peer) == {"podSelector"} and set(peer["podSelector"]) == {"matchLabels"}, \
                                     f"{name}: {peer} admits more than named media workloads"
@@ -969,6 +971,12 @@
                 if backend.get("namespace") == "media"
             }
             assert loginless <= routed
+            local = [p for p in media_policies if p["metadata"]["name"] != "gateway-requests-backend-ingress"]
+            assert admitted("seerr", local, templates) == {("media", None)}
+            expected = {("media", None)}
+            if "seerr" in routed:
+                expected.add(("gateway", None))
+            assert admitted("seerr", media_policies, templates) == expected
             matrix = {}
             for server in sorted(loginless):
                 expected = {(client, port) for client, target, port in calls if target == server} | {("gateway", None)}

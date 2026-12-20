@@ -705,6 +705,7 @@ in
               metadata = {
                 name = "kanidm-private";
                 inherit namespace;
+                annotations."argocd.argoproj.io/sync-wave" = "-1";
               };
               spec = {
                 podSelector.matchLabels = labels;

@@ -1,4 +1,4 @@
-# Behaviour test: who reaches the media apps that have no login of their own.
+# Behaviour test: who reaches the media apps before and after publication.
 #
 # Radarr, Sonarr, Prowlarr and SABnzbd trust the Gateway's central sign-in
 # and ask for no login, so any pod that reaches their port can use the UI.
@@ -7,8 +7,9 @@
 # carry the pod labels of the committed media workloads and listen on the
 # app ports; a Gateway proxy stand-in carries the proxy's labels. The test
 # shows that the Gateway proxy and each declared client reach their apps,
-# that every other pod, in media or elsewhere, is refused, and that a
-# cluster administrator's port-forward still works for recovery.
+# that undeclared clients cannot reach loginless apps, and that a cluster
+# administrator's port-forward still works for recovery. Seerr keeps local
+# access when its Gateway policy is added and withdrawn.
 {
   lib,
   self,
@@ -24,6 +25,7 @@ let
     sonarr = 8989;
     prowlarr = 9696;
     sabnzbd = 8080;
+    seerr = 5055;
   };
   # The declared in-cluster clients of each app, besides the Gateway proxy.
   # media-contracts derives the same matrix from the media configuration.
@@ -124,7 +126,7 @@ in
                   labels = spec["template"]["metadata"]["labels"]
                   assert pods.get(name, labels) == labels, name
                   pods[name] = labels
-              assert set(servers) | {"seerr", "media-configarr", "media-config-seerr"} <= set(pods), sorted(pods)
+              assert set(servers) | {"media-configarr", "media-config-seerr"} <= set(pods), sorted(pods)
               items = [pod(name, "media", labels, servers.get(name, 9999)) for name, labels in sorted(pods.items())]
               items += [
                   pod("stranger", "media", {"app.kubernetes.io/name": "stranger"}, 9999),
@@ -140,7 +142,9 @@ in
                   item for item in resources
                   if item["kind"] == "NetworkPolicy" and item["metadata"]["namespace"] == "media"
               ]
-              assert policies
+              publication, = [p for p in policies if p["metadata"]["name"] == "gateway-requests-backend-ingress"]
+              policies.remove(publication)
+              (out / "publication.json").write_text(json.dumps(publication))
               (out / "policies.json").write_text(json.dumps({"apiVersion": "v1", "kind": "List", "items": policies}))
               print("policies:", sorted(item["metadata"]["name"] for item in policies))
               PY
@@ -228,8 +232,17 @@ in
 
             cluster.succeed(f"{kubectl} apply -f ${inputs}/policies.json")
 
-            with subtest("a media pod that is not a declared client is refused at each app port"):
-                for server in servers:
+            with subtest("only publication lets the Gateway reach Seerr"):
+                for action in (None, "apply", "delete"):
+                    if action:
+                        cluster.succeed(f"{kubectl} {action} -f ${inputs}/publication.json")
+                    cluster.wait_until_succeeds(probe("gateway-proxy", "seerr", refused=action != "apply"), timeout=120)
+                    cluster.succeed(probe("radarr", "seerr"))
+                    cluster.succeed(probe("stranger", "seerr"))
+                    cluster.succeed(probe("outsider", "seerr", refused=True))
+
+            with subtest("an undeclared media client is refused at each loginless app port"):
+                for server in declared:
                     cluster.wait_until_succeeds(probe("stranger", server, refused=True), timeout=120)
 
             with subtest("the Gateway proxy and each declared client reach their apps"):
@@ -261,7 +274,9 @@ in
         test =
           assert lib.assertMsg (builtins.elem "--disable-network-policy" k3s.extraFlags)
             "compute-1 must disable K3s's embedded policy controller";
-          baseTest.overrideTestDerivation (_: { __noChroot = true; });
+          baseTest.overrideTestDerivation (_: {
+            __noChroot = true;
+          });
       in
       {
         checks.media-ingress-runtime = test // {

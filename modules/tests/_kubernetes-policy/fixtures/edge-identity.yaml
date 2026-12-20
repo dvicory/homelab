@@ -339,7 +339,7 @@ scenarios:
   fail: [route-population, seerr-publication]
 - name: seerr-phase-independent-of-normal-identity
   mutate: .bundle["expected"]["cluster"]["settings"]["kubernetes"]["services"]["seerr"]["phase"] = "initial"
-  fail: [backend-exact-isolation, route-population, seerr-publication]
+  fail: [backend-exact-isolation, route-population, seerr-publication, effective-ingress-authority]
 - name: route-unknown-addition
   mutate: '.bundle["resources"] += [{"file": "gateway/HTTPRoute-unknown.yaml", "document": 0, "content": "", "object":
     {"apiVersion": "gateway.networking.k8s.io/v1", "kind": "HTTPRoute", "metadata": {"name": "unknown", "namespace":
@@ -470,6 +470,43 @@ scenarios:
   mutate: '.data["envoy-gateway.yaml"] = "envoyProxy:\n  provider:\n    kubernetes:\n      envoyDeployment:\n        container:\n          image:
     docker.io/envoyproxy/envoy:latest\nprovider:\n  kubernetes:\n    shutdownManager:\n      image: docker.io/envoyproxy/gateway:latest\n"'
   fail: [controller-config-pinned-images]
+- name: argocd-unpublished-without-local-ingress
+  variant: provisioning-ready-direct
+  mutate: del(.bundle.resources[] | select(.object.metadata.name == "argocd-server-local-ingress"))
+  fail: [effective-ingress-authority]
+- name: argocd-server-before-backend-isolation
+  mutate: (.bundle.resources[] | select(.object.metadata.name == "argocd-server-local-ingress")
+    | .object.metadata.annotations."argocd.argoproj.io/sync-wave") = "100"
+  fail: [effective-ingress-authority]
+- name: seerr-published-without-local-ingress
+  mutate: del(.bundle.resources[] | select(.object.metadata.name == "seerr-local-ingress"))
+  fail: [effective-ingress-authority]
+- name: seerr-local-ingress-selects-wrong-backend
+  variant: normal-initial-direct
+  mutate: (.bundle.resources[] | select(.object.metadata.name == "seerr-local-ingress")
+    | .object.spec.podSelector.matchLabels."app.kubernetes.io/name") = "radarr"
+  fail: [effective-ingress-authority]
+- name: argocd-local-ingress-cannot-retain-gateway
+  mutate: >-
+    (.bundle.resources[] | select(.object.metadata.name == "argocd-server-local-ingress") | .object.spec.ingress)
+    = (.bundle.resources[] | select(.object.metadata.name == "gateway-argocd-backend-ingress") | .object.spec.ingress)
+  fail: [effective-ingress-authority]
+- name: unpublished-argocd-additive-proxy-access
+  variant: initial-ready-direct
+  mutate: >-
+    .bundle.resources += [{"file":"argocd/NetworkPolicy-extra.yaml","object":{"apiVersion":"networking.k8s.io/v1",
+    "kind":"NetworkPolicy","metadata":{"name":"extra","namespace":"argocd"},"spec":{"podSelector":{},
+    "ingress":[{"from":[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"gateway"}},
+    "podSelector":{"matchLabels":{"gateway.envoyproxy.io/owning-gateway-name":"household",
+    "gateway.envoyproxy.io/owning-gateway-namespace":"gateway"}}}]}]}}}]
+  fail: [effective-ingress-authority]
+- name: unpublished-seerr-additive-cross-namespace-access
+  variant: normal-initial-trustedEdges
+  mutate: >-
+    .bundle.resources += [{"file":"media-ingress/NetworkPolicy-extra.yaml","object":{"apiVersion":"networking.k8s.io/v1",
+    "kind":"NetworkPolicy","metadata":{"name":"extra"},"spec":{"podSelector":{"matchLabels":{"app.kubernetes.io/name":"seerr"}},
+    "ingress":[{"from":[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"identity"}}}]}]}}}]
+  fail: [effective-ingress-authority]
 - name: backend-isolation-policy-missing
   mutate: del(.bundle.resources[] | select(.object.kind == "NetworkPolicy" and .object.metadata.name == "gateway-jellyfin-backend-ingress"))
   fail: [backend-exact-isolation]
