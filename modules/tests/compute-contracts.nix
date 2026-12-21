@@ -113,6 +113,10 @@ let
       _: configuration: configuration.config.environment.etc ? "homelab/compute.json"
     ) self.nixosConfigurations
   );
+  vmState = {
+    volume = "compute-data";
+    filesystemUUID = "12345678-1234-1234-1234-123456789abc";
+  };
   assertions = {
     intended-host-owns-compute = owners == [ "hvn-hyp1" ];
     backend-is-not-an-independent-host-choice = rejectedSettings { backend = compute.backend; };
@@ -129,16 +133,68 @@ let
                     den.aspects.virtualization.incus-guest.provides.virtual-machine
                   ];
                 };
-                hvn-hyp1.settings.virtualization.compute.accelerator = lib.mkForce null;
+                hvn-hyp1.settings.virtualization.compute = {
+                  accelerator = lib.mkForce null;
+                  inherit vmState;
+                };
               };
             })
           ];
         };
         vm = fixture.config.flake.nixosConfigurations.${compute.instance}.config;
+        mounts = lib.filter (mount: mount.where == "/srv/state") vm.systemd.mounts;
       in
       builtins.seq vm.system.build.computeBundle.drvPath (
-        !vm.boot.isContainer && lib.hasSuffix ".tar.xz" vm.image.filePath
+        !vm.boot.isContainer
+        && lib.hasSuffix ".tar.xz" vm.image.filePath
+        && builtins.length mounts == 1
+        && (builtins.head mounts).what == "/dev/disk/by-uuid/${vmState.filesystemUUID}"
+        && (builtins.head mounts).type == "ext4"
+        && builtins.elem "nofail" (lib.splitString "," (builtins.head mounts).options)
+        && builtins.elem "compute-state-guard.service" (builtins.head mounts).requires
+        && builtins.elem "srv-state.mount" vm.systemd.services.k3s.after
+        && !(builtins.elem "srv-state.mount" vm.systemd.services.k3s.requires)
+        && vm.systemd.services.sshd.wantedBy == [ ]
+        &&
+          builtins.all
+            (
+              path:
+              vm.fileSystems.${path}.fsType == "tmpfs" && builtins.elem "mode=0700" vm.fileSystems.${path}.options
+            )
+            [
+              "/srv/identity"
+              "/srv/secrets"
+            ]
       );
+    vm-state-is-instance-local =
+      let
+        cleanVM =
+          current:
+          current
+          // {
+            backend = "virtual-machine";
+            accelerator = null;
+            storageCapabilities = [ ];
+            devices = removeAttrs current.devices [ "media" ];
+            inherit vmState;
+          };
+        vm = evaluateWith cleanVM;
+        desired = builtins.fromJSON vm.environment.etc."homelab/compute.json".text;
+        vmProfile = builtins.head vm.virtualisation.incus.preseed.profiles;
+      in
+      builtins.all (check: check.assertion) vm.assertions
+      && desired.vmState == vmState
+      && desired.devices == vmProfile.devices
+      &&
+        builtins.attrNames vmProfile.devices == [
+          "eth0"
+          "root"
+        ]
+      && desired.projectConfig."restricted.devices.disk" == "managed"
+      && !(desired.projectConfig ? "restricted.devices.disk.paths")
+      && builtins.all (entry: entry.path != compute.stateRoot) desired.requiredPaths
+      && rejected (current: current // { inherit vmState; })
+      && rejected (current: (cleanVM current) // { vmState = null; });
     unmapped-vm-host-is-rejected =
       let
         vm = evaluateWith (
@@ -147,6 +203,7 @@ let
           // {
             backend = "virtual-machine";
             accelerator = null;
+            inherit vmState;
           }
         );
       in

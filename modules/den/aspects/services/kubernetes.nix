@@ -1,4 +1,8 @@
-{ inputs, ... }:
+{
+  den,
+  inputs,
+  ...
+}:
 {
   den.aspects.services.kubernetes = {
     verification.x86_64-linux.k3s-security-upgrade = "vm";
@@ -11,7 +15,16 @@
     ];
 
     nixos =
-      { config, pkgs, ... }:
+      {
+        config,
+        host,
+        lib,
+        pkgs,
+        ...
+      }:
+      let
+        agentDelivery = host.hasAspect den.aspects.virtualization.incus-guest.provides.virtual-machine;
+      in
       {
         assertions = [
           {
@@ -88,15 +101,20 @@
             pkgs.gnugrep
           ];
           description = "Apply the atomically staged Kubernetes runtime Secrets";
-          wantedBy = [ "multi-user.target" ];
+          # The VM manager starts this synchronously after publishing the commit.
+          wantedBy = lib.optional (!agentDelivery) "multi-user.target";
           after = [ "k3s.service" ];
-          requires = [ "k3s.service" ];
+          # Timer-driven delivery must not undo a maintenance stop.
+          requires = lib.optional (!agentDelivery) "k3s.service";
+          unitConfig.Requisite = lib.mkIf agentDelivery "k3s.service";
           unitConfig.ConditionPathExists = "/srv/secrets/runtime-secrets.commit";
           serviceConfig = {
             Type = "oneshot";
             TimeoutStartSec = "5min";
-            Restart = "on-failure";
+            Restart = if agentDelivery then "no" else "on-failure";
             RestartSec = "15s";
+            RuntimeDirectory = lib.mkIf agentDelivery "homelab-runtime-secrets";
+            RuntimeDirectoryMode = lib.mkIf agentDelivery "0700";
             StateDirectory = "homelab-runtime-secrets";
             StateDirectoryMode = "0700";
           };
@@ -108,7 +126,7 @@
             }
             root=/srv/secrets
             state=/var/lib/homelab-runtime-secrets
-            snapshot="$state/snapshot.$$"
+            snapshot="${if agentDelivery then "$RUNTIME_DIRECTORY" else "$state"}/snapshot.$$"
             desired="$snapshot/runtime-secrets.names"
             yaml="$snapshot/runtime-secrets.yaml"
             marker="$snapshot/runtime-secrets.commit"
@@ -212,6 +230,38 @@
               exit 1
             fi
 
+            ${lib.optionalString agentDelivery ''
+              # Read back the API, not the apply response. Applications may
+              # own additional data on the same object.
+              verify_live() {
+                if ! test -s "$yaml"; then
+                  test ! -s "$1"
+                  return
+                fi
+                ${pkgs.yq-go}/bin/yq -N -o=json 'select(. != null)' "$yaml" > "$snapshot/desired.json" &&
+                kubectl get -f "$yaml" -o json |
+                  ${pkgs.jq}/bin/jq -er --slurpfile desired "$snapshot/desired.json" '
+                    (if .kind == "List" then .items else [.] end) as $live |
+                    if ($desired | length) > 0 and
+                      all($desired[]; . as $want |
+                        any($live[]; . as $got |
+                          $got.metadata.namespace == $want.metadata.namespace and
+                          $got.metadata.name == $want.metadata.name and
+                          $got.type == $want.type and
+                          all($want.data | to_entries[]; $got.data[.key] == .value)))
+                    then $live[].metadata | [.namespace, .name, .uid] | @tsv
+                    else error("runtime Secret mismatch") end
+                  ' | sort | cmp -s - "$1"
+              }
+              # Only skip mutation for the same confirmed generation, with
+              # current values and the same live object UIDs as our inventory.
+              if cmp -s "$marker" "$root/.previous" &&
+                test "$(cat "$state/applied-generation")" = "$generation" &&
+                verify_live "$owned" >/dev/null 2>&1; then
+                mv -fT "$root/.previous" "$root/.applied"
+                exit 0
+              fi
+            ''}
             if test -s "$yaml"; then
               # Reconcile source-owned keys after application bootstrap edits;
               # server-side apply preserves undeclared application-owned keys.
@@ -296,15 +346,25 @@
               }
               printf '%s\t%s\t%s\n' "$namespace" "$name" "$uid" >> "$inventoryNew"
             done < "$desired"
+            ${lib.optionalString agentDelivery ''
+              if ! verify_live "$inventoryNew" >/dev/null 2>&1; then
+                echo "Runtime Secret data did not match the live API; refusing acknowledgement." >&2
+                exit 1
+              fi
+            ''}
             chmod 0600 "$inventoryNew"
             mv -f -- "$inventoryNew" "$inventory"
             printf '%s\n' "$generation" > "$appliedNew"
             chmod 0600 "$appliedNew"
             mv -f -- "$appliedNew" "$state/applied-generation"
+            ${lib.optionalString agentDelivery ''
+              cp -- "$marker" "$root/.applied.new"
+              mv -fT -- "$root/.applied.new" "$root/.applied"
+            ''}
             echo "Declared runtime Secrets reconciled."
           '';
         };
-        systemd.paths.kubernetes-runtime-secrets = {
+        systemd.paths.kubernetes-runtime-secrets = lib.mkIf (!agentDelivery) {
           wantedBy = [ "multi-user.target" ];
           pathConfig = {
             PathChanged = "/srv/secrets/runtime-secrets.commit";

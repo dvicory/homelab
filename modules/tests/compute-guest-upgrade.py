@@ -261,6 +261,10 @@ def run_scenario(args) -> None:
               "resuming create preserves the initialized root")
         runtime = lib.ComputeGuest(new)
         lib.wait_for("pre-capability K3s node", runtime.node_ready)
+        delivery = lib.completed(str(args.helper.with_name("household-bootstrap-host")), "--deliver-vm-credentials",
+                                 str(specs["old"]), "--confirm", name)
+        check(delivery.returncode != 0 and "requires a declared state-backed VM" in delivery.stderr,
+              "agent credential delivery refuses the running container")
         observe("before.volatile", volatile(lib, project, name))
         observe("before.guest_gid_map", runtime.guest("cat", "/proc/self/gid_map"))
         check(rows(volatile(lib, project, name)["volatile.idmap.current"]) == declared_rows(old),
