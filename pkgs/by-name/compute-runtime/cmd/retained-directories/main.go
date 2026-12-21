@@ -2,8 +2,14 @@
 // compute state root.
 //
 //	retained-directories ROOT MARKER ENTRIES_JSON
+//	retained-directories guard ROOT MARKER ENTRIES_JSON
+//	retained-directories verify MOUNT ENTRY_MAP_JSON
+//	retained-directories approve ROOT MARKER ENTRY_MAP_JSON OLD_RECEIPT_JSON NEW_CLAIM_UID
 //
 // ENTRIES_JSON maps each directory name to its uid, gid, and octal mode.
+// Verify also requires the matching protected history file mounted at /history.
+// Guarded VM entries also identify namespace, claim and pv. Only approve
+// can change an established binding, after offline inspection by the operator.
 package main
 
 import (
@@ -15,6 +21,16 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "guard", "verify", "approve":
+			if err := retained.Guarded(os.Args[1:]); err != nil {
+				fmt.Fprintf(os.Stderr, "retained-directories: %v\n", err)
+				os.Exit(1)
+			}
+			return
+		}
+	}
 	if len(os.Args) != 4 {
 		fmt.Fprintln(os.Stderr, "usage: retained-directories ROOT MARKER ENTRIES_JSON")
 		os.Exit(64)
