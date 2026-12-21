@@ -440,7 +440,8 @@ spec:
             'argocd.argoproj.io/sync-wave' in a.metadata.annotations ?
             int(a.metadata.annotations['argocd.argoproj.io/sync-wave']) : 0)})
         - name: edges
-          expression: '[["argocd-retained", "argocd"], ["argocd-retained", "retained-storage"], ["retained-storage",
+          expression: '[["argocd-retained", "argocd"], variables.bundle.expected.computeResources.guarded ?
+            ["retained-storage", "identity-retained"] : ["argocd-retained", "retained-storage"], ["retained-storage",
             "local-path-provisioner"], ["argocd", "cluster-dns"], ["gateway-retained", "gateway-crds"], ["gateway-crds",
             "gateway-controller"], ["cert-manager", "cert-manager-issuance"], ["gateway-controller", "gateway"],
             ["identity-retained", "identity"], ["homarr-retained", "identity"], ["identity", "homarr"],
@@ -453,6 +454,13 @@ spec:
             variables.waves.filter(a,a.name == e[0] + variables.suffix)[0].wave <
             variables.waves.filter(a,a.name == e[1] + variables.suffix)[0].wave)
           message: Declared lifecycle populations must exist and reconcile in dependency order.
+        # The two namespace owners are independent. VM claim hooks need local-path-storage
+        # before identity-retained, in the same wave that establishes the argocd namespace.
+        - expression: >-
+            !variables.bundle.expected.computeResources.guarded ||
+            variables.waves.exists(a,a.name == 'argocd-retained' + variables.suffix &&
+            variables.waves.exists(s,s.name == 'retained-storage' + variables.suffix && s.wave == a.wave))
+          message: VM storage and Argo namespace owners reconcile together before claim allocation.
         - expression: >-
             variables.waves.filter(a,a.name == 'identity-gateway' + variables.suffix).all(g,
             variables.waves.filter(a,a.name in ['identity' + variables.suffix,'gateway' + variables.suffix]).size() == 2 &&

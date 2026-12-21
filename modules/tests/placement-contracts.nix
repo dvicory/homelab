@@ -38,7 +38,7 @@ let
             retainedPaths.kubernetes-volumes = retained;
             unrelatedProjectedCapability = "ignored";
           };
-          inherit lib;
+          inherit cluster lib;
         };
       nodePaths =
         retained:
@@ -67,7 +67,7 @@ let
       computeResources = rendererFixture // {
         retainedPaths = rendererFixture.retainedPaths // paths;
       };
-      inherit lib;
+      inherit cluster lib;
     }).applications.retained-storage.objects;
   isHook = object: (object.metadata.annotations or { }) ? "argocd.argoproj.io/hook";
   directoriesJob = lib.findFirst (

@@ -155,6 +155,8 @@ in
       ...
     }:
     let
+      compute =
+        config.den.hosts.${cluster.hostSystem}.${cluster.hostName}.settings.virtualization.compute;
       linuxSystem =
         inputs.self.nixosConfigurations.${computeResources.instance}.pkgs.stdenv.hostPlatform.system;
       selected = builtins.fromJSON (
@@ -535,7 +537,11 @@ in
                           name = "JELLYFIN_ADMINISTRATOR";
                           value = administrator;
                         }
-                      ];
+                      ]
+                      ++ lib.optional (compute.vmState != null) {
+                        name = "JELLYFIN_RETAINED_CONFIG";
+                        value = "1";
+                      };
                       resources = {
                         requests = {
                           cpu = "50m";
