@@ -1,0 +1,98 @@
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+plan = json.loads(Path(sys.argv[1]).read_text())
+for name in ('scratch', 'receipts'):
+    Path(name).mkdir(mode=0o700)
+    plan[name] = str(Path(name).resolve())
+for copy in ('primary', 'sibling'):
+    root = Path('catalog', copy)
+    root.mkdir(parents=True)
+    (root / 'scenario').write_text('ok')
+    (root / 'archive-1').write_bytes(os.urandom(64))
+plan['protectedPaths'].append(str(Path('catalog').resolve()))
+scenario = Path('catalog/primary/scenario')
+
+
+def run(*args, ok=True):
+    Path('inventory').write_text(json.dumps(plan))
+    result = subprocess.run(['preserve', '--inventory', 'inventory', '--json', *args],
+                            capture_output=True, text=True, timeout=8)
+    assert (result.returncode == 0) == ok, (args, result)
+    assert 'private-sentinel' not in result.stdout + result.stderr
+    return json.loads(result.stdout) if result.stdout else None
+
+
+def attempt(name, ok=False):
+    return run('restore', 'production', 'primary', 'archive-1', name, '--execute', ok=ok)
+
+
+assert run('status', ok=False)['copies'][0]['rehearsal']['due']
+for case in ('error', 'oversize', 'old', 'malformed', 'duplicate', 'detached', 'timeout'):
+    scenario.write_text(case)
+    first, second = run('points', 'production', ok=False)['copies']
+    assert first['status'] == 'unavailable' and second['points'][0]['usable']
+    assert first['domain'] == second['domain']
+pid = int(Path('catalog/primary/child').read_text())
+for _ in range(100):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        break
+    time.sleep(0.01)
+else:
+    raise AssertionError('backend child survived timeout')
+for case, status in [('stale', 'stale'), ('future', 'unknown'), ('empty', 'empty')]:
+    scenario.write_text(case)
+    assert run('status', ok=False)['copies'][0]['status'] == status
+scenario.write_text('partial')
+attempt('incomplete')
+scenario.write_text('race')
+attempt('race')
+assert not Path('scratch/race/file').exists()
+scenario.write_text('ok')
+run('backup', 'production', 'sibling', ok=False)
+run('restore', 'production', 'sibling', 'archive-1', 'unsupported', '--execute', ok=False)
+run('restore', 'production', 'primary', 'missing', 'wrong', '--execute', ok=False)
+for bad in ('..', '../outside', 'sub/path', 'in/../out'):
+    attempt(bad)
+Path('scratch/link').symlink_to('../absent')
+attempt('link')
+Path('receipts/busy.json').touch()
+attempt('busy')
+assert not Path('scratch/busy').exists()
+Path('receipts/busy.json').unlink()
+run('restore', 'production', 'primary', 'archive-1', 'one')
+assert not Path('scratch/one').exists()
+run('rehearse', 'production', 'primary', 'archive-1', 'one', '--execute')
+assert run('status')['copies'][0]['rehearsal']['lastSuccess']
+Path('receipts/interrupted.json').write_text('{')
+assert run('status', ok=False)['copies'][0]['rehearsal']['due']
+Path('receipts/interrupted.json').unlink()
+attempt('one')
+attempt('two', ok=True)
+assert Path('scratch/one/file').read_bytes() == Path('catalog/primary/archive-1').read_bytes()
+assert run('verify', 'one')['verified']
+Path('scratch/one/file').write_bytes(b'changed')
+run('verify', 'one', ok=False)
+plan['protectedPaths'].append(plan['scratch'])
+run('verify', 'two', ok=False)
+attempt('three')
+plan['protectedPaths'].pop()
+receipt = Path('receipts/two.json')
+record = json.loads(receipt.read_text())
+record['destination'] = plan['scratch'] + '/one'
+receipt.write_text(json.dumps(record))
+run('verify', 'two', ok=False)
+rehearsal = Path('receipts/one.json')
+record = json.loads(rehearsal.read_text())
+record['finishedAt'] -= 7200
+rehearsal.write_text(json.dumps(record))
+assert run('status', ok=False)['copies'][0]['rehearsal']['due']
+record['producerVersion'] = 'previous'
+rehearsal.write_text(json.dumps(record))
+assert run('status', ok=False)['copies'][0]['rehearsal']['lastSuccess'] is None
