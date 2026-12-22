@@ -72,6 +72,11 @@ let
     (lib.recursiveUpdate example { states.production.source.subpath = "db/../other"; })
     (lib.recursiveUpdate example { states.production.source.requiredChildren = [ "/data/nested" ]; })
     (lib.recursiveUpdate example { states.other = example.states.production; })
+    (lib.recursiveUpdate example { states.unclassified.source.path = "/data/db"; })
+    (lib.recursiveUpdate example {
+      states.production.source.subpath = "selected";
+      policies.daily.copies.primary.subpath = "narrower";
+    })
     (lib.recursiveUpdate example { policies.daily.disposable = true; })
     (lib.recursiveUpdate example { policies.daily.copies.sibling.target = "absent"; })
     (lib.recursiveUpdate example { policies.daily.copies.sibling.source.path = "/override"; })
@@ -100,10 +105,24 @@ in
         }
       );
       inventory = pkgs.writeText "test-inventory.json" (builtins.toJSON plan.inventory);
+      scope =
+        input: (builtins.head (builtins.head (compile input).inventory.states).copies).recoveryScope;
     in
     {
       checks.preserve-operations =
         assert lib.assertMsg (builtins.all rejects invalid) "invalid enabled Preserve policy reached a job";
+        assert
+          scope example != scope (lib.recursiveUpdate example { targets.vault.path = "/replacement"; });
+        assert
+          (builtins.head
+            (compile (
+              lib.recursiveUpdate example {
+                states.unclassified.source.path = "/data/db";
+                policies.daily.copies.primary.subpath = "docs";
+                policies.daily.copies.sibling.subpath = "photos";
+              }
+            )).jobs
+          ).state == "production";
         pkgs.runCommand "preserve-operations"
           {
             nativeBuildInputs = [
