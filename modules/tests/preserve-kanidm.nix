@@ -29,7 +29,7 @@ in
               outputHash = "sha256-v6B5JbfnkEP+BV7fc4QO4X4wmQImvVAaJpRHDgZiVwY=";
             }
             ''
-              skopeo --insecure-policy copy --preserve-digests docker://${kanidm.image} oci:server
+              skopeo --insecure-policy copy --src-no-creds --preserve-digests docker://${kanidm.image} oci:server
               mv server/blobs "$out"
             '';
         digest = lib.last (lib.splitString "@" kanidm.image);
