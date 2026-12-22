@@ -139,7 +139,7 @@ if __name__ == '__main__':
     base = os.getenv('BASE')
     try:
         proofs = select(base)
-    except (subprocess.CalledProcessError, KeyError, TypeError, json.JSONDecodeError, BadZipFile):
+    except (subprocess.CalledProcessError, KeyError, TypeError, ValueError, BadZipFile):
         print('Baseline unavailable; run all current checks.')
         proofs = []
     if proofs:

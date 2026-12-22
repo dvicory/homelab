@@ -455,19 +455,24 @@ in
         let
           adapter = ../tests/_rewind-heartbeat.nix;
           experiment = import adapter { inherit pkgs vendor; };
+          tests = lib.mapAttrs (_: artifactFor) experiment.tests;
+          negative = artifactFor experiment.negative;
+          # Bind qualification to the exact scenarios without building them
+          # as dependencies (the negative control must fail).
+          scenarios = builtins.unsafeDiscardStringContext (builtins.toJSON { inherit tests negative; });
         in
         assert lib.assertMsg (
           builtins.attrNames experiment.tests == self.hostedRuntime.rewind
         ) "Qualified Rewind variants must match the opt-in runtime checks";
         {
+          inherit tests negative;
           qualified = artifactFor (
             pkgs.linkFarm "heartbeat-rewind-${vendor}" {
               inherit adapter;
+              scenarios = pkgs.writeText "scenarios.json" scenarios;
               inherit (experiment) runtime;
             }
           );
-          tests = lib.mapAttrs (_: artifactFor) experiment.tests;
-          negative = artifactFor experiment.negative;
         }
       )
     );
