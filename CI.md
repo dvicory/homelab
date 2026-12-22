@@ -170,8 +170,74 @@ Keep output selection, capabilities and registration decisions in
 [`modules/flake/ci.nix`](modules/flake/ci.nix), not check-name branches in
 the workflow. [The workflow](.github/workflows/ci.yml) owns dispatch and
 artifacts; [`required-ci.py`](.github/required-ci.py) owns their final
-join. Maintainers must require the final `Required CI` status in branch
-protection; repository source alone cannot configure that protection.
+join.
+
+## Check GitHub settings
+
+[OpenTofu](opentofu/github/) compares repository protections with GitHub.
+Merging does not apply settings. Run from reviewed main, not PR CI.
+
+Before the first import, create two private R2 Standard buckets. Keep
+`homelab-tofu-state` writable so OpenTofu can release its lock. On
+`homelab-tofu-backups` only, set a 90-day bucket lock and expire
+snapshots after 91 days. Disable public access on both. Test lock
+contention and recovery on disposable objects before adopting state.
+
+Create one Bitwarden Secure Note in each folder. Use the short title
+in the Name field, not the folder path.
+
+- `Homelab/Cloudflare R2` → `OpenTofu`: set `CLOUDFLARE_ACCOUNT_ID`,
+  `AWS_ENDPOINT_URL_S3` (the account's standard R2 endpoint) and hidden
+  `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` fields. Scope Object
+  Read & Write to these two buckets.
+- `Homelab/OpenTofu` → `GitHub State Encryption`: store 32 random bytes
+  encoded as hex in a hidden `passphrase` field. Keep a recovery copy
+  outside Cloudflare and the workstation. Never replace the key to fix
+  a decryption error.
+
+Review the scripts before entering credentials. The helper syncs and
+unlocks the CLI for each run, then relocks it before starting OpenTofu.
+It removes the temporary key on exit. Full login is only needed when
+signed out. If `invalid_grant` persists while the CLI still reports
+`locked`, run `bw logout` and retry.
+
+The rehearsal writes only under `probe/`, leaves one encrypted snapshot
+subject to retention and needs no GitHub token. Confirm public access,
+lock duration and expiration separately in the R2 dashboard.
+
+```sh
+nix shell --inputs-from path:. nixpkgs#bitwarden-cli nixpkgs#opentofu nixpkgs#awscli2 nixpkgs#jq \
+  --command /bin/bash --noprofile --norc opentofu/github/bw.sh check-r2
+```
+
+For GitHub, open the same Nix shell with `--command bash --noprofile --norc`
+and change to `opentofu/github`. Supply a repository-scoped token with
+read-only administration access as `GITHUB_TOKEN`. Run
+`bash bw.sh plan -detailed-exitcode`. Exit 0 means no changes, 1 means
+failure and 2 means review the plan. The first plan should import two
+existing resources and propose two **disabled** controls with no updates
+or deletions. Stop if either control already exists; recover its state
+rather than creating a duplicate. Keep the existing pull-request
+ruleset outside this root: the provider cannot represent all its rules.
+
+Use the default workspace. Run `bash bw.sh snapshot` before and after
+each state change (after only for the first import). Stop on backup
+failure. For unattended backups, run `bash snapshot.sh` with just the
+three `AWS_` fields above. Neither path needs the state passphrase.
+Keep an encrypted copy outside the account for account loss.
+
+To recover, stop all writers. Preserve the current object. Download
+the selected snapshot to a private directory and verify it with
+`bash bw.sh show` using the original key. Compare lineage and serial against
+the last known good state. Restore the encrypted bytes to
+`homelab-tofu-state/github/terraform.tfstate` only with approval.
+Discard old plans. Check a fresh plan against GitHub before resuming.
+
+Get approval before applying a saved plan and check for drift
+afterward. Enable each control separately. For `Required CI`, first
+separate manual checks and bring PR branches up to date. For lockfile
+enforcement, verify all workflows on every ref still in use, including
+old branches used for manual runs.
 
 ## Update workflow dependencies
 
