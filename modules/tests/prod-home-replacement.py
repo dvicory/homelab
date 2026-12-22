@@ -2501,6 +2501,7 @@ def run_scenario(args: argparse.Namespace) -> None:
                 runtime.verify_stock_runtime()
                 runtime.verify_provision_preflight(PREFLIGHT_INITIALIZED, secret_values)
                 base = forward_start(runtime, kubeconfig)
+                smoke.verify_state(base, username, password, "Movies", item_id)
                 unrelated = runtime.kubectl_json("get", "configmap/recovery-unrelated", "-o", "json", namespace="jellyfin")
                 check(unrelated["data"]["value"] == "keep-me", "Argo reconciliation preserves unmanaged objects")
                 check(marker.read_text() == "retained-state\n", "Argo reconciliation preserves retained application data")
