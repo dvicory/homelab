@@ -26,31 +26,35 @@ pub fn handle_cancellation() {
 // The CLI runs one wrapper at a time. On Linux its orphaned grandchildren
 // belong to this thread even if they detached from the original process group.
 #[cfg(target_os = "linux")]
-fn reap_helpers() -> Result<()> {
+fn reap_helpers(deadline: Instant) -> Result<()> {
     let mut leaked = false;
     loop {
         let children = std::fs::read_to_string("/proc/thread-self/children")
             .map_err(|_| "cannot account for operation children")?;
-        let Some(child) = children.split_whitespace().next() else {
+        if children.is_empty() {
             break;
-        };
-        let pid: libc::pid_t = child.parse().map_err(|_| "invalid child id")?;
-        // Only this thread waits for these children. Until waitpid reaps a
-        // child its PID cannot be reused by an unrelated process.
-        unsafe {
-            match libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG) {
-                0 => {
-                    leaked = true;
-                    if libc::kill(pid, libc::SIGKILL) != 0
-                        || libc::waitpid(pid, std::ptr::null_mut(), 0) != pid
-                    {
-                        return Err("cannot reap operation child");
+        }
+        // Signal all outstanding helpers before waiting. Even SIGKILL cannot
+        // immediately terminate a task in uninterruptible kernel I/O.
+        for child in children.split_whitespace() {
+            let pid: libc::pid_t = child.parse().map_err(|_| "invalid child id")?;
+            unsafe {
+                match libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG) {
+                    0 => {
+                        leaked = true;
+                        if libc::kill(pid, libc::SIGKILL) != 0 {
+                            return Err("cannot stop operation child");
+                        }
                     }
+                    -1 => return Err("cannot account for operation child"),
+                    _ => (),
                 }
-                -1 => return Err("cannot account for operation child"),
-                _ => (),
             }
         }
+        if Instant::now() >= deadline {
+            return Err("operation cleanup timed out");
+        }
+        thread::sleep(Duration::from_millis(5));
     }
     if leaked {
         Err("operation left a running helper")
@@ -110,7 +114,7 @@ pub fn invoke(
         if CANCELLED.load(Ordering::Relaxed) {
             break Err("operation cancelled");
         }
-        match child.try_wait() {
+        match child.inner().try_wait() {
             Ok(Some(status)) if status.success() => break Ok(()),
             Ok(None) if start.elapsed() < Duration::from_secs(copy.timeout) => {
                 thread::sleep(Duration::from_millis(15));
@@ -121,9 +125,20 @@ pub fn invoke(
     };
     // Close inherited pipes held by helpers even if the leader already exited.
     let _ = child.kill();
-    let _ = child.wait();
+    let deadline = Instant::now() + Duration::from_millis(250);
+    while child
+        .inner()
+        .try_wait()
+        .map_err(|_| "cannot reap operation")?
+        .is_none()
+    {
+        if Instant::now() >= deadline {
+            return Err("operation cleanup timed out");
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
     #[cfg(target_os = "linux")]
-    reap_helpers()?;
+    reap_helpers(deadline)?;
     outcome?;
     while !input.is_finished() || !output.is_finished() {
         if start.elapsed() >= Duration::from_secs(copy.timeout) {

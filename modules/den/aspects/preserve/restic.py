@@ -16,6 +16,8 @@ def require(condition):
 
 def catalog(restic, job):
     required = [*job["tags"], "complete"]
+    store = json.loads(subprocess.check_output([*restic, "cat", "config"]))["id"]
+    require(re.fullmatch(r"[a-f0-9]{64}", store))
     data = subprocess.check_output([*restic, "snapshots", "--json", "--tag", ",".join(required)])
     for snapshot in json.loads(data):
         tags = snapshot["tags"]
@@ -37,6 +39,8 @@ def catalog(restic, job):
         point = {
             "id": snapshot["id"],
             "scope": scope,
+            "store": store,
+            "recoveryScope": fields.get("scope", ""),
             "fidelity": ["contents", "layout", "mode", "uid", "gid", "symlinks"],
             "consistency": consistency,
             "capturedAt": captured,

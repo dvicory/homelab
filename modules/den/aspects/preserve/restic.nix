@@ -161,7 +161,7 @@
               ${lib.optionalString shared settings.validateView}
               id=$(tail -1 ${summary} | ${lib.getExe pkgs.jq} -er 'select(.message_type == "summary") | .snapshot_id')
               [[ $id =~ ^[0-9a-f]{64}$ ]]
-              tags="complete,completedAt=$(date +%s)"
+              tags="complete,completedAt=$(date +%s),scope=${job.recoveryScope}"
               ${lib.optionalString (shared || application) ''
                 tags+=",$(tr -d '\n' <${runtime}/capture)"
               ''}

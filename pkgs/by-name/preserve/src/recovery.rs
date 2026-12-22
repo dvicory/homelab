@@ -294,7 +294,7 @@ pub fn history(inv: &Inventory) -> Vec<Value> {
         .collect()
 }
 
-pub fn add_history(row: &mut Value, copy: &CopyPlan, history: &[Value]) {
+pub fn add_history(row: &mut Value, copy: &CopyPlan, history: &[Value], store: Option<&Value>) {
     let mut last_success = None;
     let mut last_failure = None;
     for record in history {
@@ -302,6 +302,8 @@ pub fn add_history(row: &mut Value, copy: &CopyPlan, history: &[Value]) {
             || record["copy"] != copy.copy
             || record["target"] != copy.target
             || record["recoveryScope"] != copy.recovery_scope
+            || !copy.current_scope(&record["point"])
+            || store.is_some_and(|id| id != &record["point"]["store"])
             || record["backend"] != copy.backend
             || record["producerVersion"] != copy.version
         {

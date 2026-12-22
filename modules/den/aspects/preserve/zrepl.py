@@ -47,11 +47,12 @@ def points():
                    sharenfs='off', sharesmb='off', readonly='on')
     # Only committed snapshots have a GUID here. An interrupted incremental
     # receive may leave a resume token, but older snapshots remain usable.
+    store = output('zfs', 'get', '-Hp', '-o', 'value', 'guid', dataset)
     rows = output('zfs', 'list', '-Hpd', '1', '-t', 'snapshot', '-o', 'name,guid,creation', dataset)
     for row in rows.splitlines():
         name, guid, created = row.split('\t')
         if re.fullmatch(re.escape(f'{dataset}@{prefix}') + '[0-9a-f]{32}', name):
-            yield name, dict(id=guid, guid=guid, capturedAt=int(created), completedAt=None,
+            yield name, dict(id=guid, guid=guid, store=store, capturedAt=int(created), completedAt=None,
                              consistency='filesystem', scope=f'{source} (no child datasets)',
                              fidelity=['bytes', 'uid', 'gid', 'mode', 'links', 'posix-acl', 'xattr', 'sparse'],
                              complete=True)
