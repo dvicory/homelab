@@ -112,6 +112,7 @@ let
     "root-esp-mirror"
     "prod-home-replacement"
     "prod-home-consumer-resilience"
+    "prod-home-media-boot"
     "host-telemetry-runtime"
     "monitoring-k3s-runtime"
     "monitoring-grafana-runtime"
