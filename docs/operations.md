@@ -37,6 +37,58 @@ boot selection. Before relying on automatic rollback, check that the
 previous generation has `deploy-rs-activate`. If not, wrap the exact
 current system first.
 
+## Before a fleet upgrade
+
+- **Incus:** Allow 330 seconds for graceful shutdown. Back up the
+  stopped instance manager's full state and every external storage
+  pool. A NixOS profile rollback cannot undo a database migration.
+  For the 7.7 transition below, stop before activation if another
+  container or subordinate-ID owner needs the compute allocation.
+- **CrowdSec:** Stop the engine, setup, bouncer and registration
+  units. Back up `/persist/crowdsec` and
+  `/var/lib/crowdsec-firewall-bouncer-register` together. Never reset
+  the data directory during migration: it holds decisions, API
+  credentials and console settings. After reboot, verify bouncer
+  registration and enforcement; its registration directory is ephemeral.
+- **K3s:** Before replacing the guest, require `compute-guest-upgrade`,
+  `prod-home-replacement` and `prod-home-consumer-resilience` to pass.
+  Check node filesystem capacity and inodes after replacement. Do not
+  grant the guest host ZFS access to fix missing statistics.
+
+To investigate an Incus or Tailscale advisory on x86-64 Linux, run
+`nix run path:.#stock-go-audit` and open the report directory it prints.
+Check `extract.json` before relying on symbol matches in
+`govulncheck-summary.json`. A module match alone does not show whether
+the affected function is present or reachable.
+
+### Existing compute profile on Incus 7.7
+
+Build maintenance generations for both the current and upgraded host
+with `instanceConfig."boot.autostart" = "false"` in the compute declaration.
+Apply the current one first. Verify the profile, expanded guest config
+and `/etc/homelab/compute.json` all say `false`. A guest-only override
+fails inspection. Stop `compute-1` and shut down Incus, including
+`incus-startup.service` and the socket. Check the pool bind mounts are
+gone before taking the cold backup. Activate the upgraded maintenance
+generation and confirm the guest remains stopped.
+
+The old profile sets the host interface name and maps guest root
+explicitly. Incus 7.7 rejects both. Native preseed cannot remove
+stale keys, so expect it to refuse the old profile. Under the compute
+lifecycle lock, compare the stopped guest's profile and project with
+`/etc/homelab/compute.json`. Stop on unrelated differences.
+Update the profile **in one edit**: remove `eth0.host_name` and
+replace `raw.idmap` with the declared group grant. Then remove
+`restricted.idmap.uid`, narrow `restricted.idmap.gid` and require
+isolated containers. Never allow low-level configuration.
+
+Release the lock, restart `incus-preseed.service` and compare
+`volatile.idmap.next` with the descriptor's UID and GID rows.
+Run `compute-guest inspect` before and after starting the guest manually.
+Verify retained ownership, media access and K3s readiness. Only then
+apply the normal generation and repeat inspection with autostart enabled.
+On mismatch, stop the guest and keep the hold. Do not chown retained data.
+
 ## Declared routes
 
 | Service | Exposure | Canonical URL | Secondary URL | Backend | Gateway sign-in |
@@ -190,13 +242,34 @@ nix build .#nixosConfigurations.compute-1.config.system.build.computeBundle --ou
 nix build .#packages.x86_64-linux.household-bootstrap-bundle --out-link bootstrap-bundle
 ```
 
-The guest bundle keeps the native LXC `metadata.tar.xz`, `rootfs.tar.xz`
-and `system` interface. Rootfs compression uses pixz level 0 to reduce
-preparation time at the cost of a larger archive; the decompressed
-guest payload and metadata are unchanged.
-The production guest remains an unprivileged container. Do not substitute
-a qcow2 disk or change its Incus instance type for this bundle; changing
-backends requires a separately validated retained-data handoff.
+The immutable guest bundle carries a `backend` type, `metadata.tar.xz`,
+`system`, and either `rootfs.tar.xz` (container) or `rootfs.qcow2` (VM).
+The lifecycle checks that type before importing or deleting an instance;
+neither a mismatched bundle nor a backend change in place is a migration.
+
+The guest entity selects `den.aspects.virtualization.incus-guest.provides.container`
+alongside its node-role aspect in `den.hosts.<system>.<instance>.aspect.includes`.
+Keep the container selected. The restricted Incus project rejects the
+guest root mapping needed for VM filesystem shares. A storage group
+grant cannot replace it. Host activation therefore rejects the VM.
+
+To evaluate the VM image separately, select
+`incus-guest.provides.virtual-machine` there instead; do not set the host's
+read-only `settings.virtualization.compute.backend` or override `boot.isContainer`.
+The hosting descriptor resolves its declared instance to that guest entity,
+so the same platform choice drives both the envelope and `computeBundle`.
+The VM uses NixOS's native Incus EFI image and agent,
+the same K3s/bootstrap/identity flow, and virtiofs for the host-owned
+shared filesystem. Its unsigned EFI image requires VM-only
+`security.secureboot=false`; no host firmware setting changes. Accelerator
+delivery is not qualified for this backend, so its grant must be absent.
+
+Before using a VM, verify that the selected Incus/virtiofsd build
+preserves shifted ownership, named/default POSIX ACLs, setgid and
+read-only identity/secret exports. Do not work around mapping failures
+by changing existing ownership, dropping ACLs or disabling confinement.
+Changing backend or filesystem cache policy requires a separately
+approved, fenced retained-data handoff; it is not an in-place replace.
 
 Run guest lifecycle commands as root.
 
@@ -212,6 +285,14 @@ Create a new guest:
 ```sh
 compute-guest create --bundle ./guest-bundle
 ```
+
+If creation or replacement initialized the guest but inspection failed
+before first start, retry `create` with the same bundle. It verifies the
+image and pending ID map without deleting or recreating the guest.
+
+Neither host activation nor a restart updates the guest OS or K3s.
+Replace the guest, then bootstrap against retained data and identity.
+Do not restore the old K3s datastore.
 
 Replace an existing guest (**destructive**):
 

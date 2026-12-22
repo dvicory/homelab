@@ -194,10 +194,7 @@ jobs:
       graph_archive: ${{ steps.graph.outputs.archive }}
     runs-on: ${{ fromJSON(needs.plan.outputs.topology).runners['aarch64-linux'] }}
     steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      - *checkout
 
       - name: Prepare compressed bootstrap storage
         uses: wimpysworld/nothing-but-nix@b2574ec1cf1462bee0a34de0fb6ff11ad3c43cb2
@@ -433,7 +430,7 @@ jobs:
               # PRs join the runtime worker's own inventory at Required CI.
               # Other events retain a separate VM evaluation to bound memory.
               if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
-                nix eval --json ".#hostedCiInventory.$SYSTEM.runtime" > "$RUNNER_TEMP/runtime-inventory.json"
+                python3 .github/ci/plan_runtime.py --inventory > "$RUNNER_TEMP/runtime-inventory.json"
               fi
               nix eval --json ".#hostedCiArtifacts.$SYSTEM" \
                 --apply 'p: { inventory = { inherit (p.inventory) fast unsupported; }; artifact = p.groups.checks; }' \
@@ -453,15 +450,8 @@ jobs:
             jq -c .inventory "$RUNNER_TEMP/check-projection.json" > "$RUNNER_TEMP/check-inventory.json"
             jq -c .artifact "$RUNNER_TEMP/check-projection.json" > "$RUNNER_TEMP/artifact.json"
             cat "$RUNNER_TEMP/check-inventory.json"
-          elif [ "$GROUP" = runtime ]; then
-            nix eval --json ".#hostedCiArtifacts.$SYSTEM" \
-              --apply "p: { inherit (p) source; artifact = p.$artifact_attr; }" > "$RUNNER_TEMP/runtime.json"
-            if [ -n "${REWIND_VENDOR:-}" ]; then
-              nix eval --json ".#hostedRewind.$REWIND_VENDOR.tests.$check_attr" > "$RUNNER_TEMP/artifact.json"
-            else
-              jq -c .artifact "$RUNNER_TEMP/runtime.json" > "$RUNNER_TEMP/artifact.json"
-            fi
-            jq -c .source "$RUNNER_TEMP/runtime.json" > "$RUNNER_TEMP/source.json"
+          elif [ -n "${REWIND_VENDOR:-}" ]; then
+            nix eval --json ".#hostedRewind.$REWIND_VENDOR.tests.$check_attr" > "$RUNNER_TEMP/artifact.json"
           else
             nix eval --json ".#hostedCiArtifacts.$SYSTEM.$artifact_attr" > "$RUNNER_TEMP/artifact.json"
           fi
@@ -517,7 +507,6 @@ jobs:
           path: |
             ${{ runner.temp }}/ci-receipt.json
             ${{ runner.temp }}/ci-artifact.json
-            ${{ runner.temp }}/source.json
           if-no-files-found: error
 
       - name: Publish successful outputs and build dependencies to Cachix
@@ -712,10 +701,7 @@ jobs:
     env:
       APPLICATION: ${{ toJSON(matrix) }}
     steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      - *checkout
       # Only the declared root-owned storage capability relocates daemon data.
       - name: Prepare owned native acceptance storage
         if: matrix.requirements.ownedStorage == true
@@ -752,10 +738,7 @@ jobs:
           sudo mount --bind /nix/build/native-acceptance/docker /var/lib/docker
           sudo mount --bind /nix/build/native-acceptance/containerd /var/lib/containerd
           sudo systemctl start containerd.service docker.service
-      - name: Install Nix
-        uses: cachix/install-nix-action@448cde739abec1eaf0646249e3d25bb8d9bc7702 # v31.11.2
-        with:
-          github_access_token: ${{ github.token }}
+      - *install-nix
       - *shared-public-caches
       - name: Select owned fixture scratch after Nix installation
         if: matrix.requirements.ownedStorage == true
@@ -837,11 +820,6 @@ jobs:
           fi
           "${runner[@]}" /usr/bin/time -p timeout --signal=INT "${deadline}s" "$program" "${arguments[@]}" \
             2>&1 | tee "$RUNNER_TEMP/native-evidence/acceptance.log"
-      - name: Check native report bytes with the current package
-        run: |
-          set -euo pipefail
-          program=$(jq -er .program "$RUNNER_TEMP/artifact.json")
-          cd "$RUNNER_TEMP/native-evidence"
           if jq -e 'has("reportFile")' <<< "$APPLICATION" > /dev/null; then
             report=$(jq -er .reportFile <<< "$APPLICATION")
             [[ "$report" =~ ^[a-zA-Z0-9_-]+[.]json$ ]]
@@ -976,10 +954,7 @@ jobs:
                 or (.key == "runtime-build" and $jobs["runtime-plan"].outputs.dispatch != "true")
                 or (.key == "native-applications" and $jobs.inventory.outputs.native == "false")
                 then "skipped" else "success" end))' <<< "$RESULTS"
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      - *checkout
       - name: Verify exact main CI source facts
         if: github.repository == 'dvicory/homelab' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.sha == github.workflow_sha
         env:

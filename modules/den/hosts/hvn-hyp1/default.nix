@@ -7,6 +7,12 @@
 }:
 let
   clusterResources = config.flake.clusterResources.prod-home;
+  legacyMediaDisks = {
+    media1 = "/dev/disk/by-id/wwn-0x5000cca270846370";
+    media2 = "/dev/disk/by-id/wwn-0x5000cca270607128";
+    media3 = "/dev/disk/by-id/wwn-0x5000cca26f7c1a74";
+  };
+  media4 = "/dev/disk/by-id/wwn-0x5000cca27061f6b4";
 in
 {
   perSystem =
@@ -22,6 +28,7 @@ in
         prod-home-registry-failures = "fast";
         prod-home-replacement = "vm";
         prod-home-consumer-resilience = "vm";
+        prod-home-media-boot = "vm";
       };
     };
 
@@ -64,11 +71,7 @@ in
           # only after it restarts.
           "limits.cpu" = "12";
           "limits.memory" = "32GiB";
-          "limits.processes" = "8192";
           "security.guestapi" = "false";
-          "security.idmap.isolated" = "true";
-          "security.nesting" = "true";
-          "security.privileged" = "false";
         };
         devices = {
           root = {
@@ -81,7 +84,6 @@ in
             inherit network;
             type = "nic";
             "ipv4.address" = address;
-            host_name = "veth-comp-1";
           };
           media = {
             path = "/srv/media";
@@ -140,7 +142,7 @@ in
       disk.luks-storage.disks.media4 = {
         # See docs/operations/luks-storage-migration.md for the gated
         # preparation that must finish before provisioned = true.
-        device = "/dev/disk/by-id/wwn-0x5000cca27061f6b4-part1";
+        device = "${media4}-part1";
         mountpoint = "/mnt/storage-clear/media4";
         fsType = "xfs";
         provisioned = true;
@@ -149,13 +151,10 @@ in
       # discovers newly attached non-USB physical disks without new entries.
       # WWNs name SAS/SATA disks; serial-free PCI paths name these NVMe drives.
       # USB and virtual devices are excluded from automatic discovery.
-      services.host-telemetry.expectedDisks = {
+      services.host-telemetry.expectedDisks = legacyMediaDisks // {
+        inherit media4;
         rpool-a = "/dev/disk/by-path/pci-0000:88:00.0-nvme-1";
         rpool-b = "/dev/disk/by-path/pci-0000:87:00.0-nvme-1";
-        media1 = "/dev/disk/by-id/wwn-0x5000cca270846370";
-        media2 = "/dev/disk/by-id/wwn-0x5000cca270607128";
-        media3 = "/dev/disk/by-id/wwn-0x5000cca26f7c1a74";
-        media4 = "/dev/disk/by-id/wwn-0x5000cca27061f6b4";
         # Unused: former ZFS pool members (bulk-2, bulk-3) and a blank SATA disk.
         spare-a = "/dev/disk/by-id/wwn-0x5000cca200080000";
         spare-b = "/dev/disk/by-id/wwn-0x5000cca26f7cf7cc";
@@ -216,33 +215,43 @@ in
       }:
       let
         mkGocryptfsMount =
-          {
-            name,
-            device,
-            passfile,
-          }:
+          disk: byId:
+          let
+            name = "/mnt/storage-clear/${disk}";
+            device = "/mnt/storage-crypt/${disk}";
+            service = "gocryptfs-${disk}";
+            passfile = config.age.secrets.${service}.path;
+          in
           {
             fileSystems.${device} = {
-              device = "/dev/disk/by-label/${baseNameOf device}";
+              device = "${byId}-part1";
               fsType = "btrfs";
               options = [ "noatime" ];
             };
 
-            systemd.services."gocryptfs-${baseNameOf name}" = {
+            # Apply a changed passfile on the next unlock, not by unmounting a live disk.
+            secretRequests.${service} = {
+              provider = "agenix";
+              ageFile = inputs.self + "/.secrets/hosts/hvn-hyp1/${service}.age";
+              mode = "0400";
+            };
+
+            systemd.services.${service} = {
               description = "gocryptfs mount ${name}";
               wantedBy = [ "multi-user.target" ];
+              unitConfig.RequiresMountsFor = device;
               serviceConfig = {
                 Type = "simple";
                 Restart = "on-failure";
                 RestartSec = "5s";
-                ExecStartPre = pkgs.writeShellScript "prepare-gocryptfs-${baseNameOf name}" ''
+                ExecStartPre = pkgs.writeShellScript "prepare-${service}" ''
                   if ${pkgs.util-linux}/bin/mountpoint -q ${lib.escapeShellArg name}; then
                     ${pkgs.fuse3}/bin/fusermount3 -uz ${lib.escapeShellArg name}
                   fi
                   ${pkgs.coreutils}/bin/install -d ${lib.escapeShellArg name}
                 '';
                 ExecStart = "${pkgs.gocryptfs}/bin/gocryptfs -fg -allow_other -passfile=${passfile} ${lib.escapeShellArg "${device}/crypt"} ${lib.escapeShellArg name}";
-                ExecStartPost = pkgs.writeShellScript "wait-gocryptfs-${baseNameOf name}" ''
+                ExecStartPost = pkgs.writeShellScript "wait-${service}" ''
                   for _ in $(${pkgs.coreutils}/bin/seq 1 50); do
                     ${pkgs.util-linux}/bin/mountpoint -q ${lib.escapeShellArg name} && exit 0
                     ${pkgs.coreutils}/bin/sleep 0.1
@@ -260,26 +269,6 @@ in
           networking = {
             hostName = "hvn-hyp1";
             hostId = "2f618214";
-          };
-
-          # No restartUnits: a changed passfile applies on the next unlock, and
-          # restarting gocryptfs would unmount the live media pool.
-          secretRequests = {
-            "gocryptfs-media1" = {
-              provider = "agenix";
-              ageFile = inputs.self + "/.secrets/hosts/hvn-hyp1/gocryptfs-media1.age";
-              mode = "0400";
-            };
-            "gocryptfs-media2" = {
-              provider = "agenix";
-              ageFile = inputs.self + "/.secrets/hosts/hvn-hyp1/gocryptfs-media2.age";
-              mode = "0400";
-            };
-            "gocryptfs-media3" = {
-              provider = "agenix";
-              ageFile = inputs.self + "/.secrets/hosts/hvn-hyp1/gocryptfs-media3.age";
-              mode = "0400";
-            };
           };
 
           boot.kernelParams = [
@@ -327,23 +316,7 @@ in
           };
         }
 
-        (mkGocryptfsMount {
-          name = "/mnt/storage-clear/media1";
-          device = "/mnt/storage-crypt/media1";
-          passfile = config.age.secrets."gocryptfs-media1".path;
-        })
-
-        (mkGocryptfsMount {
-          name = "/mnt/storage-clear/media2";
-          device = "/mnt/storage-crypt/media2";
-          passfile = config.age.secrets."gocryptfs-media2".path;
-        })
-
-        (mkGocryptfsMount {
-          name = "/mnt/storage-clear/media3";
-          device = "/mnt/storage-crypt/media3";
-          passfile = config.age.secrets."gocryptfs-media3".path;
-        })
+        (lib.mkMerge (lib.mapAttrsToList mkGocryptfsMount legacyMediaDisks))
       ];
   };
 }

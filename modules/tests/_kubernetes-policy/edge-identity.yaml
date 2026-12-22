@@ -53,10 +53,10 @@ spec:
         - name: peers
           expression: variables.cluster.ingress.trustedProxyCIDRs
         - name: gatewayImage
-          expression: '''docker.io/envoyproxy/gateway:v1.9.1@sha256:0049bcb384c591c6a6dd043fe5c9929ef6e74f230e12dd678d2d3701df9b301e'''
+          expression: '''docker.io/envoyproxy/gateway:v1.9.3@sha256:192fc9bdadb6d2462e8cf7bd702ce3dd9648f3310c6038787448a1f509b7cd9f'''
         - name: proxyImage
           expression: >-
-            'docker.io/envoyproxy/envoy:distroless-v1.39.1@sha256:eb2c01c13125d1629637cb4e4cce7207009fb7cc2c8027f9742758549d15b6f4'
+            'docker.io/envoyproxy/envoy:distroless-v1.39.6@sha256:1cac8b3a2f72d5a0918f54d7b49e68aae0b0ba325c2d50c8a9a3fff7a4d1f994'
         expressions:
         - expression: variables.phase in ['initial', 'provisioning', 'normal']
           message: >-
@@ -916,7 +916,7 @@ spec:
         expressions:
         - expression: >-
             object.spec.template.spec.containers.filter(c, c.name == 'envoy-gateway').size() == 1 && object.spec.template.spec.containers.filter(c,
-            c.name == 'envoy-gateway').all(c, c.image == 'docker.io/envoyproxy/gateway:v1.9.1@sha256:0049bcb384c591c6a6dd043fe5c9929ef6e74f230e12dd678d2d3701df9b301e')
+            c.name == 'envoy-gateway').all(c, c.image == 'docker.io/envoyproxy/gateway:v1.9.3@sha256:192fc9bdadb6d2462e8cf7bd702ce3dd9648f3310c6038787448a1f509b7cd9f')
           message: gateway controller image
   - name: gateway-proxy-image
     match:
@@ -933,7 +933,7 @@ spec:
       cel:
         expressions:
         - expression: >-
-            object.spec.provider.kubernetes.envoyDeployment.container.image == 'docker.io/envoyproxy/envoy:distroless-v1.39.1@sha256:eb2c01c13125d1629637cb4e4cce7207009fb7cc2c8027f9742758549d15b6f4'
+            object.spec.provider.kubernetes.envoyDeployment.container.image == 'docker.io/envoyproxy/envoy:distroless-v1.39.6@sha256:1cac8b3a2f72d5a0918f54d7b49e68aae0b0ba325c2d50c8a9a3fff7a4d1f994'
           message: gateway proxy image
   - name: controller-config-pinned-images
     match:
@@ -958,10 +958,10 @@ spec:
           - key: '{{ controller.envoyProxy.provider.kubernetes.envoyDeployment.container.image }}'
             operator: NotEquals
             value: >-
-              docker.io/envoyproxy/envoy:distroless-v1.39.1@sha256:eb2c01c13125d1629637cb4e4cce7207009fb7cc2c8027f9742758549d15b6f4
+              docker.io/envoyproxy/envoy:distroless-v1.39.6@sha256:1cac8b3a2f72d5a0918f54d7b49e68aae0b0ba325c2d50c8a9a3fff7a4d1f994
           - key: '{{ controller.provider.kubernetes.shutdownManager.image }}'
             operator: NotEquals
-            value: docker.io/envoyproxy/gateway:v1.9.1@sha256:0049bcb384c591c6a6dd043fe5c9929ef6e74f230e12dd678d2d3701df9b301e
+            value: docker.io/envoyproxy/gateway:v1.9.3@sha256:192fc9bdadb6d2462e8cf7bd702ce3dd9648f3310c6038787448a1f509b7cd9f
   - name: backend-isolation-shape
     match:
       any:
@@ -1066,18 +1066,50 @@ spec:
             || !e.file.substring(a.spec.source.path.substring(object.bundle.expected.prefix.size()).size()+1).contains('/'))))})
         - name: effectivePolicies
           expression: >-
-            variables.policyOwnership.map(x, {'spec':dyn(x.entry.object.spec),
+            variables.policyOwnership.map(x, {'spec':dyn(x.entry.object.spec), 'name':dyn(x.entry.object.metadata.name),
+            'owner':dyn(x.owners.size() == 1 ? x.owners[0].metadata.name : ''),
             'namespace':dyn(has(x.entry.object.metadata.namespace) && x.entry.object.metadata.namespace != ''
             ? x.entry.object.metadata.namespace : (x.owners.size() == 1 ? x.owners[0].spec.destination.namespace : ''))})
+        - name: localOwners
+          expression: "{'argocd':'argocd', 'requests':'media-ingress'}"
+        - name: suffix
+          expression: "object.bundle.expected.appendNameWithEnv ? '-' + object.bundle.expected.project : ''"
+        - name: localWorkloads
+          expression: >-
+            object.bundle.resources.map(e, e.object).filter(o, o.kind in ['Deployment','StatefulSet']
+            && o.metadata.name in ['argocd-server','seerr'])
         expressions:
         - expression: variables.effectivePolicies.all(p, p.namespace != '')
           message: Omitted NetworkPolicy namespaces must resolve through their sole Application owner's destination.
+        - expression: >-
+            variables.localOwners.all(n, n in variables.inventory && variables.inventory[n].manageBackendIngress
+            && variables.localWorkloads.exists(w, w.metadata.name == variables.inventory[n].service
+            && w.metadata.namespace == variables.inventory[n].namespace
+            && variables.inventory[n].backendPodSelector.all(k, k in w.spec.template.metadata.labels
+            && w.spec.template.metadata.labels[k] == variables.inventory[n].backendPodSelector[k]))
+            && variables.effectivePolicies.exists(p, p.owner == variables.localOwners[n] + variables.suffix
+            && p.name == variables.inventory[n].service + '-local-ingress'
+            && p.namespace == variables.inventory[n].namespace
+            && p.spec.podSelector == {'matchLabels':variables.inventory[n].backendPodSelector}
+            && p.spec.policyTypes == ['Ingress']
+            && p.spec.ingress == [{'from':[{'namespaceSelector':{'matchLabels':{
+            'kubernetes.io/metadata.name':variables.inventory[n].namespace}}}]}]))
+          message: Argo server and Seerr must retain backend-owned local ingress independently of publication.
+        - expression: >-
+            variables.policyEntries.map(e, e.object).filter(p, p.metadata.name == 'argocd-server-local-ingress').all(p,
+            variables.localWorkloads.filter(w, w.metadata.name == 'argocd-server').all(w,
+            (has(p.metadata.annotations) && 'argocd.argoproj.io/sync-wave' in p.metadata.annotations ?
+            int(p.metadata.annotations['argocd.argoproj.io/sync-wave']) : 0) <
+            (has(w.metadata.annotations) && 'argocd.argoproj.io/sync-wave' in w.metadata.annotations ?
+            int(w.metadata.annotations['argocd.argoproj.io/sync-wave']) : 0)))
+          message: Argo server isolation must sync before the server Deployment in the same Application.
         - expression: >-
             !('grafana' in variables.active) || (variables.inventory.grafana.manageBackendIngress
             && !variables.inventory.grafana.sameNamespaceIngress)
           message: Grafana must retain Gateway-managed, Gateway-only backend ingress.
         - expression: >-
-            variables.active.all(n, variables.effectivePolicies.filter(p,
+            variables.inventory.filter(n, n in variables.active || n in variables.localOwners).all(n,
+            variables.effectivePolicies.filter(p,
             p.namespace == variables.inventory[n].namespace && (!has(p.spec.policyTypes)
             || p.spec.policyTypes.size() == 0 || 'Ingress' in p.spec.policyTypes) && ((!has(p.spec.podSelector.matchLabels)
             || p.spec.podSelector.matchLabels.all(k, !(k in variables.inventory[n].backendPodSelector)
@@ -1091,7 +1123,9 @@ spec:
             port.port == 8443 && (!has(port.protocol) || port.protocol == 'TCP') && !has(port.endPort)))) &&
             ((n != 'grafana' && ((!has(f.namespaceSelector) && has(f.podSelector) && !has(f.ipBlock)) ||
             (has(f.namespaceSelector) && f.namespaceSelector == {'matchLabels':{'kubernetes.io/metadata.name':variables.inventory[n].namespace}}
-            && !has(f.ipBlock)))) || (has(f.namespaceSelector) && f.namespaceSelector == {'matchLabels':{'kubernetes.io/metadata.name':'gateway'}}
+            && !has(f.ipBlock)))) || (n in variables.active
+            && (!(n in variables.localOwners) || p.name == 'gateway-' + n + '-backend-ingress')
+            && has(f.namespaceSelector) && f.namespaceSelector == {'matchLabels':{'kubernetes.io/metadata.name':'gateway'}}
             && has(f.podSelector.matchLabels) && 'gateway.envoyproxy.io/owning-gateway-name' in f.podSelector.matchLabels
             && f.podSelector.matchLabels['gateway.envoyproxy.io/owning-gateway-name'] == 'household' &&
             (n == 'idm' || ('gateway.envoyproxy.io/owning-gateway-namespace' in f.podSelector.matchLabels

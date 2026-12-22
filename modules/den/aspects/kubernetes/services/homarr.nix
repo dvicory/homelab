@@ -13,7 +13,10 @@ let
   };
 in
 {
-  den.aspects.kubernetes.services.homarr.verification.all.homarr-encryption-key = "fast";
+  den.aspects.kubernetes.services.homarr.verification.all = {
+    homarr-contracts = "fast";
+    homarr-encryption-key = "fast";
+  };
 
   den.aspects.kubernetes.services.homarr.settings.phase = lib.mkOption {
     type = lib.types.enum [
@@ -149,6 +152,7 @@ in
           inherit namespace;
           # Identity's wave-2 PostSync Job publishes homarr-oidc before this Pod.
           annotations."argocd.argoproj.io/sync-wave" = "3";
+          resources.networkPolicies.homarr-ingress.metadata.annotations."argocd.argoproj.io/sync-wave" = "-1";
           resources.networkPolicies.homarr-ingress.spec = {
             podSelector.matchLabels = labels;
             policyTypes = [ "Ingress" ];

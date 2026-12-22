@@ -234,6 +234,7 @@ in
           compute-stage-secrets = {
             description = "Stage declared Kubernetes runtime Secrets";
             wantedBy = [ "multi-user.target" ];
+            after = [ "compute-stage-identity.service" ];
             before = [ "incus.service" ];
             path = [
               pkgs.coreutils

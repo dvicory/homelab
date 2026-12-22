@@ -25,6 +25,8 @@ in
     { system, ... }:
     {
       verificationRequirements = {
+        placement-contracts = "fast";
+        household-bootstrap-generated = "fast";
         prod-home-manifests-fresh = "fast";
         prod-home-manifests-schema = "fast";
         prod-home-manifests-policy = "fast";

@@ -45,6 +45,7 @@ in
       contractInputs = pkgs.writeText "monitoring-contract-inputs.json" (
         builtins.toJSON {
           inherit hostChecks;
+          collectorVersion = collector.version;
           routes = config.flake.clusterRoutes.prod-home.routes;
           adminGroup = cluster.settings.kubernetes.services.identity.adminGroup;
           metricsPath = compute.retainedPaths.monitoring-metrics.guestPath;

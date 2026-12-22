@@ -57,6 +57,14 @@ mounted `ca.crt`. For HTTP 403, check `get nodes/metrics` for the
 collector's ServiceAccount. Do not disable TLS verification or grant
 `nodes/proxy`.
 
+## Upgrade VictoriaMetrics
+
+Match both VictoriaMetrics and vmalert image pins to the Nixpkgs
+release used by `monitoring-contracts`. Check the
+[single-node upgrade instructions](https://docs.victoriametrics.com/victoriametrics/single-server-victoriametrics/#how-to-upgrade-victoriametrics).
+Keep one writer on the existing volume, preserve the 50 GiB free-space
+floor and verify that pre-upgrade samples are still queryable.
+
 ## Notifications and silences
 
 Critical alerts go to Pushover and Telegram; Pushover critical delivery

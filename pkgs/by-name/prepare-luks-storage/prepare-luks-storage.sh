@@ -330,20 +330,22 @@ resolve_declared_device() {
   DEVICE_WWN=$(trim "$(lsblk -dnro WWN -- "$WHOLE_DEVICE" 2>/dev/null || true)")
   DEVICE_SIZE_BYTES=$(trim "$(lsblk -dnbo SIZE -- "$WHOLE_DEVICE" 2>/dev/null || true)")
   if command -v udevadm >/dev/null 2>&1 && [[ -z $DEVICE_SERIAL || -z $DEVICE_WWN ]]; then
-    local properties value
-    properties=$(udevadm info --query=property --name="$WHOLE_DEVICE" 2>/dev/null || true)
-    if [[ -z $DEVICE_SERIAL ]]; then
-      value=$(printf '%s\n' "$properties" | while IFS='=' read -r key value; do
-        [[ $key == ID_SERIAL ]] && printf '%s' "$value"
-      done)
-      DEVICE_SERIAL=$(trim "$value")
-    fi
-    if [[ -z $DEVICE_WWN ]]; then
-      value=$(printf '%s\n' "$properties" | while IFS='=' read -r key value; do
-        [[ $key == ID_WWN ]] && printf '%s' "$value"
-      done)
-      DEVICE_WWN=$(trim "$value")
-    fi
+    local properties key value serial="" wwn="" extended_wwn=""
+    properties=$(udevadm info --query=property --name="$WHOLE_DEVICE" 2>/dev/null) || return 1
+    while IFS='=' read -r key value; do
+      case $key in
+        ID_SERIAL) serial=$value ;;
+        ID_WWN) wwn=$value ;;
+        ID_WWN_WITH_EXTENSION) extended_wwn=$value ;;
+      esac
+    done <<< "$properties"
+    [[ -n $DEVICE_SERIAL ]] || DEVICE_SERIAL=$(trim "$serial")
+    # udev builds wwn-* aliases from the full identifier, including any vendor extension.
+    [[ -n $DEVICE_WWN ]] || DEVICE_WWN=$(trim "${extended_wwn:-$wwn}")
+  fi
+  if [[ $WHOLE_BY_ID == /dev/disk/by-id/wwn-* && $WHOLE_BY_ID != "/dev/disk/by-id/wwn-$DEVICE_WWN" ]]; then
+    echo "declared WWN alias $WHOLE_BY_ID conflicts with $WHOLE_DEVICE WWN ${DEVICE_WWN:-<missing>}" >&2
+    return 1
   fi
 }
 

@@ -38,13 +38,19 @@ GATEWAY_PROXY_LABELS = {
 }
 FILLER_NAMESPACE = "media"
 FILLER_LIKE = "radarr"
-# Representative boundaries: Kanidm's private policy, a Gateway backend
-# policy and the media caller boundary, plus an unpoliced control pair.
+# Local callers, published Gateway access, unrelated namespaces, and an
+# unpoliced control pair.
 PROBES = [
     ("gateway-proxy", "kanidm", 8443, True),
     ("argocd-server", "kanidm", 8443, True),
     ("outsider", "kanidm", 8443, False),
     ("stranger", "kanidm", 8443, False),
+    ("argocd-redis", "argocd-server", 8080, True),
+    ("gateway-proxy", "argocd-server", 8080, True),
+    ("radarr", "argocd-server", 8080, False),
+    ("radarr", "seerr", 5055, True),
+    ("gateway-proxy", "seerr", 5055, True),
+    ("kanidm", "seerr", 5055, False),
     ("gateway-proxy", "radarr", 7878, True),
     ("prowlarr", "radarr", 7878, True),
     ("stranger", "radarr", 7878, False),

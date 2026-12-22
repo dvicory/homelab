@@ -11,6 +11,7 @@ let
   # resulting NixOS configuration, so it is captured here where the compute
   # aspect can resolve a declared capability name to its stable GID.
   fleetGroups = config.den.groups or { };
+  fleetHosts = config.den.hosts;
   prodHomeIngress = config.den.clusters.prod-home.ingress;
   idmap = import ./_idmap.nix { inherit lib; };
   planFor =
@@ -50,6 +51,9 @@ let
 in
 {
   den.aspects.virtualization.compute.verification = {
+    all.compute-contracts = "fast";
+    all.compute-runtime = "fast";
+    all.idmap-fixtures = "fast";
     linux.incus-mount-isolation-decisions = "fast";
     x86_64-linux.incus-mount-isolation = "vm";
     x86_64-linux.compute-guest-upgrade = "vm";
@@ -60,6 +64,41 @@ in
 
   den.aspects.virtualization.compute = {
     settings = {
+      imports = [
+        (
+          { config, ... }:
+          let
+            guests = lib.filter (guest: guest.name == config.instance) (
+              lib.concatMap lib.attrValues (lib.attrValues fleetHosts)
+            );
+            guest =
+              assert lib.assertMsg (
+                builtins.length guests == 1
+              ) "Compute instance ${config.instance} must name exactly one declared Den guest entity.";
+              builtins.head guests;
+            platforms = den.aspects.virtualization.incus-guest.provides;
+            selected = lib.filter (name: guest.hasAspect platforms.${name}) [
+              "container"
+              "virtual-machine"
+            ];
+          in
+          {
+            config.backend =
+              assert lib.assertMsg (
+                builtins.length selected == 1
+              ) "Compute instance ${config.instance} must select exactly one Incus guest platform aspect.";
+              builtins.head selected;
+          }
+        )
+      ];
+      backend = mkOption {
+        type = types.enum [
+          "container"
+          "virtual-machine"
+        ];
+        readOnly = true;
+        description = "Incus guest type derived from the declared instance's selected Den platform aspect.";
+      };
       project = mkOption {
         type = types.str;
         description = "Incus project owning the compute envelope.";
@@ -203,6 +242,7 @@ in
       }:
       let
         cfg = host.settings.virtualization.compute;
+        isContainer = cfg.backend == "container";
         # Direct household ingress DNATs tcp/443 from the LAN uplink and
         # Tailscale to the guest's declared gateway NodePort. No TLS
         # termination and no SNAT: the peer connection keeps the client
@@ -307,12 +347,6 @@ in
           inherit (cfg) idmapBase idmapSize;
           inherit capabilityGids;
         };
-        # An identity-mapped capability host ID must live outside the ordinary
-        # host range, or the same host ID would be claimed twice.
-        overlappingCapabilities = builtins.filter (
-          hostId: hostId >= cfg.idmapBase && hostId < cfg.idmapBase + cfg.idmapSize
-        ) idmapPlan.identityHostIds;
-        capabilitySubGidRanges = builtins.filter (entry: entry != null) idmapPlan.subordinateGidRanges;
         instanceConfig =
           assert lib.assertMsg (unknownCapabilities == [ ])
             "Declared storage capabilities are not fleet groups: ${lib.concatStringsSep ", " unknownCapabilities}";
@@ -320,13 +354,38 @@ in
             "Storage capabilities must be POSIX groups with a GID between 1 and idmapSize: ${lib.concatStringsSep ", " invalidCapabilities}";
           assert lib.assertMsg capabilityNamesUnique "Storage capability names must be unique.";
           assert lib.assertMsg capabilityGidsUnique "Storage capabilities resolve to the same GID.";
-          assert lib.assertMsg (overlappingCapabilities == [ ])
-            "A capability host ID overlaps the ordinary subordinate range: ${lib.concatStringsSep ", " (map toString overlappingCapabilities)}";
           assert lib.assertMsg (
             !(cfg.instanceConfig ? "raw.idmap")
           ) "raw.idmap is derived from storageCapabilities and must not be declared directly on the instance";
-          cfg.instanceConfig // { "raw.idmap" = idmapPlan.rawIdmap; };
-        baseDevices = lib.mapAttrs (_: entry: removeAttrs entry [ "requiredPath" ]) cfg.devices;
+          (lib.optionalAttrs isContainer {
+            "limits.processes" = "8192";
+            "security.idmap.isolated" = "true";
+            "security.nesting" = "true";
+            "security.privileged" = "false";
+          })
+          // (lib.optionalAttrs (!isContainer) {
+            "agent.nic_config" = "true";
+            # The upstream NixOS EFI image does not carry a Secure Boot chain.
+            "security.secureboot" = "false";
+          })
+          // cfg.instanceConfig
+          // lib.optionalAttrs (capabilityGids != [ ]) { "raw.idmap" = idmapPlan.rawIdmap; };
+        baseDevices = lib.mapAttrs (
+          _: entry:
+          let
+            device = removeAttrs entry [ "requiredPath" ];
+          in
+          if !isContainer && (entry.type or null) == "disk" && (entry.source or null) != null then
+            removeAttrs device [
+              "propagation"
+              "recursive"
+            ]
+            // {
+              "io.bus" = "virtiofs";
+            }
+          else
+            device
+        ) cfg.devices;
         requiredDeviceEntries = lib.filterAttrs (
           _: entry:
           (entry.type or null) == "disk"
@@ -353,6 +412,9 @@ in
         );
         devices =
           assert lib.assertMsg (
+            isContainer || grant == null
+          ) "Compute VM accelerator delivery is not qualified; remove the accelerator grant for a VM.";
+          assert lib.assertMsg (
             reservedCollisions == [ ]
           ) "Incus device map uses reserved names: ${lib.concatStringsSep ", " reservedCollisions}";
           assert lib.assertMsg (characterDevices == [ ])
@@ -373,7 +435,7 @@ in
               type = "disk";
               source = cfg.stateRoot;
               path = stateGuestPath;
-              propagation = "rprivate";
+              ${if isContainer then "propagation" else "io.bus"} = if isContainer then "rprivate" else "virtiofs";
               readonly = "false";
               required = "true";
             };
@@ -383,6 +445,7 @@ in
               path = "/srv/secrets";
               readonly = "true";
               required = "true";
+              ${if isContainer then null else "io.bus"} = "virtiofs";
             };
           };
         projectConfig = {
@@ -392,12 +455,10 @@ in
           restricted = "true";
           "restricted.containers.interception" = "block";
           "restricted.containers.lowlevel" = "block";
-          # Incus classifies security.idmap.base/size as unrestricted low-level
-          # config. A range-limited raw.idmap keeps raw LXC/AppArmor blocked.
-          "restricted.idmap.uid" = idmapPlan.permittedHostUidRanges;
-          "restricted.idmap.gid" = idmapPlan.permittedHostGidRanges;
+          ${if capabilityGids == [ ] then null else "restricted.idmap.gid"} =
+            idmapPlan.permittedHostGidRanges;
           "restricted.containers.nesting" = "allow";
-          "restricted.containers.privilege" = "unprivileged";
+          "restricted.containers.privilege" = "isolated";
           "restricted.devices.disk" = "allow";
           "restricted.devices.disk.paths" = lib.concatStringsSep "," (
             lib.unique (
@@ -502,6 +563,14 @@ in
             mode = "0700";
             readOnly = false;
           }
+          {
+            path = secretPath;
+            uid = idmapPlan.hostUid 0;
+            gid = idmapPlan.hostGid 0;
+            mode = "0700";
+            readOnly = true;
+            fsType = "tmpfs";
+          }
         ]
         ++ deviceRequiredPaths;
         descriptor = {
@@ -524,6 +593,7 @@ in
             idmapSize
             retainedPaths
             identityPath
+            backend
             ;
           # The generator only matters on the workstation that runs `agenix generate`.
           runtimeSecrets = lib.mapAttrs (_: entry: removeAttrs entry [ "generator" ]) cfg.runtimeSecrets;
@@ -540,10 +610,12 @@ in
       in
       {
         environment.systemPackages = [ computeRuntime ];
-        # The kernel's setuid helpers refuse to build a map containing host IDs
-        # the caller has no subordinate range for, so a crossing capability needs
-        # its own line here — narrow, one ID per capability, not a band.
-        users.users.root.subGidRanges = capabilitySubGidRanges;
+        # Replace the Incus module's billion-ID default, rather than appending
+        # a second range that the daemon would not use for its first allocation.
+        users.users.root = {
+          subUidRanges = lib.mkForce idmapPlan.subordinateUidRanges;
+          subGidRanges = lib.mkForce idmapPlan.subordinateGidRanges;
+        };
         virtualisation.incus.preseed = preseed;
         # Keep the read-only adoption check and any native preseed in one
         # lifecycle lock; a conflict therefore aborts before preseed mutation.
@@ -604,8 +676,9 @@ in
           };
           script = ''
             set -eu
-            exec 9>/run/lock/compute-${cfg.project}-${cfg.instance}.lock
-            flock -n 9
+            exec 9>${lib.escapeShellArg lifecycleLock}
+            # A failed or timed-out lock attempt would release Incus before the retry.
+            flock 9
             test -s ${publicKeyFile}
             key=/run/agenix/${cfg.instance}-host-key
             actual="$(ssh-keygen -y -f "$key" | cut -d ' ' -f 1-2)"
@@ -648,11 +721,14 @@ in
           content = ''
             chain forward {
               type filter hook forward priority -50; policy accept;
-              oifname "${cfg.devices.eth0.host_name}" ct state { established, related } accept
+              # Incus names the ports. Match their dedicated bridge and allow
+              # address resolution in both directions before filtering traffic.
+              meta obrname "${cfg.network}" arp operation { request, reply } accept
+              meta obrname "${cfg.network}" ct state { established, related } accept
               ${lib.optionalString directIngress ''
-                oifname "${cfg.devices.eth0.host_name}" ip daddr ${cfg.address} tcp dport ${toString ingressNodePort} accept
+                meta obrname "${cfg.network}" ip daddr ${cfg.address} tcp dport ${toString ingressNodePort} accept
               ''}
-              oifname "${cfg.devices.eth0.host_name}" drop
+              meta obrname "${cfg.network}" drop
             }
           '';
         };
@@ -675,6 +751,10 @@ in
         boot.kernel.sysctl."net.ipv4.ip_forward" = lib.mkIf directIngress 1;
 
         assertions = [
+          {
+            assertion = isContainer;
+            message = "Cannot activate ${cfg.instance} as a VM: the restricted Incus project cannot map guest root for virtiofs. Keep the container; do not relax project restrictions.";
+          }
           {
             assertion = !directIngress || builtins.length ingressLanInterfaces == 1;
             message = "direct cluster ingress requires exactly one LAN interface carrying a default gateway on host ${host.name}";

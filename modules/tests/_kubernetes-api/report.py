@@ -1,4 +1,9 @@
 """Fail closed on named safety scenarios, not incidental operation counts."""
+# Bound by Nix to the selected guest package, never supplied by a report.
+EXPECTED_IMAGE = "@expectedImage@"
+EXPECTED_ARCHIVE = "@expectedArchive@"
+EXPECTED_SERVER_VERSION = "@expectedServerVersion@"
+
 
 # Independent of fixture discovery and supplied settings: missing a family or
 # selecting a smaller fixture cannot redefine full acceptance.
@@ -115,7 +120,7 @@ def envoy_readiness_witness(server_info, stats):
     return {
         "state": state if state in ("LIVE", "DRAINING", "PRE_INITIALIZING", "INITIALIZING") else "unknown",
         "versionMatches": isinstance(server_info.get("version"), str)
-            and server_info["version"].split("/")[1:2] == ["1.39.1"],
+            and server_info["version"].split("/")[1:2] == ["1.39.6"],
         "stats": {name: values[name] if type(values.get(name)) is int and 0 <= values[name] <= 2147483647
                   else None for name in ENVOY_READINESS_STATS},
     }
@@ -854,12 +859,18 @@ def check_report(raw, required):
             raise ValueError("scenario-failure-or-skip")
 
 
-def check_acceptance(report, family=None):
-    """Validate the persisted sanitized result with independent safety identities."""
+def check_acceptance(report, expected_image=EXPECTED_IMAGE, expected_server_version=EXPECTED_SERVER_VERSION, *, family=None):
+    """Validate persisted results against the independent packaged identities."""
     if not isinstance(report, dict):
         raise ValueError("acceptance-report-shape")
     if report.get("scenario") != "kubernetes-native-safety":
         raise ValueError("acceptance-scenario")
+    if not expected_image or expected_image.startswith("@") or report.get("image") != expected_image:
+        raise ValueError("acceptance-image")
+    if not expected_server_version or expected_server_version.startswith("@") or any(
+        report.get(key) != expected_server_version for key in ("serverPackageVersion", "serverGitVersion")
+    ):
+        raise ValueError("target-version-mismatch")
     if family is None:
         if "family" in report:
             raise ValueError("unexpected-family")
@@ -895,15 +906,16 @@ def check_acceptance(report, family=None):
         raise ValueError("acceptance-failed")
 
 
-def check_family_reports(reports):
+def check_family_reports(reports, expected_image, expected_server_version):
     """Check parsed reports keyed by the expected CI family, not by artifact claims."""
     if not isinstance(reports, dict) or reports.keys() != FAMILY_SCENARIOS.keys():
         raise ValueError("family-coverage")
     executed = []
     fixtures = set()
-    for family, report in reports.items():
+    for family in FAMILY_SCENARIOS:
+        report = reports[family]
         try:
-            check_acceptance(report, family)
+            check_acceptance(report, expected_image, expected_server_version, family=family)
         except (AttributeError, KeyError, TypeError, ValueError):
             raise ValueError(f"invalid-{family}-acceptance-report") from None
         fixture = report.get("fixture")
@@ -1049,7 +1061,7 @@ def self_check():
         projected = gateway_prerequisite_witness({}, {}, {"kind": "Node", "status": {"conditions": ordered}}, {})
         assert {item["type"]: item for item in projected["node"]["conditions"]} == pressure
     envoy = envoy_readiness_witness(
-        {"state": "INITIALIZING", "version": sensitive + "/1.39.1/clean/RELEASE/BoringSSL", "private": sensitive},
+        {"state": "INITIALIZING", "version": sensitive + "/1.39.6/clean/RELEASE/BoringSSL", "private": sensitive},
         {"stats": [{"name": "control_plane.connected_state", "value": 0},
                    {"name": "cluster.xds_cluster.ssl.fail_verify_error", "value": 3},
                    {"name": "listener_manager.lds.update_rejected", "value": 1},
@@ -1357,8 +1369,11 @@ def self_check():
     varied = copy.deepcopy(good)
     varied["tests"][0]["steps"][0]["operations"] *= 3
     check_report(varied, required)
+    expected_image = "homelab/native-kubernetes-api:" + "0" * 32 if EXPECTED_IMAGE.startswith("@") else EXPECTED_IMAGE
+    expected_server_version = "v1.2.3+k3s1" if EXPECTED_SERVER_VERSION.startswith("@") else EXPECTED_SERVER_VERSION
     complete = {
         "scenario": "kubernetes-native-safety", "requiredScenarios": REQUIRED_SCENARIOS,
+        "image": expected_image, "serverPackageVersion": expected_server_version, "serverGitVersion": expected_server_version,
         "executed": sanitize_tests({"name": name, "status": "passed", "steps": [
             {"status": "passed", "operations": [{"status": "passed", "type": "assert"}]},
         ]} for name in REQUIRED_SCENARIOS),
@@ -1366,7 +1381,7 @@ def self_check():
         "mutation": {"gatewayTLSCEL": False, "argo": ""},
         "cleanup": {key: True for key in ("containers", "volumes", "network", "credentials")},
     }
-    check_acceptance(complete)
+    check_acceptance(complete, expected_image, expected_server_version)
     incomplete = [None, {}, {"executed": []}]
     for key in complete:
         bad = copy.deepcopy(complete)
@@ -1375,6 +1390,13 @@ def self_check():
     for key, value in (
         ("executed", []), ("requiredScenarios", REQUIRED_SCENARIOS[:-1]),
         ("scoped", True), ("scoped", None), ("status", "failed"), ("fullAcceptance", False),
+        ("image", "homelab/native-kubernetes-api:1.2.2-k3s1"),
+        ("image", "rancher/k3s:1.2.3-k3s1"),
+        ("image", expected_image[:-1] + ("0" if expected_image[-1] != "0" else "1")),
+        ("image", "homelab/native-kubernetes-api:" + expected_server_version[1:].replace("+", "-")),
+        ("serverPackageVersion", expected_server_version + "-modified"),
+        ("serverGitVersion", "v1.2.2+k3s1"), ("serverGitVersion", "v1.2.3"),
+        ("serverGitVersion", expected_server_version + "-modified"),
         ("mutation", {"gatewayTLSCEL": True, "argo": ""}), ("failureReason", "command-failed"),
         ("mutation", {"gatewayTLSCEL": 0, "argo": ""}),
         ("failurePhase", "cleanup"), ("commandFailure", {"returnCode": 1}),
@@ -1409,7 +1431,7 @@ def self_check():
         incomplete.append(bad)
     for bad in incomplete:
         try:
-            check_acceptance(bad)
+            check_acceptance(bad, expected_image, expected_server_version)
         except ValueError:
             continue
         raise AssertionError("incomplete acceptance accepted")
@@ -1422,7 +1444,7 @@ def self_check():
         }
         for index, (family, names) in enumerate(FAMILY_SCENARIOS.items())
     }
-    check_family_reports(reports)
+    check_family_reports(reports, expected_image, expected_server_version)
     gateway = reports["gateway"]
     without_cel = [test for test in gateway["executed"] if test["name"] != "gateway-cel-admission"]
     for bad in (
@@ -1431,6 +1453,9 @@ def self_check():
         {**reports, "gateway": reports["argo"]},
         {**reports, "gateway": complete},
         *({**reports, "gateway": {**gateway, **change}} for change in (
+            {"image": expected_image + "-other-build"},
+            {"serverPackageVersion": expected_server_version + "-modified"},
+            {"serverGitVersion": expected_server_version + "-modified"},
             {"fixture": reports["argo"]["fixture"]},
             {"requiredScenarios": [test["name"] for test in without_cel], "executed": without_cel},
             {"executed": without_cel + without_cel[:1]},
@@ -1442,7 +1467,7 @@ def self_check():
         )),
     ):
         try:
-            check_family_reports(bad)
+            check_family_reports(bad, expected_image, expected_server_version)
         except ValueError:
             continue
         raise AssertionError("invalid family aggregate accepted")
@@ -1463,7 +1488,7 @@ if __name__ == "__main__":
         args = parser.parse_args()
 
         try:
-            check_acceptance(json.loads(args.check_report.read_text()), args.family)
+            check_acceptance(json.loads(args.check_report.read_text()), family=args.family)
         except (OSError, ValueError, TypeError, AttributeError, KeyError):
             raise SystemExit(f"invalid-{args.family or 'full'}-acceptance-report") from None
     elif len(sys.argv) == 1:

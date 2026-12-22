@@ -444,6 +444,7 @@ spec:
             "local-path-provisioner"], ["argocd", "cluster-dns"], ["gateway-retained", "gateway-crds"], ["gateway-crds",
             "gateway-controller"], ["cert-manager", "cert-manager-issuance"], ["gateway-controller", "gateway"],
             ["identity-retained", "identity"], ["homarr-retained", "identity"], ["identity", "homarr"],
+            ["media-ingress", "seerr"],
             ["jellyfin-retained", "jellyfin"], ["jellyfin", "jellyfin-configuration"]]'
         expressions:
         - expression: >-

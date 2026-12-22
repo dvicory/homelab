@@ -26,8 +26,8 @@ let
   };
   image = {
     repository = "docker.io/victoriametrics/victoria-metrics";
-    tag = "v1.151.0";
-    digest = "sha256:6d164540a04f49ba4e696cbdb70f9fee78be1e94b8f2a1292743a0b1ab8275bd";
+    tag = "v1.158.0";
+    digest = "sha256:ba4d76cc1259e3cd11333778b303a9ba3e0929c7d6331888596abb056b31e4af";
     pullPolicy = "IfNotPresent";
   };
   # Native routes are probed on a health path; administrator routes at the
@@ -56,6 +56,9 @@ let
 in
 {
   den.aspects.kubernetes.services.monitoring.verification = {
+    all.monitoring-contracts = "fast";
+    all.monitoring-rules = "fast";
+    all.monitoring-alertmanager = "fast";
     all.monitoring-secret-scan = "fast";
     x86_64-linux.monitoring-k3s-runtime = "vm";
     x86_64-linux.monitoring-grafana-runtime = "vm";
@@ -328,6 +331,7 @@ in
             metadata = {
               name = "default-deny-ingress";
               inherit namespace;
+              annotations."argocd.argoproj.io/sync-wave" = "-1";
             };
             spec = {
               podSelector = { };
@@ -575,8 +579,8 @@ in
                 image = {
                   registry = "quay.io";
                   repository = "prometheus/blackbox-exporter";
-                  tag = "v0.28.0";
-                  digest = "sha256:e753ff9f3fc458d02cca5eddab5a77e1c175eee484a8925ac7d524f04366c2fc";
+                  tag = "v0.29.1";
+                  digest = "sha256:ea1c7aa3ef3f307cd03e85f34abb604478ccb90b567fc690da0cd9776da76b13";
                 };
                 config.modules = lib.mapAttrs' (_: probe: lib.nameValuePair probe.module probe.config) probes;
                 configReloader.enabled = false;

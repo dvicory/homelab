@@ -690,13 +690,16 @@ if __name__ == "__main__":
         verified = account(plan, inventories, receipts, reports, artifacts, proofs=proofs,
                            prior=selected_prior(proofs, reuse, runners(root)), reuse=reuse, preflight=preflight)
         families = {}
+        targets = set()
         for name, result in verified.items():
             application = result["application"]
             if "family" in application:
                 family = application["family"]
                 require(name == f"verify-kubernetes-api-{family}" and family not in families, "invalid API family")
+                targets.add((application["expectedImage"], application["expectedServerVersion"]))
                 families[family] = json.loads(result["report"])
-        check_family_reports(families)
+        require(len(targets) == 1, "Kubernetes families must exercise one declared image and version")
+        check_family_reports(families, *next(iter(targets)))
         if os.environ["GITHUB_EVENT_NAME"] in ("push", "schedule"):
             require(not proofs and not reuse, "main proof must be independent")
             (root / "proof.json").write_text(json.dumps({

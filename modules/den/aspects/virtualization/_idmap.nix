@@ -1,10 +1,5 @@
-# Canonical Incus ID-map planner.
-#
-# One place computes the effective map, in the vocabulary Incus itself reports:
-# rows of { nsid, hostid, range }. Everything else — `raw.idmap`, the project's
-# permitted host IDs, the descriptor the lifecycle tool compares against —
-# derives from these rows, so there is no second coordinate algorithm to get
-# wrong.
+# Incus assigns the ordinary map. Only storage capabilities cross the
+# boundary through raw.idmap; the lifecycle helper checks the full result.
 #
 # A declared capability GID is identity-mapped: guest GID 505 is host GID 505.
 # That costs the ordinary shift exactly one host ID, because the guest's
@@ -40,31 +35,7 @@ let
           in
           ordinary ++ [ identity ] ++ walk (gid + 1) (builtins.tail holes);
     in
-    walk 0 (lib.sort builtins.lessThan capabilityGids);
-
-  line =
-    kind: entry:
-    if entry.range == 1 then
-      "${kind} ${toString entry.hostid} ${toString entry.nsid}"
-    else
-      "${kind} ${toString entry.hostid}-${
-        toString (entry.hostid + entry.range - 1)
-      } ${toString entry.nsid}-${toString (entry.nsid + entry.range - 1)}";
-
-  # Incus is given host-side ranges. A singleton uses the bare form:
-  # upstream ParseUint32Range accepts "number" or "start-end" but rejects
-  # "start-start" (start must be lower than end).
-  spans =
-    entries:
-    lib.concatStringsSep "," (
-      map (
-        entry:
-        if entry.range == 1 then
-          toString entry.hostid
-        else
-          "${toString entry.hostid}-${toString (entry.hostid + entry.range - 1)}"
-      ) entries
-    );
+    walk 0 capabilityGids;
 
   hostId =
     rows: nsid:
@@ -84,29 +55,40 @@ in
       capabilityGids ? [ ],
     }:
     let
+      # Incus reserves the first 65536 IDs and allocates isolated guests
+      # after them. Leave exactly one slot, at the retained files' owner.
+      reserved = 65536;
+      start = idmapBase - reserved;
+      count = reserved + idmapSize;
+      identityHostIds = lib.sort builtins.lessThan capabilityGids;
       uid = [
         (row 0 idmapBase idmapSize)
       ];
-      gid = gidRows idmapBase idmapSize (lib.sort builtins.lessThan capabilityGids);
-      identityRows = builtins.filter (entry: entry.nsid == entry.hostid && entry.range == 1) gid;
+      gid = gidRows idmapBase idmapSize identityHostIds;
     in
+    assert lib.assertMsg (
+      idmapSize == reserved && start >= reserved
+    ) "Incus needs a 65536-ID isolated slot above its reserved range and system IDs";
     {
-      inherit uid gid;
-      rawIdmap = lib.concatStringsSep "\n" (map (line "uid") uid ++ map (line "gid") gid);
-      permittedHostUidRanges = spans uid;
-      permittedHostGidRanges = spans gid;
-      # Host IDs the kernel's setuid helpers must be authorized to map.
+      inherit uid gid identityHostIds;
+      rawIdmap = lib.concatMapStringsSep "\n" (id: "gid ${toString id} ${toString id}") identityHostIds;
+      permittedHostGidRanges = lib.concatMapStringsSep "," toString identityHostIds;
+      subordinateUidRanges = [
+        {
+          startUid = start;
+          inherit count;
+        }
+      ];
       subordinateGidRanges = [
         {
-          startGid = idmapBase;
-          count = idmapSize;
+          startGid = start;
+          inherit count;
         }
       ]
-      ++ map (entry: {
-        startGid = entry.hostid;
+      ++ map (id: {
+        startGid = id;
         count = 1;
-      }) identityRows;
-      identityHostIds = map (entry: entry.hostid) identityRows;
+      }) identityHostIds;
       hostUid = hostId uid;
       hostGid = hostId gid;
     };

@@ -198,49 +198,29 @@ Set `check` and `system` only to diagnose a selected registration. Manual
 runs are diagnostic: they do not replace a PR's final required status or
 publish helpers, even when every selected job passes.
 
-PRs, including stacked PRs, can reuse verified builds and native results
-from successful first-attempt main pushes and nightly runs within 24 hours.
-CI prefers the exact base, then checks recent main revisions. It never
-trusts results from another PR. The verifier tree, current derivation and
-outputs must match. For native tests the application arguments must also match,
-and the current run must observe the same runner image, kernel and
-Docker version. Otherwise CI runs the affected work. Required CI checks
-each result against its source and checks the combined Kubernetes reports.
-CI retains handoff artifacts for 30 days so failed jobs can use the
-original plan. This does not extend the 24-hour window for new plans.
+A PR can reuse matching results from up to eight successful first-attempt
+main pushes or nightly runs within 24 hours, preferring the exact base.
+The workflow tree, derivation and outputs must match. Native acceptance
+also requires matching arguments, image, kernel, Docker and checked reports.
+A PR or manual run never establishes evidence for another PR.
+Nightly checks and VMs use only cache.nixos.org and never publish.
 
-Main and manual runs execute native applications afresh. Nightly CI
-builds checks and VMs on clean workers using only cache.nixos.org for
-substitutions. It cannot publish to Cachix or release helpers.
+On PRs, Linux checks, outputs, VM resolution, Darwin preparation and
+native application selection proceed independently. The runtime worker
+evaluates bounded batches. Signed VM hits need no new runner; a single
+ordinary KVM miss can execute there. Remaining misses run separately.
+A heartbeat test can use a qualified Rewind driver on compatible hardware.
+Otherwise CI selects QEMU before execution. Failures are never retried
+with a different driver. To qualify without publishing, dispatch with
+`check=rewind-heartbeat` and `system=x86_64-linux`.
 
-After platform discovery, Linux checks, system builds, VM resolution,
-native application planning and Darwin preparation run independently.
-Each worker checks for matching evidence before doing expensive work.
-This uses more runners on a fully cached PR but lets misses start
-without waiting for unrelated evaluations. Darwin builds run on macOS;
-a configuration build also needs the Linux builder closure. The
-coverage summary always compares the actual PR base.
-
-For remaining x86 Linux runtime checks the PR plan verifies signed
-results from Homelab Cachix. A single ordinary KVM
-miss can run on the runtime planner. Other misses get dedicated
-runners. A failed execution is never retried. Each platform renders and
+Each platform renders and
 validates its own manifests and schemas. Hosted Kyverno scenarios run
 once on x86 Linux; different policy input digests fail Required CI.
 Run `prod-home-manifests-policy` directly to diagnose a platform.
 
-An uncached heartbeat test can use Rewind when the runner matches a
-qualified driver in Homelab Cachix. Otherwise CI selects QEMU. A failed
-Rewind test fails the job; it is never retried on another backend.
-Main keeps QEMU and publishes the driver only after successful main CI
-and a separate qualification. To run qualification without publishing:
-
-```sh
-gh workflow run ci.yml --ref "$REF" -f check=rewind-heartbeat -f system=x86_64-linux
-```
-
 In the Actions run, inspect the first failing job and its evidence
-artifacts; every check requires a result, including reused results. Start with
+artifacts; every check requires a result. Start with
 collected sanitized reports. Remove credentials, kubeconfigs and workload
 data before sharing additional diagnostics.
 
@@ -252,35 +232,30 @@ remain unresolved. A witness does not replace the failed acceptance.
 CI discovers hosts, packages, development outputs and checks on the
 configured flake systems. Register native acceptance with the app's
 `perSystem.hostedNativeApplications`, not by editing the workflow.
-Inspect `nix eval --json .#hostedCiPlan` when changing coverage.
-Review additions, removals and changes of execution class in the PR's
-Required CI summary. An ordinary check needs no separate registration.
-A selected aspect can require evidence independently of the test.
-For example, `verification.x86_64-linux.identity-provision-runtime = "vm";`
-requires a VM on that runner. Use `all` or `linux` for broader scope.
-Den merges the requirements of selected hosts and clusters. Inspect
-`nix eval --json .#verification` to see which owners require a check.
-Deselecting the last owner removes that obligation, not a registered check.
-Keep independent fleet guarantees in `perSystem.verificationRequirements`.
-The supported boundaries are `fast`, `vm`, `container` and `native`.
-Planning rejects missing or downgraded evidence, unsupported platforms
-and checks with no capable executor.
+Inspect `nix eval --json .#hostedCiPlan` and review additions, removals
+and reclassifications in the CI summary. A new platform needs a supported
+runner; a check without a capable executor fails planning.
+
+Declare mandatory evidence on the owning Den aspect, for example
+`verification.x86_64-linux.example = "vm";`. Use `linux` or `all`
+for broader scope. `nix eval --json .#verification` shows how selected
+hosts and clusters contribute obligations. Deselecting the last owner
+removes the obligation, not execution of a still-registered check.
+Use `perSystem.verificationRequirements` for independent fleet guarantees.
+The supported kinds are `fast`, `vm`, `container` and `native`.
 
 ## How the jobs fit together
 
 [Nix](modules/flake/ci.nix) declares the work. The [workflow](.github/workflows/ci.yml)
-assigns runners and transfers evidence. The scripts in [.github/ci](.github/ci)
-have these jobs:
+assigns runners and transfers evidence. [The verifier](.github/ci/verify.py)
+reconciles build receipts, cross-platform input digests and the combined
+Kubernetes report against the declared image and server version.
 
-| Stage | Script | Result |
-| --- | --- | --- |
-| Select | `evidence.py` | Eligible independent main executions, exact base first |
-| Plan | `plan_outputs.py` | Current verification identities and workers for unresolved work |
-| Plan | `plan_runtime.py` | Verified runtime results and a job matrix for misses |
-| Prepare | `evaluation_inputs.sh` | Signed evaluation inputs and optional Darwin graph transfer |
-| Execute | `rewind.sh` | Qualify or select an optional heartbeat driver before testing |
-| Measure | `nix_timing.py` | Build timings and realized evaluation inputs, never pass criteria |
-| Verify | `verify.py` | Match native evidence, record builds and reconcile all receipts with the plan |
+In `.github/ci`, `evidence.py` selects independent runs. `plan_outputs.py`
+resolves platform groups and applications, `plan_runtime.py` resolves VM
+checks and `rewind.sh` selects or qualifies a driver. `nix_timing.py`
+records build times and import-from-derivation inputs. `evaluation_inputs.sh`
+can prepare the Darwin graph on ARM Linux; unresolved work runs on macOS.
 
 The final gate runs without Nix. A separate [release check](.github/release/verify_source.py)
 authorizes helper publication only for the exact trusted main run.

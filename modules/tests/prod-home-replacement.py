@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Run the required prod-home replacement or consumer-resilience acceptance.
+"""Run a required prod-home recovery scenario.
 
 This is intentionally a real-runtime test on the fixture architecture. It
 never substitutes a fake Incus, Kubernetes, Argo, or Jellyfin API. The fixture
 is produced from the evaluated native hvn-hyp1/compute-1 configuration;
 execution is restricted to the designated disposable fixture-host VMs.
+Configure the same subordinate IDs as the NixOS fixture before starting
+Incus. Changing /etc/subuid or /etc/subgid after startup is too late.
 
 Recovery follows the supported control flow using the shipped implementations:
 compute-guest replaces the guest, host-staged secrets are delivered,
@@ -14,14 +16,23 @@ Jellyfin manifests, and Argo reconciles. K3s pulls the pinned registry images
 over the network. Jellyfin behavior itself is exercised through the
 jellyfin_smoke helper; this driver owns only platform orchestration.
 
-CI requires both fixture families on independent KVM runners. Replacement
-owns lifecycle/refusal and retained-state replacement; consumer resilience owns
-accelerator, provision-failure, media-loss, and self-healing transitions.
+CI requires independent KVM runners for each scenario. Replacement
+alone creates frozen main 90920/root 801bef6's real K3s 1.35 guest, refuses
+different-bundle create, then explicitly replaces it with the selected 1.36.
+The old SQLite datastore is discarded, not migrated in place. Both guests use
+the shipped bootstrap/Argo/application recovery with the same application
+manifests/images and host-owned data/identity. This is not a full historical
+host upgrade or a cold backup/restore test: the outer host and application
+releases are the candidate's. Host activation does not install a new guest
+bundle. Consumer resilience tests accelerator, provision failure and live media
+loss. Media boot tests restart without media, restoration and Argo self-healing.
 Detailed Argo resource retirement is required through the native API suite.
 
   sudo modules/tests/prod-home-replacement.py \
     --scenario replacement \
     --bundle /nix/store/...-compute-1-bundle \
+    --baseline-bundle /nix/store/...-frozen-compute-1-bundle \
+    --versions /nix/store/...-prod-home-replacement-versions.json \
     --fixture /tmp/compute-fixture.json \
     --repo /nix/store/...-prod-home-recovery-repo \
     --seed /nix/store/...-prod-home-test-seed \
@@ -58,6 +69,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 import urllib.parse
 
 
@@ -216,15 +228,17 @@ def instance_query(project: str, name: str) -> dict | None:
 def query_incus(path: str, project: str | None = None):
     parsed = urllib.parse.urlsplit(path)
     parts = parsed.path.strip("/").split("/")
-    named = len(parts) == 3
+    named = len(parts) >= 3
     if project is not None:
         projects = json.loads(run("incus", "--force-local", "query", "/1.0/projects?recursion=1"))
         if not any(item["name"] == project for item in projects):
             return None if named else []
     params = dict(urllib.parse.parse_qsl(parsed.query))
-    params["recursion"] = "1"
     if project is not None:
         params["project"] = project
+    if len(parts) > 3:
+        return json.loads(run("incus", "--force-local", "query", parsed.path + "?" + urllib.parse.urlencode(params)))
+    params["recursion"] = "1"
     collection = "/" + "/".join(parts[:2])
     items = json.loads(run("incus", "--force-local", "query", collection + "?" + urllib.parse.urlencode(params)))
     if named:
@@ -262,7 +276,6 @@ class Runtime:
         self.media_started = False
         self.loaded_nft: list[tuple[str, str]] = []
         self.retained_mounts: list[Path] = []
-        self.subid_files: dict[Path, str] = {}
         self.created_instance = False
         self.forward_proc: subprocess.Popen | None = None
         self.git_origin: GitOrigin | None = None
@@ -291,6 +304,41 @@ class Runtime:
     def kubectl_json(self, *args: str, namespace: str | None = None):
         return json.loads(self.kubectl(*args, namespace=namespace))
 
+    def check_nested_overlay(self) -> None:
+        mapping = [tuple(map(int, row.split())) for row in self.guest("cat", "/proc/self/uid_map").splitlines()]
+        check(mapping == [(0, self.descriptor["idmapBase"], self.descriptor["idmapSize"])],
+              "K3s remains in the declared unprivileged user namespace")
+        config = tomllib.loads(self.guest("cat", "/var/lib/rancher/k3s/agent/etc/containerd/config.toml"))
+        check(config["plugins"]["io.containerd.cri.v1.images"]["snapshotter"] == "overlayfs",
+              "the live CRI configuration uses overlayfs, not a storage fallback")
+        self.guest("sh", "-ec", '''
+            probe=$(mktemp -d /var/lib/rancher/k3s/agent/containerd/overlay-userns-check.XXXXXX)
+            trap 'umount "$probe/merged" 2>/dev/null || :; rm -rf "$probe"' EXIT
+            mkdir "$probe/lower1" "$probe/lower2" "$probe/upper" "$probe/work" "$probe/merged"
+            printf retained-layer > "$probe/lower1/value"
+            mount -t overlay overlay -o "userxattr,lowerdir=$probe/lower2:$probe/lower1,upperdir=$probe/upper,workdir=$probe/work" "$probe/merged"
+            test "$(cat "$probe/merged/value")" = retained-layer
+            printf writable-layer > "$probe/merged/value"
+            test "$(cat "$probe/upper/value")" = writable-layer
+            test "$(cat "$probe/lower1/value")" = retained-layer
+            umount "$probe/merged"
+        ''')
+
+        self.check_rootfs()
+
+    def check_rootfs(self) -> dict:
+        def rootfs_stats():
+            summary = self.kubectl_json("get", "--request-timeout=10s", "--raw",
+                                        f"/api/v1/nodes/{self.instance}/proxy/stats/summary")
+            filesystem = summary["node"]["fs"]
+            return filesystem if filesystem.get("capacityBytes", 0) > 0 else None
+
+        filesystem = wait_for("positive kubelet root filesystem statistics", rootfs_stats, timeout=60)
+        check(0 < filesystem["availableBytes"] <= filesystem["capacityBytes"]
+              and filesystem.get("inodes", 0) > 0,
+              "kubelet reports real usable rootfs capacity and inodes inside the unprivileged guest")
+        return filesystem
+
     def metrics_ready(self) -> bool:
         metrics = self.kubectl_json("get", "--raw", f"/apis/metrics.k8s.io/v1beta1/nodes/{self.instance}")
         return metrics["metadata"]["name"] == self.instance and {"cpu", "memory"} <= metrics["usage"].keys()
@@ -306,10 +354,20 @@ class Runtime:
     def helper_run(self, operation: str, *, spec: Path | None = None, bundle: Path | None = None, confirm: bool = False, timeout: int = 3_600) -> str:
         return run(*self.helper_command(operation, spec=spec, bundle=bundle, confirm=confirm), timeout=timeout)
 
-    def helper_expect_failure(self, operation: str, expected: str, diagnostic: str, *, spec: Path | None = None) -> None:
-        result = completed(*self.helper_command(operation, spec=spec, bundle=self.bundle, confirm=True), timeout=3_600)
-        check(result.returncode != 0 and diagnostic in result.stdout + result.stderr,
-              f"helper refuses {expected} through its intended guard")
+    def helper_expect_failure(self, operation: str, expected: str, *, spec: Path | None = None) -> None:
+        def lifetime():
+            instance = instance_query(self.project, self.instance)
+            if instance is None:
+                return None
+            state = query_incus(f"/1.0/instances/{quote_path(self.instance)}/state", project=self.project)
+            pid = state["pid"]
+            start = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19] if pid else None
+            return instance["config"]["volatile.uuid"], state["status"], pid, start
+
+        before = lifetime()
+        result = completed(*self.helper_command(operation, spec=spec, bundle=self.bundle, confirm=True), timeout=COMMAND_TIMEOUT)
+        check(result.returncode == 1, f"helper refuses {expected}")
+        check(lifetime() == before, f"{expected} creates, replaces or restarts no guest")
 
     def forward_stop(self) -> None:
         proc, self.forward_proc = self.forward_proc, None
@@ -595,8 +653,6 @@ class Runtime:
             completed("nft", "delete", "table", family, name, timeout=120)
         for path in reversed(self.retained_mounts):
             warn_on_failure(f"umount {path}", completed("umount", str(path), timeout=120))
-        for path, original in self.subid_files.items():
-            path.write_text(original)
 
 
 def load_nftables(runtime: Runtime, tables: list[dict]) -> None:
@@ -1720,6 +1776,60 @@ def verify_helper_selection(runtime: Runtime, kubeconfig: Path, origin: GitOrigi
                   "disposable helper registry process and writable state are removed")
 
 
+def observe_guest(runtime: Runtime, bundle: Path, expected: dict) -> dict:
+    """Bind executable, client and live server evidence to the selected image."""
+    system = runtime.guest("readlink", "-f", "/run/current-system")
+    instance_config = instance_query(runtime.project, runtime.instance)["config"]
+    selected = instance_config["user.homelab.bundle"]
+    executable = runtime.guest("sh", "-ec", 'readlink -f "$(command -v k3s)"')
+    pid = runtime.guest("systemctl", "show", "--value", "-p", "MainPID", "k3s")
+    server_executable = runtime.guest("readlink", "-f", f"/proc/{pid}/exe")
+    version = "v" + expected["version"].removeprefix("v")
+    executable_output = runtime.guest("k3s", "--version")
+    server_output = runtime.guest(f"/proc/{pid}/exe", "--version")
+    versions = runtime.kubectl_json("version", "-o", "json")
+    node = runtime.kubectl_json("get", "node", runtime.instance, "-o", "json")
+    namespace = runtime.kubectl_json("get", "namespace/kube-system", "-o", "json")
+    check(bundle.resolve() == Path(expected["bundle"]).resolve()
+          and selected == str(bundle.resolve()), "Incus provenance records the selected immutable bundle")
+    check(system == str(Path(expected["system"]).resolve()),
+          "the running guest system is the selected bundle's system")
+    # The wrapped CLI extracts the separately built server payload at runtime.
+    package_executable = runtime.guest("readlink", "-f", expected["package"] + "/bin/k3s")
+    server_sha256 = runtime.guest("sha256sum", f"/proc/{pid}/exe").split()[0]
+    package_server_sha256 = runtime.guest("sha256sum", expected["serverPackage"] + "/bin/k3s").split()[0]
+    check(executable == package_executable and server_sha256 == package_server_sha256,
+          "the guest CLI resolves to the selected package and the running server matches its exact payload bytes")
+    # Upstream's display name is filepath.Base(argv[0]), not binary identity.
+    # Compare the exact version token; paths and payload bytes are bound above.
+    for label, output in (("guest CLI", executable_output), ("running server executable", server_output)):
+        fields = output.partition("\n")[0].split()
+        check(len(fields) >= 3 and fields[1] == "version"
+              and fields[2].removeprefix("v") == version.removeprefix("v"),
+              f"the {label} reports the selected version {version}")
+    check(versions["clientVersion"]["gitVersion"] == version,
+          f"the guest's embedded kubectl client reports {version}")
+    check(versions["serverVersion"]["gitVersion"] == version,
+          f"the live Kubernetes server reports {version}")
+    check(node["status"]["nodeInfo"]["kubeletVersion"] == version,
+          f"the live node's kubelet reports {version}")
+    runtime.guest("test", "-s", "/var/lib/rancher/k3s/server/db/state.db")
+    evidence = {
+        **expected, "bundle": selected, "system": system, "executable": executable,
+        "serverExecutable": server_executable, "executableVersion": executable_output.splitlines()[0],
+        "serverExecutableSha256": server_sha256,
+        "runningExecutableVersion": server_output.splitlines()[0],
+        "clientVersion": versions["clientVersion"]["gitVersion"],
+        "serverVersion": versions["serverVersion"]["gitVersion"],
+        "kubeletVersion": node["status"]["nodeInfo"]["kubeletVersion"],
+        "nodeUid": node["metadata"]["uid"], "datastoreNamespaceUid": namespace["metadata"]["uid"],
+        "instanceUuid": instance_config["volatile.uuid"],
+        "tokenSha256": runtime.guest("sha256sum", "/var/lib/rancher/k3s/server/token").split()[0],
+    }
+    print("GUEST_PROVENANCE " + json.dumps(evidence, sort_keys=True), flush=True)
+    return evidence
+
+
 def run_scenario(args: argparse.Namespace) -> None:
     fixture_architecture = platform.machine()
     spec = importlib.util.spec_from_file_location("jellyfin_smoke", args.smoke)
@@ -1727,6 +1837,19 @@ def run_scenario(args: argparse.Namespace) -> None:
     spec.loader.exec_module(smoke)
     fixture = json.loads(args.fixture.read_text())
     descriptor = json_copy(fixture["descriptor"])
+    initial_bundle = args.baseline_bundle if args.scenario == "replacement" else args.bundle
+    version_inputs = None
+    if args.scenario == "replacement":
+        check(args.baseline_bundle is not None and args.versions is not None,
+              "cross-version replacement requires the frozen baseline and evaluated version provenance")
+        version_inputs = json.loads(args.versions.read_text())
+        check(version_inputs["baseline"]["version"].removeprefix("v") == "1.35.8+k3s1"
+              and version_inputs["candidate"]["version"].removeprefix("v").startswith("1.36."),
+              "replacement is bound to real frozen 1.35.8 and selected candidate 1.36 packages")
+        check(initial_bundle.resolve() != args.bundle.resolve()
+              and Path(version_inputs["baseline"]["system"]).resolve()
+              != Path(version_inputs["candidate"]["system"]).resolve(),
+              "baseline and candidate have different immutable bundle and system provenance")
     media_pool = fixture["mediaPool"]
     check(isinstance(fixture["mediaRootScript"], str) and fixture["mediaRootScript"].strip(), "fixture contains the native media-root script")
     check(all(isinstance(media_pool[key], str) and media_pool[key].strip() for key in ("path", "start", "stop")), "fixture contains native media pool commands")
@@ -1742,13 +1865,15 @@ def run_scenario(args: argparse.Namespace) -> None:
     print(f"FIXTURE ARCHITECTURE: {fixture_architecture}", flush=True)
     print(f"HOST KERNEL: {run('uname', '-a')}", flush=True)
     print(f"HOST ZFS:\n{run('zfs', 'version')}", flush=True)
-    check(args.bundle.is_dir() and str(args.bundle.resolve()).startswith("/nix/store/"), "bundle is an immutable Nix store output")
-    for member in ("metadata.tar.xz", "rootfs.tar.xz", "system"):
-        check((args.bundle / member).exists(), f"bundle contains {member}")
-    rootfs_members = run("tar", "-tJf", str(args.bundle / "rootfs.tar.xz"), timeout=600).splitlines()
     deployed_identity_paths = {"etc/ssh/ssh_host_ed25519_key", "srv/identity/ssh_host_ed25519_key"}
-    check(not any(member.removeprefix("./").lstrip("/") in deployed_identity_paths for member in rootfs_members),
-          "guest root artifact contains no preinstalled runtime host identity")
+    for bundle in dict.fromkeys((initial_bundle, args.bundle)):
+        check(bundle.is_dir() and str(bundle.resolve()).startswith("/nix/store/"),
+              f"bundle is an immutable Nix store output: {bundle}")
+        for member in ("metadata.tar.xz", "rootfs.tar.xz", "system"):
+            check((bundle / member).exists(), f"bundle contains {member}")
+        rootfs_members = run("tar", "-tJf", str(bundle / "rootfs.tar.xz"), timeout=600).splitlines()
+        check(not any(member.removeprefix("./").lstrip("/") in deployed_identity_paths for member in rootfs_members),
+              "guest root artifact contains no preinstalled runtime host identity")
     check(args.helper.is_file(), "compute helper exists")
     for member in (
         "apps/Application-retained-storage.yaml",
@@ -1786,7 +1911,7 @@ def run_scenario(args: argparse.Namespace) -> None:
         for path in sorted(host_paths):
             prepare_directory(path, safe_dirs)
         spec_path = workspace / "compute.json"
-        runtime = Runtime(descriptor, spec_path, args.helper, args.bundle)
+        runtime = Runtime(descriptor, spec_path, args.helper, initial_bundle)
         runtime.media_path.mkdir(mode=0o000)
         # Prepare the bind sources before running the exact locked host command.
         preseed_command = ("env", f"PATH={fixture['preseedPath']}",
@@ -1843,7 +1968,7 @@ def run_scenario(args: argparse.Namespace) -> None:
             runtime.retained_mounts.append(persist)
             for entry in descriptor["requiredPaths"]:
                 target = Path(entry["path"])
-                if target == runtime.media_path:
+                if target in (runtime.media_path, secret_root):
                     continue
                 backing = persist / str(target).lstrip("/")
                 backing.mkdir(parents=True)
@@ -1874,41 +1999,6 @@ def run_scenario(args: argparse.Namespace) -> None:
             shutil.copyfile(args.fixture_media, fixture_media)
             fixture_media.chmod(0o644)
             check(public_key == descriptor["publicKey"], "descriptor public identity is the disposable staged key")
-            # Lima reserves a very large range for its login user. Carve the
-            # fixture's range out temporarily; never weaken the helper's check.
-            start = descriptor["idmapBase"]
-            end = start + descriptor["idmapSize"]
-            for kind in ("uid", "gid"):
-                path = Path("/etc/sub" + kind)
-                original = path.read_text()
-                rows = [line.split(":") for line in original.splitlines() if line and not line.startswith("#")]
-                if not any(owner == "lima" for owner, _, _ in rows):
-                    continue
-                runtime.subid_files[path] = original
-                staged = []
-                for owner, base, count in rows:
-                    lower, upper = int(base), int(base) + int(count)
-                    if owner == "lima" and lower < end and upper > start:
-                        # usermod refuses the logged-in Lima user; this VM is
-                        # disposable and cleanup restores both original files.
-                        if lower < start:
-                            staged.append(f"lima:{lower}:{start - lower}")
-                        if upper > end:
-                            staged.append(f"lima:{end}:{upper - end}")
-                    else:
-                        staged.append(f"{owner}:{base}:{count}")
-                if not any(owner == "root" and int(base) <= start and int(base) + int(count) >= end
-                           for owner, base, count in rows):
-                    staged.append(f"root:{start}:{end - start}")
-                if kind == "gid":
-                    # The helper also requires root coverage for every
-                    # identity-mapped capability GID, not just the range.
-                    for row in descriptor["idmap"]["gid"]:
-                        if row["nsid"] == row["hostid"] and not any(
-                                owner == "root" and int(base) <= row["hostid"] < int(base) + int(count)
-                                for owner, base, count in rows):
-                            staged.append(f"root:{row['hostid']}:1")
-                path.write_text("\n".join(staged) + "\n")
             if args.scenario == "replacement":
                 state_path = Path(descriptor["devices"]["state"]["source"])
                 state_attributes = state_path.stat()
@@ -1916,27 +2006,23 @@ def run_scenario(args: argparse.Namespace) -> None:
                 try:
                     os.chown(state_path, state_attributes.st_uid, state_attributes.st_gid)
                     os.chmod(state_path, state_attributes.st_mode & 0o7777)
-                    runtime.helper_expect_failure("create", "unmounted retained state root", "findmnt failed")
-                    check(instance_query(project, instance_name) is None and not any(state_path.iterdir()),
-                          "missing state-root mount creates neither a guest nor substitute storage")
+                    runtime.helper_expect_failure("create", "unmounted retained state root")
+                    check(not any(state_path.iterdir()), "missing state-root mount creates no substitute storage")
                 finally:
                     run("mount", "--bind", str(persist / str(state_path).lstrip("/")), str(state_path))
                 state_mode = state_path.stat().st_mode & 0o7777
                 os.chmod(state_path, state_mode ^ 0o001)
                 try:
-                    runtime.helper_expect_failure("create", "state-root mode drift", "unexpected required path mode")
-                    check(instance_query(project, instance_name) is None,
-                          "state-root mode drift cannot create a guest")
+                    runtime.helper_expect_failure("create", "state-root mode drift")
                 finally:
                     os.chmod(state_path, state_mode)
-            if args.scenario == "replacement":
-                # Hotplug/loss belongs to consumer resilience; replacement
-                # starts with the real granted device and must regain it.
+            if args.scenario != "consumer-resilience":
+                # Only the hotplug test starts without the granted device.
                 run("modprobe", "vgem")
                 run("udevadm", "settle")
             runtime.created_instance = True
             with phase("compute-create-and-k3s-ready"):
-                runtime.helper_run("create", bundle=args.bundle, timeout=3_600)
+                runtime.helper_run("create", bundle=initial_bundle, timeout=3_600)
                 guest_architecture = runtime.guest("uname", "-m")
                 check(
                     guest_architecture == fixture_architecture,
@@ -1949,6 +2035,7 @@ def run_scenario(args: argparse.Namespace) -> None:
                 )
                 runtime.guest("test", "-r", "/srv/media/data/library/movies/recovery.mkv", user=505)
                 wait_for("healthy K3s node", runtime.node_ready)
+                runtime.check_nested_overlay()
                 k3s_pid = runtime.guest("systemctl", "show", "--value", "-p", "MainPID", "k3s")
                 k3s_groups = [
                     line.split()[1:]
@@ -1957,6 +2044,8 @@ def run_scenario(args: argparse.Namespace) -> None:
                 ]
                 check(k3s_groups and "505" in k3s_groups[0], "K3s kubelet can traverse the media group")
                 wait_for("unrelated CoreDNS availability", runtime.unrelated_ready)
+                if version_inputs is not None:
+                    baseline_observed = observe_guest(runtime, initial_bundle, version_inputs["baseline"])
             runtime.check_secret_payload(secret_payload)
             # Change one input but remove another: no partial new credential
             # set may replace the previously published complete set.
@@ -2143,14 +2232,23 @@ def run_scenario(args: argparse.Namespace) -> None:
                 with phase("post-preflight-provision-failure"):
                     verify_post_preflight_provision_failure(runtime, kubeconfig, workspace, secret_values)
             if args.scenario == "replacement":
-                original_uuid = query_incus(f"/1.0/instances/{quote_path(instance_name)}", project=project)["config"]["volatile.uuid"]
-                original_cluster_token = runtime.guest("cat", "/var/lib/rancher/k3s/server/token")
-                runtime.helper_run("create", bundle=args.bundle)
+                original_uuid = baseline_observed["instanceUuid"]
+                runtime.kubectl("create", "configmap", "replacement-disposable", "--from-literal=value=old-datastore",
+                                namespace="kube-system")
+                identity_before = {
+                    member: hashlib.sha256((Path(descriptor["identityPath"]) / member).read_bytes()).hexdigest()
+                    for member in ("ssh_host_ed25519_key", "ssh_host_ed25519_key.pub")
+                }
+                runtime.helper_run("create", bundle=initial_bundle)
                 check(instance_query(project, instance_name)["config"]["volatile.uuid"] == original_uuid,
                       "repeated creation preserves the existing guest")
+                refused = completed(*runtime.helper_command("create", bundle=args.bundle), timeout=3_600)
+                check(refused.returncode == 1, "different-bundle create refuses an implicit guest upgrade")
+                check(observe_guest(runtime, initial_bundle, version_inputs["baseline"]) == baseline_observed,
+                      "repeated and refused creation leave the baseline system, K3s and datastore identities unchanged")
                 with Path(f"/run/lock/compute-{project}-{instance_name}.lock").open("a") as lock:
                     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    runtime.helper_expect_failure("replace", "concurrent maintenance", "cannot acquire lifecycle lock")
+                    runtime.helper_expect_failure("replace", "concurrent maintenance")
                     with runtime.spec_path.open("r") as probe_lock:
                         command = runtime.helper_command("inspect") + ["--lock-fd", str(probe_lock.fileno())]
                         rejected = subprocess.run(command, pass_fds=(probe_lock.fileno(),), capture_output=True, text=True, timeout=COMMAND_TIMEOUT)
@@ -2162,12 +2260,65 @@ def run_scenario(args: argparse.Namespace) -> None:
                               "identical inspection succeeds when that descriptor refers to the selected held lock")
                 check(instance_query(project, instance_name)["config"]["volatile.uuid"] == original_uuid,
                       "concurrent maintenance cannot replace the guest")
-                runtime.guest("nix-env", "--profile", "/nix/var/nix/profiles/system", "--set", str((args.bundle / "system").resolve()))
-                runtime.guest(str((args.bundle / "system").resolve() / "bin/switch-to-configuration"), "switch", timeout=600)
-                wait_for("Jellyfin after independent OS activation", runtime.app_ready)
-                check(instance_query(project, instance_name)["config"]["volatile.uuid"] == original_uuid,
-                      "in-place system activation preserves the guest instance")
+                runtime.guest("nix-env", "--profile", "/nix/var/nix/profiles/system", "--set", str((initial_bundle / "system").resolve()))
+                runtime.guest(str((initial_bundle / "system").resolve() / "bin/switch-to-configuration"), "switch", timeout=600)
+                wait_for("Jellyfin after same-baseline OS activation", runtime.app_ready)
+                check(observe_guest(runtime, initial_bundle, version_inputs["baseline"]) == baseline_observed,
+                      "same-baseline activation preserves the old instance, bundle, system, K3s and datastore")
                 smoke.verify_state(base, username, password, "Movies", item_id)
+
+                saved_secrets = workspace / "saved-secret-transport"
+                saved_secrets.mkdir(mode=0o700)
+                run("mount", "--bind", str(secret_root), str(saved_secrets))
+                run("umount", str(secret_root))
+                try:
+                    secret_root.rmdir()
+                    runtime.helper_expect_failure("replace", "missing credential source")
+                    secret_root.mkdir(mode=0o700)
+                    os.chown(secret_root, descriptor["idmapBase"], descriptor["idmapBase"])
+                    runtime.helper_expect_failure("replace", "unmounted credential underlay")
+                    run("mount", "-t", "tmpfs", "-o",
+                        f"ro,uid={descriptor['idmapBase']},gid={descriptor['idmapBase']},mode=0700,size=1m",
+                        "tmpfs", str(secret_root))
+                    runtime.helper_expect_failure("replace", "empty substitute credential mount")
+                finally:
+                    if completed("findmnt", "--mountpoint", str(secret_root)).returncode == 0:
+                        run("umount", str(secret_root))
+                    secret_root.mkdir(mode=0o700, exist_ok=True)
+                    run("mount", "--bind", str(saved_secrets), str(secret_root))
+                    run("umount", str(saved_secrets))
+                    saved_secrets.rmdir()
+
+                run("mount", "-o", "remount,rw", str(secret_root))
+                try:
+                    runtime.helper_expect_failure("replace", "writable credential transport")
+                finally:
+                    run("mount", "-o", "remount,ro", str(secret_root))
+                commit = secret_root / "runtime-secrets.commit"
+                original_commit = commit.read_bytes()
+                run("mount", "-o", "remount,rw", str(secret_root))
+                try:
+                    commit.write_bytes(b"invalid-generation\n")
+                finally:
+                    run("mount", "-o", "remount,ro", str(secret_root))
+                try:
+                    runtime.helper_expect_failure("replace", "malformed credential generation")
+                finally:
+                    run("mount", "-o", "remount,rw", str(secret_root))
+                    try:
+                        commit.write_bytes(original_commit)
+                    finally:
+                        run("mount", "-o", "remount,ro", str(secret_root))
+                changed_declaration = json_copy(descriptor)
+                changed_entry = next(iter(changed_declaration["runtimeSecrets"].values()))
+                changed_entry["key"] = "CHANGED_" + changed_entry["key"][:240]
+                changed_spec = workspace / "changed-runtime-secrets.json"
+                changed_spec.write_text(json.dumps(changed_declaration) + "\n")
+                changed_spec.chmod(0o400)
+                runtime.helper_run("inspect", spec=changed_spec)
+                for operation in ("create", "replace"):
+                    runtime.helper_expect_failure(operation, "stale staged credential inventory", spec=changed_spec)
+                runtime.helper_run("create", bundle=initial_bundle)
                 other_key = workspace / "other-identity"
                 run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(other_key))
                 bad_descriptor = json_copy(descriptor)
@@ -2175,25 +2326,42 @@ def run_scenario(args: argparse.Namespace) -> None:
                 bad_spec = workspace / "bad-public.json"
                 bad_spec.write_text(json.dumps(bad_descriptor) + "\n")
                 bad_spec.chmod(0o400)
-                runtime.helper_expect_failure("replace", "a mismatched public identity", "does not match the declared public identity", spec=bad_spec)
-                check(instance_query(project, instance_name)["config"]["volatile.uuid"] == original_uuid, "mismatched identity does not mutate the instance")
+                runtime.helper_expect_failure("replace", "a mismatched public identity", spec=bad_spec)
                 public_path = Path(descriptor["identityPath"]) / "ssh_host_ed25519_key.pub"
                 trusted_public = public_path.read_text()
                 runtime.guest("systemctl", "stop", "sshd.service")
                 public_path.write_text(other_key.with_suffix(".pub").read_text())
                 try:
+                    runtime.helper_expect_failure("replace", "a mismatched staged public identity")
                     runtime.guest("sh", "-ec",
                                   "if systemctl start sshd.service; then exit 1; fi; ! systemctl is-active --quiet sshd.service")
                     check(runtime.node_ready(), "mismatched staged identity blocks SSH without stopping Kubernetes")
                 finally:
                     public_path.write_text(trusted_public)
                     runtime.guest("systemctl", "start", "sshd.service")
+                missing_public = public_path.with_name("ssh_host_ed25519_key.pub.missing")
+                public_path.rename(missing_public)
+                try:
+                    runtime.helper_expect_failure("replace", "a missing public identity")
+                finally:
+                    missing_public.rename(public_path)
                 private = Path(descriptor["identityPath"]) / "ssh_host_ed25519_key"
+                identity_attributes = private.stat()
+                for fault in ("mode", "owner"):
+                    try:
+                        if fault == "mode":
+                            private.chmod(0o444)
+                        else:
+                            os.chown(private, 0, 0)
+                        runtime.helper_expect_failure("replace", f"private identity {fault} drift")
+                    finally:
+                        os.chown(private, identity_attributes.st_uid, identity_attributes.st_gid)
+                        private.chmod(identity_attributes.st_mode & 0o7777)
                 missing_private = private.with_name("ssh_host_ed25519_key.missing")
                 runtime.guest("systemctl", "stop", "sshd.service")
                 private.rename(missing_private)
                 try:
-                    runtime.helper_expect_failure("replace", "a missing private identity", "No such file")
+                    runtime.helper_expect_failure("replace", "a missing private identity")
                     runtime.guest("sh", "-ec",
                                   "if systemctl start sshd.service; then exit 1; fi; ! systemctl is-active --quiet sshd.service")
                     check(not private.exists() and runtime.node_ready(),
@@ -2201,14 +2369,12 @@ def run_scenario(args: argparse.Namespace) -> None:
                 finally:
                     missing_private.rename(private)
                     runtime.guest("systemctl", "start", "sshd.service")
-                check(instance_query(project, instance_name)["config"]["volatile.uuid"] == original_uuid, "missing identity does not mutate the instance")
                 runtime.incus("config", "set", instance_name, "user.homelab.unsafe-drift", "true")
                 try:
-                    runtime.helper_expect_failure("inspect", "unsafe effective configuration", "incompatible effective configuration")
-                    runtime.helper_expect_failure("replace", "unsafe effective configuration", "incompatible effective configuration")
+                    runtime.helper_expect_failure("inspect", "unsafe effective configuration")
+                    runtime.helper_expect_failure("replace", "unsafe effective configuration")
                 finally:
                     runtime.incus("config", "unset", instance_name, "user.homelab.unsafe-drift")
-                check(instance_query(project, instance_name)["config"]["volatile.uuid"] == original_uuid, "unsafe instance drift does not trigger replacement")
             # Exercise the declared guest media boundary with a disposable writer;
             # recovery of the Jellyfin slice must not require an Arr deployment.
             if args.scenario == "consumer-resilience":
@@ -2302,7 +2468,9 @@ def run_scenario(args: argparse.Namespace) -> None:
                     (runtime.media_path / "library" / ".returned").unlink()
                     after_init = runtime.guest("cat", "/proc/1/stat").split()[21]
                     check(after_init == before_init, "source return recovers Jellyfin without a node restart")
-    
+
+            if args.scenario == "media-boot":
+                # Keep the outage, restoration and self-healing on the same guest.
                 runtime.stop_media()
                 runtime.incus("stop", instance_name, "--timeout=120")
                 runtime.incus("start", instance_name)
@@ -2340,15 +2508,27 @@ def run_scenario(args: argparse.Namespace) -> None:
             # scenario proves disposable guest replacement, not same-host export
             # and restore of retained state.
             if args.scenario == "replacement":
-                token, user_id = smoke.verify_state(base, username, password, "Movies", item_id)
+                _, before_replace_user_id = smoke.verify_state(base, username, password, "Movies", item_id)
+                check(before_replace_user_id == user_id, "the original Jellyfin user survives baseline reactivation")
                 with phase("compute-replace-and-k3s-ready"):
                     runtime.helper_run("replace", bundle=args.bundle, confirm=True, timeout=3_600)
                     new_instance = instance_query(project, instance_name)
                     check(new_instance is not None, "helper recreates the guest instance")
                     check(new_instance["config"]["volatile.uuid"] != original_uuid, "replacement has a fresh Incus instance root")
                     wait_for("replacement K3s node", runtime.node_ready)
-                new_cluster_token = runtime.guest("cat", "/var/lib/rancher/k3s/server/token")
-                check(new_cluster_token != original_cluster_token, "replacement has fresh disposable K3s cluster state")
+                    runtime.check_nested_overlay()
+                    candidate_observed = observe_guest(runtime, args.bundle, version_inputs["candidate"])
+                    check(all(candidate_observed[key] != baseline_observed[key]
+                              for key in ("bundle", "system", "executable", "serverExecutable",
+                                          "instanceUuid", "nodeUid", "datastoreNamespaceUid", "tokenSha256")),
+                          "explicit replacement changes image/system/executables and creates a fresh SQLite cluster")
+                    check(runtime.kubectl("get", "configmap/replacement-disposable", "--ignore-not-found",
+                                          "-o", "json", namespace="kube-system") == "",
+                          "the old SQLite datastore's disposable object does not survive replacement")
+                    runtime.bundle = args.bundle
+                check(all(hashlib.sha256((Path(descriptor["identityPath"]) / member).read_bytes()).hexdigest() == digest
+                          for member, digest in identity_before.items()),
+                      "explicit cross-version replacement preserves the host-owned SSH key pair")
                 runtime.check_secret_payload(rotated_payload)
                 check(all((secret_inputs / source).read_bytes() == value for source, value in secret_values.items()),
                       "guest recreation preserves credential inputs rather than regenerating them")
@@ -2363,8 +2543,15 @@ def run_scenario(args: argparse.Namespace) -> None:
                 base = forward_start(runtime, kubeconfig)
                 runtime.verify_access_boundaries()
                 check(marker.read_text() == "retained-state\n", "guest replacement preserves retained application data")
-                check(marker.stat().st_uid == marker_stat.st_uid and marker.stat().st_gid == marker_stat.st_gid and marker.stat().st_mode == marker_stat.st_mode, "guest replacement preserves retained data ownership and mode")
-                smoke.verify_state(base, username, password, "Movies", item_id)
+                recovered = marker.stat()
+                check(os.path.samestat(recovered, marker_stat)
+                      and recovered.st_uid == marker_stat.st_uid
+                      and recovered.st_gid == marker_stat.st_gid
+                      and recovered.st_mode == marker_stat.st_mode,
+                      "cross-version replacement preserves retained data inode, ownership and mode")
+                _, recovered_user_id = smoke.verify_state(base, username, password, "Movies", item_id)
+                check(recovered_user_id == user_id,
+                      "real Argo/Jellarr/Jellyfin recovery preserves the retained application user identity and played item")
                 check(runtime.node_ready(), "replacement node is healthy")
                 with phase("replacement-regains-the-accelerator-grant"):
                     check(guest_render_node(runtime) == CHARACTER_NODE,
@@ -2375,6 +2562,13 @@ def run_scenario(args: argparse.Namespace) -> None:
                 replacement_pool_mount = run("findmnt", "-n", "-o", "FSTYPE,SOURCE,TARGET", "-M", str(pool_path))
                 check(replacement_pool_mount == pool_mount,
                       "Incus storage pool remains on the same ZFS dataset through guest replacement")
+                print("GUEST_REPLACEMENT " + json.dumps({
+                    "baseline": baseline_observed, "candidate": candidate_observed,
+                    "mechanism": "explicit-compute-guest-replace",
+                    "datastore": "fresh-sqlite-not-in-place-migration",
+                    "retainedApplicationRecovered": True, "retainedUserId": recovered_user_id,
+                    "retainedItemId": item_id, "hostSshIdentityPreserved": True,
+                }, sort_keys=True), flush=True)
                 runtime.forward_stop()
         finally:
             if sys.exc_info()[0] is not None and runtime.created_instance:
@@ -2431,9 +2625,11 @@ def run_scenario(args: argparse.Namespace) -> None:
 
 def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser(description=__doc__)
-    result.add_argument("--scenario", required=True, choices=("replacement", "consumer-resilience"),
-                        help="required fixture family; CI runs both on independent KVM runners")
-    result.add_argument("--bundle", required=True, type=Path, help="Nix store guest bundle for the fixture architecture")
+    result.add_argument("--scenario", required=True, choices=("replacement", "consumer-resilience", "media-boot"),
+                        help="required fixture family; CI runs each on an independent KVM runner")
+    result.add_argument("--bundle", required=True, type=Path, help="candidate Nix store guest bundle for the fixture architecture")
+    result.add_argument("--baseline-bundle", type=Path, help="replacement only: frozen main 90920/root 801bef6 real K3s 1.35 bundle")
+    result.add_argument("--versions", type=Path, help="replacement only: evaluated baseline/candidate source, system and K3s provenance JSON")
     result.add_argument("--fixture", required=True, type=Path, help="evaluated host fixture JSON")
     result.add_argument("--repo", required=True, type=Path, help="canonical recovery inputs: Jellyfin manifests")
     result.add_argument("--seed", required=True, type=Path, help="bootstrap seed tree; the shipped wrapper is pointed at it")

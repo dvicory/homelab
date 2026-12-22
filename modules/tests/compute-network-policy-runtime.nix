@@ -163,7 +163,10 @@ in
                 };
 
                 environment.etc."homelab/compute.json" = hostConfig.environment.etc."homelab/compute.json";
-                users.users.root.subGidRanges = hostConfig.users.users.root.subGidRanges;
+                users.users.root = {
+                  subUidRanges = lib.mkForce hostConfig.users.users.root.subUidRanges;
+                  subGidRanges = lib.mkForce hostConfig.users.users.root.subGidRanges;
+                };
                 systemd.services.incus-preseed.serviceConfig.ExecStart =
                   lib.mkForce hostConfig.systemd.services.incus-preseed.serviceConfig.ExecStart;
                 # Production starts these with the host; the scenario starts them

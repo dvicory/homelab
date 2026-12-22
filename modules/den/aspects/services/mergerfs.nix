@@ -55,6 +55,8 @@ let
 in
 {
   den.aspects.services.mergerfs = {
+    verification.all.mergerfs-contracts = "fast";
+
     settings.pools = lib.mkOption {
       type = lib.types.attrsOf (
         lib.types.submodule {

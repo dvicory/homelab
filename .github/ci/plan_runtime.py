@@ -81,7 +81,15 @@ def plan(projection, proofs):
 
 
 if __name__ == '__main__':
-    projection = nix('eval', '--json', '.#hostedRuntime')
+    projection = nix('eval', '--json', '.#hostedRuntime', '--apply',
+                     'p: { inherit (p) priority; batches = builtins.attrNames p.batches; }')
+    checks = [entry for batch in sorted(projection.pop('batches'), key=int)
+              for entry in nix('eval', '--json', f'.#hostedRuntime.batches.{batch}')]
+    projection['inventory'] = [entry.pop('inventory') for entry in checks]
+    if sys.argv[1:] == ['--inventory']:
+        print(json.dumps(projection['inventory']))
+        sys.exit()
+    projection['checks'] = checks
     rows = plan(projection, load(Path(sys.argv[1])))
     reused = sum('reusedFrom' in entry for entry in projection['checks'])
     print(f"Verified {reused} main results; {len(projection['checks']) - len(rows) - reused} realized here; scheduling {len(rows)} misses")

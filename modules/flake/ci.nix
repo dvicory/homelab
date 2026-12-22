@@ -318,32 +318,6 @@ let
       inherit nativeApplications;
     };
 
-  # Do not expose Rewind as a fleet package or as a replacement for local tests.
-  rewindFor =
-    vendor:
-    withSystem "x86_64-linux" (
-      { pkgs, ... }:
-      let
-        adapter = ../tests/_rewind-heartbeat.nix;
-        experiment = import adapter { inherit pkgs vendor; };
-        # Publish this vendor-specific closure only after the three unchanged
-        # tests and the negative control have passed on a trusted main runner.
-        qualified = pkgs.linkFarm "heartbeat-rewind-${vendor}" {
-          inherit adapter;
-          inherit (experiment) runtime;
-        };
-      in
-      assert lib.assertMsg (
-        builtins.attrNames experiment.tests
-        == map (e: e.name) (lib.filter (e: e.rewind) self.hostedRuntime.checks)
-      ) "Qualified Rewind variants must match the opt-in runtime checks";
-      {
-        qualified = artifactFor qualified;
-        tests = lib.mapAttrs (_: artifactFor) experiment.tests;
-        negative = artifactFor experiment.negative;
-      }
-    );
-
   artifactFor = package: {
     inherit (package) drvPath;
     outputs = lib.genAttrs package.outputs (output: package.${output}.outPath);
@@ -456,22 +430,47 @@ in
       ) "No capable hosted executor for: ${lib.concatStringsSep ", " uncovered}";
       lib.genAttrs (builtins.attrNames topology.runners) hostedPlanFor;
     hostedCiArtifacts = lib.genAttrs ciSystems hostedArtifactsFor;
-    hostedRewind = lib.genAttrs [ "amd" "intel" ] rewindFor;
+    # Keep the fast checks and the whole VM fleet out of the same evaluator.
+    # Bound each heap even as more independent guest graphs are registered.
     hostedRuntime =
       let
         system = "x86_64-linux";
         p = self.hostedCiArtifacts.${system};
+        entries = lib.imap0 (index: inventory: {
+          inherit index inventory;
+          inherit (inventory) name requirements;
+          rewind = (checksFor system).${inventory.name}.rewindEligible or false;
+          artifact = p.checks.${inventory.name};
+        }) p.inventory.runtime;
       in
       {
-        inherit (p) source;
-        inventory = p.inventory.runtime;
         inherit (self.hostedCiPlan.${system}) priority;
-        checks = map (entry: {
-          inherit (entry) name requirements;
-          rewind = (checksFor system).${entry.name}.rewindEligible or false;
-          artifact = p.checks.${entry.name};
-        }) p.inventory.runtime;
+        batches = builtins.groupBy (entry: toString (builtins.div entry.index 6)) entries;
+        rewind = map (e: e.name) (lib.filter (e: e.rewind) entries);
       };
+    hostedRewind = lib.genAttrs [ "amd" "intel" ] (
+      vendor:
+      withSystem "x86_64-linux" (
+        { pkgs, ... }:
+        let
+          adapter = ../tests/_rewind-heartbeat.nix;
+          experiment = import adapter { inherit pkgs vendor; };
+        in
+        assert lib.assertMsg (
+          builtins.attrNames experiment.tests == self.hostedRuntime.rewind
+        ) "Qualified Rewind variants must match the opt-in runtime checks";
+        {
+          qualified = artifactFor (
+            pkgs.linkFarm "heartbeat-rewind-${vendor}" {
+              inherit adapter;
+              inherit (experiment) runtime;
+            }
+          );
+          tests = lib.mapAttrs (_: artifactFor) experiment.tests;
+          negative = artifactFor experiment.negative;
+        }
+      )
+    );
     ciBundles = lib.mapAttrs (
       system: jobs: withSystem system ({ pkgs, ... }: pkgs.linkFarm "ci-${system}" jobs)
     ) ciJobs;

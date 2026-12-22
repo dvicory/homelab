@@ -1,6 +1,10 @@
 { lib, ... }:
 {
-  den.aspects.kubernetes.services.argocd.verification.x86_64-linux.verify-kubernetes-api-argo = "native";
+  den.aspects.kubernetes.services.argocd.verification = {
+    all.argocd-application-health = "fast";
+    all.ssa-defaults-contracts = "fast";
+    x86_64-linux.verify-kubernetes-api-argo = "native";
+  };
 
   den.aspects.kubernetes.services.argocd = {
     route-metadata.routes.argocd = lib.mapAttrs (_: lib.mkDefault) {
@@ -66,6 +70,7 @@
         idmHostname = builtins.head routes.idm.hostnames;
         route = routes.${oidc.routeKey};
         urls = map (hostname: "https://${hostname}") route.hostnames;
+        beforeWorkloads.metadata.annotations."argocd.argoproj.io/sync-wave" = "-1";
         # Argo CD parses oidc.config as YAML; JSON is valid YAML.
         # Kanidm 1.11 requires PKCE; Argo CD 3.5 performs it server-side
         # and still authenticates with the client secret.
@@ -100,10 +105,27 @@
           namespace = "argocd";
           createNamespace = false;
           annotations."argocd.argoproj.io/sync-wave" = "-2";
+          # Keep the server isolated even before Gateway publication.
+          resources.networkPolicies.argocd-server-local-ingress = beforeWorkloads // {
+            spec = {
+              podSelector.matchLabels = route.backendPodSelector;
+              policyTypes = [ "Ingress" ];
+              ingress = [
+                {
+                  from = [ { namespaceSelector.matchLabels."kubernetes.io/metadata.name" = route.namespace; } ];
+                }
+              ];
+            };
+          };
           helm.releases.argocd = {
             chart = charts.argoproj.argo-cd;
+            transformer = map (
+              object:
+              if object.kind == "NetworkPolicy" then lib.recursiveUpdate object beforeWorkloads else object
+            );
             values = {
-              global.image.tag = "v3.5.2@sha256:e2aadfae709d904e87f46ba4aa49601d827b3022db22cd4d03aae816a2e7097b";
+              # Same-minor security fixes: GHSA-fmxq-cgp8-87wp and GHSA-j6cw-g6p4-7hch.
+              global.image.tag = "v3.5.6@sha256:8e5cc5bb008df8a09dba439462e58c94c55b7735888d3ebde0c25fc05e4e5335";
               redis.image.repository = "docker.io/library/redis";
               redis.image.tag = "8.6.4-alpine@sha256:2cc044fc5a07c9b701f8f1255a309ae9ad7856e694ac03513bf3648c01e40763";
               nameOverride = "argocd";

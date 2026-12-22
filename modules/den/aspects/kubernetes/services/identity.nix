@@ -9,6 +9,7 @@ let
 in
 {
   den.aspects.kubernetes.services.identity.verification = {
+    all.identity-contracts = "fast";
     x86_64-linux.household-directory-runtime = "vm";
     x86_64-linux.household-directory-runtime-inputs = "fast";
     x86_64-linux.identity-provision-runtime = "vm";
@@ -712,6 +713,7 @@ in
               metadata = {
                 name = "kanidm-private";
                 inherit namespace;
+                annotations."argocd.argoproj.io/sync-wave" = "-1";
               };
               spec = {
                 podSelector.matchLabels = labels;
