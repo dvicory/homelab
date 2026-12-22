@@ -183,15 +183,26 @@ in
         CI discovers hosts, packages, development outputs and checks on the
         configured flake systems. Register native acceptance with the app's
         `perSystem.hostedNativeApplications`, not by editing the workflow.
-        Inspect `nix eval --json .#hostedCiPlan` and review additions, removals
-        and reclassifications in the CI summary. A new platform needs a supported
+        Inspect `nix eval --json .#hostedCiPlan`. On PRs, the **Hosted CI coverage**
+        job reports removals, lost owners and weaker checks before routine changes.
+        This compares registrations, not assertions inside tests. A new platform needs a supported
         runner; a check without a capable executor fails planning.
+
+        Select a cluster-specific test by including its Den aspect. For example,
+        media includes `den.aspects.tests.media-ingress`. Each selected cluster
+        supplies its own manifests and compute guest. Identical derivations run
+        once. Removing the last selection stops scheduling that suite, but you
+        can still build it locally for a configured cluster:
+
+        ```sh
+        nix build .#legacyPackages.x86_64-linux.verificationSuites.media-ingress.prod-home.media-ingress-runtime
+        ```
 
         Declare mandatory evidence on the owning Den aspect, for example
         `verification.x86_64-linux.example = "vm";`. Use `linux` or `all`
         for broader scope. `nix eval --json .#verification` shows how selected
-        hosts and clusters contribute obligations. Deselecting the last owner
-        removes the obligation, not execution of a still-registered check.
+        hosts and clusters contribute obligations. For independently registered
+        checks, removing the last obligation does not remove the check.
         Use `perSystem.verificationRequirements` for independent fleet guarantees.
         The supported kinds are `fast`, `vm`, `container` and `native`.
 

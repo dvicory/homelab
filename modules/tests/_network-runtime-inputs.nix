@@ -4,10 +4,10 @@
   name,
   select,
   mkInputs,
+  root,
   extra ? [ ],
 }:
 let
-  root = ../../generated/manifests/prod-home;
   # Nixidy emits one object per file with plain kind and metadata lines.
   # Keep ambiguous candidates. Only the full PyYAML comparison below is
   # authoritative; parsing YAML via Nixidy here would require IFD.

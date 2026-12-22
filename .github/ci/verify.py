@@ -337,6 +337,7 @@ def coverage(plan, skip_members=()):
                 for name in names:
                     rows["output", system, (group, name)] = {}
         obligations = platform.get("verificationRequirements", {})
+        owners = platform.get("verificationOwners", {})
         for check in platform["inventory"]["inventory"]:
             rows["check", system, check["name"]] = {
                 "class": "runtime" if check["runtime"] else "fast",
@@ -345,6 +346,7 @@ def coverage(plan, skip_members=()):
                 "requires": sorted(k for k, v in check.get("requirements", {}).items() if v),
                 "sharedPolicy": check.get("sharedPolicy"),
                 "obligation": obligations.get(check["name"]),
+                "owners": sorted(owners.get(check["name"], [])),
             }
         for app in platform["nativeApplications"]:
             rows["native", system, app["name"]] = {
@@ -352,6 +354,7 @@ def coverage(plan, skip_members=()):
                                                 "arguments", "reportCheckArguments") if field in app
             }
             rows["native", system, app["name"]]["obligation"] = obligations.get(app["name"])
+            rows["native", system, app["name"]]["owners"] = sorted(owners.get(app["name"], []))
     return rows
 
 
@@ -365,9 +368,21 @@ def coverage_summary(base, current):
     transition = {s for s in base.keys() & current.keys()
                   if "outputMembers" not in base[s] and "outputMembers" in current[s]}
     before, after = coverage(base), coverage(current, transition)
+    changed = {k for k in before.keys() & after.keys() if before[k] != after[k]}
+    losses = set()
+    for key in changed:
+        old, new = before[key], after[key]
+        if (set(old["owners"]) - set(new["owners"])
+                or (old["obligation"] and not new["obligation"])
+                or (old.get("class") == "runtime" and new.get("class") == "fast")
+                or (old.get("status") == "hosted" and new.get("status") == "unsupported")
+                or set(old.get("requires", [])) - set(new.get("requires", []))
+                or set(old.get("features", [])) - set(new.get("features", []))):
+            losses.add(key)
     changes = {
         "Removed": before.keys() - after.keys(),
-        "Reclassified": {k for k in before.keys() & after.keys() if before[k] != after[k]},
+        "Lost owners or reduced requirements": losses,
+        "Reclassified": changed - losses,
         "Added": after.keys() - before.keys(),
     }
     lines = ["## Hosted CI coverage"]
@@ -378,7 +393,9 @@ def coverage_summary(base, current):
     for title, keys in changes.items():
         if not keys:
             continue
-        lines.append(f"\n### {title} ({len(keys)})\n")
+        heading = f"{title} ({len(keys)})"
+        collapsed = title in ("Added", "Reclassified")
+        lines.append(f"\n<details><summary>{heading}</summary>\n" if collapsed else f"\n### {heading}\n")
         # A platform change can bring hundreds of checks; show the platform and groups first.
         kinds = ("platform", "output group", "native", "output", "check")
         for key in sorted(keys, key=lambda k: (kinds.index(k[0]), k)):
@@ -400,6 +417,8 @@ def coverage_summary(base, current):
                 elif (value := (old or new)[field]):
                     details.append(f"{field}: {label(value)}")
             lines.append(row + (" — " + "; ".join(details) if details else ""))
+        if collapsed:
+            lines.append("\n</details>")
     return "\n".join(lines)
 
 
@@ -460,13 +479,21 @@ def self_test():
     target["verificationRequirements"] = {"contract": "fast"}
     assert "obligation:" in coverage_summary(plan, changed)
     assert "obligation:" in coverage_summary(changed, plan)
+    target["verificationOwners"] = {"contract": ["clusters.home / media-ingress", "hosts.builder"]}
+    retained = copy.deepcopy(changed)
+    retained["x86_64-linux"]["verificationOwners"]["contract"].pop()
+    summary = coverage_summary(changed, retained)
+    assert "Lost owners or reduced requirements (1)" in summary and "hosts.builder" in summary
+    assert "<details>" not in summary and "clusters.home / media-ingress" in summary
+    assert "<details>" in coverage_summary(retained, changed)
     checks[0]["name"] = "renamed`\n::error::<img>"
     checks[1]["runtime"] = False
     target["groups"].remove("packages")
     target["nativeApplications"].clear()
     summary = coverage_summary(plan, changed)
     assert 'Removed (3)' in summary and '"contract"' in summary and '"native-proof"' in summary
-    assert 'Reclassified (1)' in summary and 'class: `"runtime"` → `"fast"`' in summary
+    assert 'Lost owners or reduced requirements (1)' in summary and 'class: `"runtime"` → `"fast"`' in summary
+    assert summary.index("Removed (3)") < summary.index("Lost owners") < summary.index("<details>")
     assert 'Added (1)' in summary and 'renamed\\u0060\\n' in summary
     assert "::error::" not in summary and "<img>" not in summary
     report_key = ("x86_64-linux", "native-proof", "proof.json")
