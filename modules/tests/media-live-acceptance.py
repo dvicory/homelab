@@ -85,13 +85,22 @@ def connected_to_api(tables, endpoint):
                for row in map(str.split, tables.splitlines()) if len(row) >= 4)
 
 
-def require_sab_refusal(output):
-    # Configarr also exits 1 for input or Git errors. Neither proves rejection.
-    # The client may report HTTP status or Arr's extracted validation message.
-    require(any(all(marker in line for marker in ("error ", "download client", "sabnzbd"))
-                and ("400 bad" in line or "api key incorrect" in line)
-                for line in output.lower().splitlines()),
-            "Configarr failed without an Arr rejection of the retired SAB credential")
+def sab_errors(api, app):
+    page = api(app, "/log?level=error&page=1&pageSize=20&sortKey=id&sortDirection=descending")
+    return {row["id"]: row["message"] for row in page["records"] if row["logger"] == "Sabnzbd"}
+
+
+def wait_for_sab_error(api, before, expected=None):
+    # Arr flushes its log asynchronously. Compare with the server's own
+    # response to the stale credential, never Configarr's console wording.
+    deadline = time.monotonic() + 10
+    while True:
+        for app, prior in before.items():
+            for event, message in sab_errors(api, app).items():
+                if event > max(prior, default=0) and (expected is None or message == expected[app]):
+                    return message
+        require(time.monotonic() < deadline, "no new matching Arr rejection of the retired SAB credential")
+        time.sleep(0.2)
 
 
 def require_container_exit(result, failure, name, *, diagnostic_secrets=None):
@@ -1524,9 +1533,12 @@ import(process.argv[1]);
             denied(lambda: request(ports["sabnzbd"], "/api?" + urlencode({
                 "mode": "get_config", "output": "json", "apikey": old_sab_key})), statuses=(403,))
             # Persisted dependent connections still carry the old generation.
+            stale_errors = {}
             for app in ("radarr", "sonarr"):
                 stale_client = one(api(app, "/downloadclient"), "name", "SABnzbd (Homelab)")
+                before = {app: sab_errors(api, app)}
                 denied(lambda: api(app, "/downloadclient/test", "POST", stale_client), statuses=(400,))
+                stale_errors[app] = wait_for_sab_error(api, before)
             stale_application = one(api("prowlarr", "/applications"), "name",
                                     "homelab-" + policy["arr"]["radarr"]["standard"]["name"])
             denied(lambda: api("prowlarr", "/applications/test", "POST", stale_application), statuses=(400,))
@@ -1544,8 +1556,9 @@ import(process.argv[1]);
             refused_state = arr_snapshot()
             require(all(one(refused_state[app]["/downloadclient"], "name", "SABnzbd (Homelab)")["enable"] is False
                         for app in ("radarr", "sonarr")), "native clients were not disabled before adoption probe")
-            refusal = reconcile_configarr(failure=True, overrides={"SABNZBD_API_KEY": old_sab_key}, fetch=False)
-            require_sab_refusal(refusal.stdout)
+            before = {app: sab_errors(api, app) for app in stale_errors}
+            reconcile_configarr(failure=True, overrides={"SABNZBD_API_KEY": old_sab_key}, fetch=False)
+            wait_for_sab_error(api, before, stale_errors)
             require(arr_snapshot() == refused_state, "retired SAB credential enabled or changed retained clients")
             for app in ("radarr", "sonarr"):
                 refused_client = one(api(app, "/downloadclient"), "name", "SABnzbd (Homelab)")

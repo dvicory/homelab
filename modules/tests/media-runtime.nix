@@ -161,19 +161,21 @@
             endpoint = "radarr.media.svc:7878"
             assert connected("sl local_address rem_address st\n0: 0100007F:C002 0200007F:1EC6 01", endpoint)
             assert not connected("0: 0100007F:1EC6 0200007F:C002 01\n1: 0100007F:C002 0200007F:1EC6 06", endpoint)
-            refusal = acceptance["require_sab_refusal"]
-            refusal("ERROR Failed to update download client SABnzbd: 400 Bad Request")
-            refusal("ERROR Failed to update download client SABnzbd (Homelab): API Key Incorrect")
-            for output in ("ERROR failed to create Git index.lock", "ERROR download client SABnzbd: 500",
-                           "ERROR invalid input: SABnzbd download client API key required",
-                           "ERROR API Key Incorrect\nunrelated download client SABnzbd",
-                           "ERROR 400 Bad Request\nunrelated download client SABnzbd"):
-                try:
-                    refusal(output)
-                except AssertionError as error:
-                    assert output not in str(error)
-                else:
-                    raise AssertionError("unrelated failure satisfied the SAB credential refusal")
+            wait_for_sab_error = acceptance["wait_for_sab_error"]
+            def arr(app, path):
+                return {"records": [
+                    {"id": 3, "logger": "Git", "message": "denied"},
+                    {"id": 2, "logger": "Sabnzbd", "message": "denied"},
+                ]}
+            assert wait_for_sab_error(arr, {"radarr": {}}, {"radarr": "denied"}) == "denied"
+            for prior, expected in (({2: "denied"}, "denied"), ({}, "other")):
+                with patch("time.monotonic", side_effect=[0, 11]):
+                    try:
+                        wait_for_sab_error(arr, {"radarr": prior}, {"radarr": expected})
+                    except AssertionError as error:
+                        assert "no new matching Arr rejection" in str(error)
+                    else:
+                        raise AssertionError("stale, unrelated or mismatched event proved a refusal")
             require_exit = acceptance["require_application_exit"]
             require_exit(0, False, "successful producer")
             require_exit(1, True, "refusing producer")

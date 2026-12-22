@@ -1,4 +1,4 @@
-"""Time Nix activities and optionally record builds completed during evaluation."""
+"""Time Nix activities and optionally record realized evaluation inputs."""
 
 import heapq
 import json
@@ -16,7 +16,7 @@ TOP = 10
 STORE_PATH = re.compile(r"/nix/store/[0-9abcdfghijklmnpqrsvwxyz]{32}-[A-Za-z0-9+._?=-]{1,211}")
 
 
-def consume(lines, stderr, clock=monotonic, builds=None):
+def consume(lines, stderr, clock=monotonic, builds=None, substitutions=None):
     active = {}
     counts = dict.fromkeys(KINDS, 0)
     slowest = {kind: [] for kind in KINDS}
@@ -48,6 +48,8 @@ def consume(lines, stderr, clock=monotonic, builds=None):
             start, kind, path = active.pop(ident)
             if builds is not None and kind == 105 and path.endswith(".drv"):
                 builds.add(path)
+            if substitutions is not None and kind == 108 and STORE_PATH.fullmatch(path) and not path.endswith(".drv"):
+                substitutions.add(path)
             counts[kind] += 1
             heapq.heappush(slowest[kind], (clock() - start, os.path.basename(path)))
             if len(slowest[kind]) > TOP:
@@ -86,19 +88,36 @@ def realized_outputs(builds):
     return sorted(p for p in outputs if info.get(p) and info[p].get("deriver") in builds)
 
 
+def homelab_inputs(substitutions):
+    # A warm IFD may never build. Keep only observed, locally realized
+    # Homelab outputs; don't mirror nixpkgs, cache probes or flake sources.
+    paths = [p for p in substitutions if os.path.lexists(p)]
+    if not paths:
+        return set()
+    info = json.loads(subprocess.check_output(
+        ["nix", "path-info", "--offline", "--json", "--stdin"], input="\n".join(paths) + "\n", text=True
+    ))
+    return {p for p in paths if info.get(p) and info[p].get("deriver")
+            and any(sig.startswith(("dvicory-homelab.cachix.org-1:", "homelab-r2-1:"))
+                    for sig in info[p].get("signatures", []))}
+
+
 def run(args):
     i = args.index("nix") + 1
     command = args[i]
     builds = set() if command == "eval" and os.getenv("RECORD_EVALUATION_PATHS") == "true" else None
+    substitutions = set() if builds is not None and os.getenv("HOMELAB_BINARY_CACHE") else None
     args[i:i] = ["--log-format", "internal-json"]
     start = monotonic()
     # Inherit stdout directly: callers consume the exact --json build result.
     with subprocess.Popen(args, stderr=subprocess.PIPE, text=True, errors="replace") as proc:
-        report = consume(proc.stderr, sys.stderr, builds=builds)
+        report = consume(proc.stderr, sys.stderr, builds=builds, substitutions=substitutions)
         status = proc.wait()
     if status == 0 and builds is not None:
         try:
             paths = realized_outputs(builds)
+            if substitutions:
+                paths = sorted(set(paths) | homelab_inputs(substitutions))
             (Path(os.environ["RUNNER_TEMP"]) / "evaluation-paths").write_text(
                 "".join(path + "\n" for path in paths)
             )
@@ -131,7 +150,11 @@ def self_test():
     stderr = StringIO()
     lines = ["@nix " + json.dumps(event) for event in events] + ["real 5\n"]
     builds = set()
-    report = consume(lines, stderr, iter([0, 1, 3, 5]).__next__, builds)
+    substitutions = set()
+    consume(lines[:3], StringIO(), substitutions=substitutions)
+    assert not substitutions
+    report = consume(lines, stderr, iter([0, 1, 3, 5]).__next__, builds, substitutions)
+    assert substitutions == {path}
     assert builds == {path + ".drv"}
     assert stderr.getvalue() == "example.drv> build log\nfailure\nreal 5\n"
     name = os.path.basename(path)
