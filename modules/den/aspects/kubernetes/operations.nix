@@ -91,8 +91,8 @@ in
         jj file track generated/manifests/prod-home
         ```
 
-        Commit the generated YAML and check `prod-home-manifests-fresh`
-        against that Git revision before syncing.
+        Commit the generated YAML. Before syncing, confirm that Argo will
+        use the revision that passed [Required CI](../CI.md).
 
         A child Application's `ComparisonError` blocks later parent sync waves,
         even when its existing workloads are Healthy. Inspect the child's
@@ -119,10 +119,8 @@ in
           the data directory during migration: it holds decisions, API
           credentials and console settings. After reboot, verify bouncer
           registration and enforcement; its registration directory is ephemeral.
-        - **K3s:** Before replacing the guest, require `compute-guest-upgrade`,
-          `prod-home-replacement`, `prod-home-consumer-resilience` and
-          `prod-home-media-boot` to pass.
-          Check node filesystem capacity and inodes after replacement. Do not
+        - **K3s:** Replace the guest only from a revision that passed Required CI.
+          After replacement, check node filesystem capacity and inodes. Do not
           grant the guest host ZFS access to fix missing statistics.
 
         To investigate an Incus or Tailscale advisory on x86-64 Linux, run
