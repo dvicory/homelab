@@ -167,10 +167,17 @@ in
         CI discovers hosts, packages, development outputs and checks on the
         configured flake systems. Register native acceptance with the app's
         `perSystem.hostedNativeApplications`, not by editing the workflow.
-        Inspect `nix eval --json .#hostedCiPlan` when changing coverage.
-        [CI policy](modules/flake/ci.nix) protects mandatory checks against
-        accidental deletion. A new platform needs a supported runner; a check
-        with no capable executor fails planning.
+        Inspect `nix eval --json .#hostedCiPlan` and review additions, removals
+        and reclassifications in the CI summary. A new platform needs a supported
+        runner; a check without a capable executor fails planning.
+
+        Declare mandatory evidence on the owning Den aspect, for example
+        `verification.x86_64-linux.example = "vm";`. Use `linux` or `all`
+        for broader scope. `nix eval --json .#verification` shows how selected
+        hosts and clusters contribute obligations. Deselecting the last owner
+        removes the obligation, not execution of a still-registered check.
+        Use `perSystem.verificationRequirements` for independent fleet guarantees.
+        The supported kinds are `fast`, `vm`, `container` and `native`.
 
         ## How the jobs fit together
 

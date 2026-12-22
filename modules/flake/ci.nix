@@ -81,81 +81,6 @@ let
     )) "CI checks.${system} must contain only derivations";
     checks;
 
-  # Mandatory identities are safety contracts, not executor-selection groups.
-  requiredFastChecks = [
-    "den-semantics"
-    "compute-contracts"
-    "placement-contracts"
-    "storage-roots-contracts"
-    "mergerfs-contracts"
-    "identity-contracts"
-    "homarr-contracts"
-    "homarr-encryption-key"
-    "public-edge-contracts"
-    "idmap-fixtures"
-    "ssa-defaults-contracts"
-    "jellyfin-contracts"
-    "media-contracts"
-    "media-storage-contracts"
-    "media-producer-exit"
-    "seerr-credential-boundary"
-    "alnum-no-newline"
-    "generator-failure-closed"
-    "compute-runtime"
-    "household-bootstrap-generated"
-    "prod-home-manifests-fresh"
-    "prod-home-manifests-schema"
-    "prod-home-manifests-policy"
-    "prod-home-policy-binding"
-    "argocd-application-health"
-    "monitoring-contracts"
-    "monitoring-rules"
-    "monitoring-alertmanager"
-    "monitoring-secret-scan"
-    "verification-reports"
-  ];
-  requiredKubernetesApplications = [
-    "public-edge-runtime"
-    "media-ingress-runtime"
-    "household-directory-runtime"
-  ];
-  requiredHostRecovery = [
-    "agenix-restart-guard"
-    "classify-legacy-media"
-    "prepare-luks-storage-runtime"
-    "mergerfs-capability"
-    "runtime-secret-k3s"
-    "compute-ingress-runtime"
-    "compute-network-policy-runtime"
-    "compute-guest-upgrade"
-    "identity-provision-runtime"
-    "incus-mount-isolation"
-    "incus-security-runtime"
-    "k3s-security-upgrade"
-    "tailscale-security-runtime"
-    "crowdsec-upgrade"
-    "root-esp-mirror"
-    "prod-home-replacement"
-    "prod-home-consumer-resilience"
-    "prod-home-media-boot"
-    "host-telemetry-runtime"
-    "monitoring-k3s-runtime"
-    "monitoring-grafana-runtime"
-  ]
-  ++ heartbeatChecks;
-  heartbeatChecks = [
-    "monitoring-heartbeat-ingestion-stop"
-    "monitoring-heartbeat-storage-read-only"
-    "monitoring-heartbeat-single-source-down"
-  ];
-  requiredNativeApplications = [
-    "verify-kubernetes-api-argo"
-    "verify-kubernetes-api-gateway"
-    "verify-kubernetes-api-secret"
-    "media-live-acceptance"
-    "household-sign-in-runtime"
-  ];
-
   requiredFeaturesFor =
     check:
     # Read the lazy test's feature declarations without forcing its raw derivation.
@@ -174,19 +99,8 @@ let
     system:
     let
       checks = checksFor system;
-      fastRequired =
-        requiredFastChecks
-        ++ lib.optionals (lib.hasSuffix "-linux" system) [
-          "prepare-luks-storage"
-          "incus-mount-isolation-decisions"
-          "host-telemetry-converters"
-        ]
-        ++ lib.optional (system == "x86_64-linux") "prod-home-registry-failures";
-      runtimeRequired =
-        lib.optionals (system == "x86_64-linux") (requiredKubernetesApplications ++ requiredHostRecovery)
-        ++ lib.optional (system == "aarch64-linux") "agenix-restart-guard";
-      required = fastRequired ++ runtimeRequired;
-      missing = lib.filter (name: !(builtins.hasAttr name checks)) required;
+      obligations = withSystem system ({ config, ... }: config.verificationRequirements);
+      native = nativeApplicationsFor system;
       inventory = lib.mapAttrsToList (
         name: check:
         let
@@ -232,19 +146,29 @@ let
       fast = builtins.filter (entry: !entry.runtime && entry.hosted) inventory;
       runtime = builtins.filter (entry: entry.runtime && entry.hosted) inventory;
       unsupported = builtins.filter (entry: !entry.hosted) inventory;
+      satisfies =
+        name: kind:
+        let
+          check = checks.${name};
+          features = requiredFeaturesFor check;
+          driver = check.driver or (check.driverInteractive or (check.config.driver or null));
+        in
+        if kind == "native" then
+          lib.any (app: app.name == name && (app.requirements.docker or false)) native
+        else if kind == "fast" then
+          lib.any (entry: entry.name == name) fast
+        else
+          lib.any (entry: entry.name == name) runtime
+          && lib.elem (if kind == "vm" then "kvm" else "uid-range") features
+          && lib.isDerivation driver;
     in
-    assert lib.assertMsg (
-      missing == [ ]
-    ) "Missing required CI checks for ${system}: ${lib.concatStringsSep ", " missing}";
-    assert lib.assertMsg (lib.all (
-      name: !isRuntime checks.${name}
-    ) fastRequired) "Required fast CI checks for ${system} must not require a runtime driver";
-    assert lib.assertMsg (lib.all (
-      name: isRuntime checks.${name}
-    ) runtimeRequired) "Required hosted runtime checks must retain their runtime boundary";
-    assert lib.assertMsg (lib.all (
-      name: (lib.findFirst (entry: entry.name == name) null inventory).hosted
-    ) required) "Required CI checks for ${system} must remain hosted on their required platform";
+    assert lib.all (
+      name:
+      let
+        kind = obligations.${name};
+      in
+      lib.assertMsg (satisfies name kind) "${system}: ${name} must provide ${kind} verification"
+    ) (builtins.attrNames obligations);
     assert lib.all (
       entry:
       entry.sharedPolicy == null
@@ -252,7 +176,7 @@ let
         binding: binding.name == entry.sharedPolicy && binding.sharedPolicy == null
       ) fast) "Missing independent policy binding for ${entry.name} on ${system}"
     ) fast;
-    assert builtins.isList (nativeApplicationsFor system);
+    assert builtins.isList native;
     assert lib.assertMsg (
       builtins.length (fast ++ runtime ++ unsupported) == builtins.length inventory
       &&
@@ -278,28 +202,40 @@ let
     in
     lib.filterAttrs (name: _: lib.elem name names) (checksFor system);
 
-  ciJobs = lib.genAttrs ciSystems (
-    system:
+  ciEntries = lib.genAttrs ciSystems (system: {
+    packages = project system "packages" ((self.packages or { }).${system} or { });
+    checks = project system "checks" (checksFor system);
+    devShells = project system "development" ((self.devShells or { }).${system} or { });
+    formatters = project system "development" {
+      default = (self.formatter or { }).${system} or null;
+    };
+    nixosConfigurations = configurationsFor system "nixosConfigurations" (
+      configuration: configuration.config.system.build.toplevel
+    );
+    darwinConfigurations = configurationsFor system "darwinConfigurations" (
+      configuration: configuration.system
+    );
+    homeConfigurations = configurationsFor system "homeConfigurations" (
+      configuration: configuration.activationPackage
+    );
+  });
+
+  ciJobs = lib.mapAttrs (
+    system: groups:
     withSystem system (
-      { pkgs, ... }:
-      lib.mapAttrs (name: entries: pkgs.linkFarm "ci-${name}" entries) {
-        packages = project system "packages" ((self.packages or { }).${system} or { });
-        checks = project system "checks" (checksFor system);
-        devShells = project system "development" ((self.devShells or { }).${system} or { });
-        formatters = project system "development" {
-          default = (self.formatter or { }).${system} or null;
-        };
-        nixosConfigurations = configurationsFor system "nixosConfigurations" (
-          configuration: configuration.config.system.build.toplevel
-        );
-        darwinConfigurations = configurationsFor system "darwinConfigurations" (
-          configuration: configuration.system
-        );
-        homeConfigurations = configurationsFor system "homeConfigurations" (
-          configuration: configuration.activationPackage
-        );
-      }
+      { pkgs, ... }: lib.mapAttrs (name: entries: pkgs.linkFarm "ci-${name}" entries) groups
     )
+  ) ciEntries;
+
+  # Configuration keys are already flat. Never inspect their toplevel or activation package.
+  outputMembers = lib.mapAttrs (
+    group: entries:
+    if lib.hasSuffix "Configurations" group then
+      builtins.attrNames entries
+    else
+      lib.collect builtins.isString (
+        lib.mapAttrsRecursiveCond (value: !lib.isDerivation value) (path: _: lib.showAttrPath path) entries
+      )
   );
 
   nativeApplicationsFor =
@@ -309,7 +245,6 @@ let
       apps = (self.apps or { }).${system} or { };
       registrations = withSystem system ({ config, ... }: config.hostedNativeApplications);
       names = map (entry: entry.name) registrations;
-      missing = lib.subtractLists names requiredNativeApplications;
       appName = entry: entry.app or entry.name;
       valid =
         application:
@@ -350,9 +285,6 @@ let
         );
     in
     assert lib.assertMsg (
-      system != "x86_64-linux" || missing == [ ]
-    ) "Missing required native CI apps: ${lib.concatStringsSep ", " missing}";
-    assert lib.assertMsg (
       builtins.length names == builtins.length (lib.unique names)
     ) "Duplicate native CI app registration on ${system}";
     assert lib.all (
@@ -367,6 +299,7 @@ let
     system:
     let
       nativeApplications = nativeApplicationsFor system;
+      priority = name: (checksFor system).${name}.meta.schedulingPriority or 0;
       names = builtins.attrNames (checksFor system) ++ map (app: app.name) nativeApplications;
     in
     assert lib.assertMsg (
@@ -377,15 +310,11 @@ let
         checkInventory system
       );
       groups = builtins.attrNames self.hostedCiJobs.${system};
-      # Launch long cold builds ahead of small, usually substituted checks.
-      priority = [
-        "identity-provision-runtime"
-        "prod-home-consumer-resilience"
-        "prod-home-media-boot"
-        "prod-home-replacement"
-        "compute-network-policy-runtime"
-        "compute-guest-upgrade"
-      ];
+      outputMembers = outputMembers (builtins.removeAttrs ciEntries.${system} [ "checks" ]);
+      verificationRequirements = withSystem system ({ config, ... }: config.verificationRequirements);
+      priority = lib.sort (a: b: priority a > priority b) (
+        lib.filter (name: priority name > 0) (map (e: e.name) (checkInventory system).runtime)
+      );
       inherit nativeApplications;
     };
 
@@ -443,6 +372,18 @@ in
   perSystem =
     { ... }:
     {
+      options.verificationRequirements = lib.mkOption {
+        type = lib.types.attrsOf (
+          lib.types.enum [
+            "fast"
+            "vm"
+            "container"
+            "native"
+          ]
+        );
+        default = { };
+        description = "Evidence independently required by the feature, even if its test is removed.";
+      };
       options.hostedNativeApplications = lib.mkOption {
         type = lib.types.listOf lib.types.attrs;
         default = [ ];

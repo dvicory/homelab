@@ -55,6 +55,18 @@ let
   };
 in
 {
+  den.aspects.kubernetes.services.monitoring.verification = {
+    all.monitoring-contracts = "fast";
+    all.monitoring-rules = "fast";
+    all.monitoring-alertmanager = "fast";
+    all.monitoring-secret-scan = "fast";
+    x86_64-linux.monitoring-k3s-runtime = "vm";
+    x86_64-linux.monitoring-grafana-runtime = "vm";
+    x86_64-linux.monitoring-heartbeat-ingestion-stop = "vm";
+    x86_64-linux.monitoring-heartbeat-storage-read-only = "vm";
+    x86_64-linux.monitoring-heartbeat-single-source-down = "vm";
+  };
+
   den.aspects.kubernetes.services.monitoring = {
     includes = [
       den.aspects.kubernetes.services.monitoring.alerting

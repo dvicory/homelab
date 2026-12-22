@@ -8,6 +8,13 @@ let
   flakeConfig = config;
 in
 {
+  den.aspects.kubernetes.services.identity.verification = {
+    all.identity-contracts = "fast";
+    x86_64-linux.household-directory-runtime = "vm";
+    x86_64-linux.identity-provision-runtime = "vm";
+    x86_64-linux.household-sign-in-runtime = "native";
+  };
+
   den.aspects.kubernetes.services.identity.settings.phase = lib.mkOption {
     type = lib.types.enum [
       "initial"

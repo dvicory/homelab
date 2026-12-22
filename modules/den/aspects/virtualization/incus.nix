@@ -1,5 +1,7 @@
 { lib, ... }: {
   den.aspects.virtualization.incus = {
+    verification.x86_64-linux.incus-security-runtime = "vm";
+
     persist = [
       {
         directories = [ "/var/lib/incus" ];

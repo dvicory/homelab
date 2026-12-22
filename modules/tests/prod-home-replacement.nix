@@ -491,16 +491,19 @@
         checks.prod-home-replacement = replacementTest // {
           meta = replacementTest.meta // {
             hestia.group = "${system}-prod-home-replacement";
+            schedulingPriority = 3;
           };
         };
         checks.prod-home-consumer-resilience = consumerTest // {
           meta = consumerTest.meta // {
             hestia.group = "${system}-prod-home-consumer-resilience";
+            schedulingPriority = 4;
           };
         };
         checks.prod-home-media-boot = mediaBootTest // {
           meta = mediaBootTest.meta // {
             hestia.group = "${system}-prod-home-media-boot";
+            schedulingPriority = 4;
           };
         };
       }

@@ -81,6 +81,8 @@ let
 in
 {
   den.aspects.services.storage-roots = {
+    verification.all.storage-roots-contracts = "fast";
+
     settings.roots = mkOption {
       type = types.attrsOf rootType;
       default = { };

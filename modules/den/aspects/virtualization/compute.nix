@@ -50,6 +50,18 @@ let
   };
 in
 {
+  den.aspects.virtualization.compute.verification = {
+    all.compute-contracts = "fast";
+    all.compute-runtime = "fast";
+    all.idmap-fixtures = "fast";
+    linux.incus-mount-isolation-decisions = "fast";
+    x86_64-linux.incus-mount-isolation = "vm";
+    x86_64-linux.compute-guest-upgrade = "vm";
+    x86_64-linux.compute-ingress-runtime = "vm";
+    x86_64-linux.compute-network-policy-runtime = "vm";
+    x86_64-linux.runtime-secret-k3s = "vm";
+  };
+
   den.aspects.virtualization.compute = {
     settings = {
       imports = [

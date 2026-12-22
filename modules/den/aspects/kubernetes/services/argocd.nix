@@ -1,5 +1,11 @@
 { lib, ... }:
 {
+  den.aspects.kubernetes.services.argocd.verification = {
+    all.argocd-application-health = "fast";
+    all.ssa-defaults-contracts = "fast";
+    x86_64-linux.verify-kubernetes-api-argo = "native";
+  };
+
   den.aspects.kubernetes.services.argocd = {
     route-metadata.routes.argocd = lib.mapAttrs (_: lib.mkDefault) {
       namespace = "argocd";

@@ -397,6 +397,11 @@ jobs:
             '{role: "build", system: $system, group: $group, check: $check, build: $build[0], checks: $checks[0], bindings: $bindings}' \
             > "$RUNNER_TEMP/ci-receipt.json"
 
+      - name: Read the exact PR base inventory
+        if: github.event_name == 'pull_request' && matrix.system == 'x86_64-linux' && matrix.group == 'development'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: nix eval --json "github:$GITHUB_REPOSITORY/$BASE#hostedCiPlan" > "$RUNNER_TEMP/base-plan.json"
       - name: Upload successful build receipt
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -404,6 +409,7 @@ jobs:
           path: |
             ${{ runner.temp }}/ci-receipt.json
             ${{ runner.temp }}/ci-artifact.json
+            ${{ runner.temp }}/base-plan.json
           if-no-files-found: error
 
       - name: Publish successful outputs and build dependencies to Cachix
@@ -761,6 +767,11 @@ jobs:
         with:
           pattern: ci-receipt-*-${{ github.run_id }}
           path: ${{ runner.temp }}/required-receipts
+      - name: Review changes to hosted coverage
+        if: github.event_name == 'pull_request'
+        run: |
+          python3 .github/ci/verify.py --compare "$RUNNER_TEMP"/required-receipts/*/base-plan.json \
+            "$RUNNER_TEMP/required-plan/check-inventory.json" >> "$GITHUB_STEP_SUMMARY"
       - name: Download native evidence and approved reports
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -768,6 +779,7 @@ jobs:
           path: ${{ runner.temp }}/required-native
       - name: Reject missing platforms executions or checked report bytes
         env:
+          RUNNERS: ${{ needs.plan.outputs.runners }}
           RUN_ID: ${{ github.run_id }}
           PYTHONPATH: modules/tests/_kubernetes-api
         run: python3 .github/ci/verify.py "$RUNNER_TEMP"

@@ -5,6 +5,8 @@
   ...
 }:
 {
+  den.aspects.disk.luks-storage.verification.linux.prepare-luks-storage = "fast";
+
   den.aspects.disk.luks-storage = {
     settings.disks = lib.mkOption {
       type = lib.types.attrsOf (

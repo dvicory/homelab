@@ -17,6 +17,8 @@ let
 in
 {
   den.aspects.core.network.tailscale = {
+    verification.x86_64-linux.tailscale-security-runtime = "vm";
+
     firewall = { config, ... }: [
       {
         networking.firewall = {
