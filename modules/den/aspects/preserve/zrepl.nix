@@ -111,11 +111,11 @@
               export PATH=${tools}
               if test -s ${runtime}/owned; then
                 read -r snap <${runtime}/owned
+                trap 'zfs release "reader-$INVOCATION_ID" "$snap"' EXIT
                 if mountpoint -q ${view}; then
                   test "$(findmnt -rnM ${view} --nofsroot -o SOURCE)" = "$snap"
                   umount ${view}
                 fi
-                zfs release "reader-$INVOCATION_ID" "$snap"
               fi
             '';
           };
@@ -234,7 +234,8 @@
                 set -euo pipefail
                 test "$(findmnt -rnM ${lib.escapeShellArg owner.source.path} -o SOURCE)" = ${ds}
                 test "$(zfs list -H -o acltype,xattr ${ds})" = $'posix\tsa'
-                suffix=${prefix owner}$INVOCATION_ID
+                # zrepl breaks equal creation-second ties by descending name.
+                suffix=${prefix owner}$(printf '%032d' "$(date +%s%N)")
                 zfs snapshot ${ds}@$suffix
                 result=0
                 zrepl signal wakeup ${unit}-pull || result=1

@@ -32,11 +32,22 @@ def attempt(name, ok=False):
 
 
 assert run('status', ok=False)['copies'][0]['rehearsal']['due']
+scenario.write_text('cancel')
+cancelled = run('points', 'production', ok=False)['copies']
+assert all(c['status'] == 'unavailable' for c in cancelled)
+try:
+    os.kill(int(Path('catalog/primary/leader').read_text()), 0)
+except ProcessLookupError:
+    pass
+else:
+    raise AssertionError('cancelled backend still running')
 for case in ('error', 'oversize', 'old', 'malformed', 'duplicate', 'detached', 'timeout'):
     scenario.write_text(case)
     first, second = run('points', 'production', ok=False)['copies']
     assert first['status'] == 'unavailable' and second['points'][0]['usable']
     assert first['domain'] == second['domain']
+    if case == 'detached' and sys.platform == 'linux':
+        assert not Path('/proc', Path('catalog/primary/detached').read_text()).exists()
 pid = int(Path('catalog/primary/child').read_text())
 for _ in range(100):
     try:
@@ -70,9 +81,33 @@ run('restore', 'production', 'primary', 'archive-1', 'one')
 assert not Path('scratch/one').exists()
 run('rehearse', 'production', 'primary', 'archive-1', 'one', '--execute')
 assert run('status')['copies'][0]['rehearsal']['lastSuccess']
-Path('receipts/interrupted.json').write_text('{')
+Path('alias').symlink_to('scratch')
+plan['scratch'] = str(Path.cwd() / 'alias')
+scenario.write_text('error')
+unavailable = run('status', ok=False)['copies'][0]
+assert unavailable['status'] == 'unavailable' and unavailable['rehearsal']['lastSuccess']
+assert not unavailable['rehearsal']['due']
+scenario.write_text('failed')
+failed, healthy = run('points', 'production', ok=False)['copies']
+assert failed['status'] == 'failed' and failed['points'][0]['usable'] and healthy['status'] == 'ok'
+scenario.write_text('ok')
+plan['scratch'] = str(Path('scratch').resolve())
+pending = json.loads(Path('receipts/one.json').read_text())
+pending.pop('finishedAt')
+pending['destination'] = plan['scratch'] + '/interrupted'
+pending['startedAt'] = int(time.time())
+pending['rehearsal'] = False
+Path('receipts/interrupted.json').write_text(json.dumps(pending))
+assert not run('status')['copies'][0]['rehearsal']['due']
+pending['rehearsal'] = True
+Path('receipts/interrupted.json').write_text(json.dumps(pending))
 assert run('status', ok=False)['copies'][0]['rehearsal']['due']
 Path('receipts/interrupted.json').unlink()
+primary = plan['states'][0]['copies'][0]
+previous = primary['recoveryScope']
+primary['recoveryScope'] = 'replacement'
+assert run('status', ok=False)['copies'][0]['rehearsal']['lastSuccess'] is None
+primary['recoveryScope'] = previous
 attempt('one')
 attempt('two', ok=True)
 assert Path('scratch/one/file').read_bytes() == Path('catalog/primary/archive-1').read_bytes()

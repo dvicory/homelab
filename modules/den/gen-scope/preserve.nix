@@ -35,6 +35,7 @@
         path: builtins.isString path && lib.hasPrefix "/" path && validRelative (lib.removePrefix "/" path);
       overlaps = a: b: a == b || lib.hasPrefix "${a}/" b || lib.hasPrefix "${b}/" a;
       positive = n: builtins.isInt n && n > 0;
+      publicDeadline = n: if positive n then n else 0;
       safeName = name: builtins.isString name && builtins.match "[a-zA-Z0-9][a-zA-Z0-9_.-]*" name != null;
       forState =
         records: state: declaration:
@@ -48,25 +49,48 @@
           selected = if builtins.isString policy then records.policies.${policy} or null else null;
           disposable = selected != null && (selected.disposable or false);
           copies = if selected == null then { } else selected.copies or { };
-          effective = if validPath path && source ? subpath then "${path}/${source.subpath}" else path;
-          conflicts = lib.filter (
-            other:
+          scope =
+            src: settings:
             let
-              otherSource = states.${other}.source or { };
-              otherPath = otherSource.path or null;
+              subpath = src.subpath or settings.subpath or null;
             in
-            other != state
-            && (states.${other}.enabled or false)
-            && validPath otherPath
-            && validPath effective
-            && overlaps effective (
-              if otherSource ? subpath then "${otherPath}/${otherSource.subpath}" else otherPath
-            )
-            && !(
-              builtins.elem other (declaration.sharesSourceWith or [ ])
-              && builtins.elem state (states.${other}.sharesSourceWith or [ ])
-            )
-          ) (builtins.attrNames states);
+            if subpath == null then src.path else "${src.path}/${subpath}";
+          conflicts =
+            settings:
+            lib.filter (
+              other:
+              let
+                sibling = states.${other};
+                src = sibling.source or { };
+                selectedPath = scope source settings;
+                shared =
+                  builtins.elem other (declaration.sharesSourceWith or [ ])
+                  && builtins.elem state (sibling.sharesSourceWith or [ ]);
+              in
+              other != state
+              && validPath path
+              && validPath (src.path or null)
+              && (
+                if
+                  (sibling.enabled or false)
+                  && builtins.isString (sibling.policy or null)
+                  && (policies.${sibling.policy}.copies or { }) != { }
+                then
+                  !shared
+                  && lib.any (otherCopy: overlaps selectedPath (scope src otherCopy)) (
+                    builtins.attrValues policies.${sibling.policy}.copies
+                  )
+                else
+                  # A planned parent outside the selected subtree isn't another
+                  # writer. A child inside it needs an explicit recovery decision.
+                  lib.hasPrefix "${selectedPath}/" "${scope src { }}/"
+                  && !(
+                    shared
+                    && builtins.isString (sibling.policy or null)
+                    && (policies.${sibling.policy}.disposable or false)
+                  )
+              )
+            ) (builtins.attrNames states);
           problems =
             (declaration.issues or [ ])
             ++ lib.optional (!validRelative state) "invalid state identity"
@@ -77,9 +101,6 @@
             ++ lib.optional (selected == null) "missing policy"
             ++ lib.optional (selected != null && !disposable && copies == { }) "policy has no copies"
             ++ lib.optional (disposable && copies != { }) "disposable policy has copies"
-            ++ lib.optional (
-              enabled && !disposable && conflicts != [ ]
-            ) "overlapping sources: ${lib.concatStringsSep ", " conflicts}"
             ++ lib.optional (
               !(builtins.elem consistency [
                 "live"
@@ -100,6 +121,7 @@
               maxAge = settings.maxAge or 0;
               timeout = settings.timeout or 180;
               rehearseAfter = settings.rehearseAfter or declaration.rehearseAfter or selected.rehearseAfter or 0;
+              overlapping = if enabled then conflicts settings else [ ];
               job = {
                 inherit
                   state
@@ -137,6 +159,10 @@
                 ) "copy cannot replace source or backend"
                 ++ lib.optional (settings ? subpath && !validRelative settings.subpath) "invalid copy subset"
                 ++ lib.optional (
+                  settings ? subpath && (source ? subpath || source ? export)
+                ) "ambiguous source and copy subsets"
+                ++ lib.optional (overlapping != [ ]) "overlapping sources: ${lib.concatStringsSep ", " overlapping}"
+                ++ lib.optional (
                   !(builtins.elem consistency (
                     destination.consistencies or [
                       "live"
@@ -158,12 +184,26 @@
                   target
                   backend
                   domain
-                  maxAge
-                  timeout
                   consistency
                   version
-                  rehearseAfter
                   ;
+                maxAge = publicDeadline maxAge;
+                timeout = publicDeadline timeout;
+                rehearseAfter = publicDeadline rehearseAfter;
+                # Moving a source or replacing a target requires a new rehearsal.
+                recoveryScope = builtins.hashString "sha256" (
+                  builtins.toJSON {
+                    inherit domain consistency;
+                    source = {
+                      inherit path;
+                      dataset = source.dataset or null;
+                      export = source.export or null;
+                    };
+                    subpath = source.subpath or settings.subpath or null;
+                    path = destination.path or null;
+                    dataset = destination.dataset or null;
+                  }
+                );
                 operations = if enabled && errors == [ ] then operations job else { };
               };
             };

@@ -1,5 +1,7 @@
 """A separate, test-only backend for the packaged operations contract."""
 import json
+import os
+import signal
 import pathlib
 import subprocess
 import sys
@@ -13,12 +15,19 @@ operation = req['operation']
 reply = {'version': 1}
 if operation == 'points':
     scenario = (root / 'scenario').read_text()
+    if scenario == 'cancel':
+        (root / 'leader').write_text(str(os.getpid()))
+        os.kill(os.getppid(), signal.SIGINT)
+        time.sleep(30)
     if scenario == 'timeout':
         child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])
         (root / 'child').write_text(str(child.pid))
         time.sleep(30)
     if scenario == 'detached':
-        subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(3)'], start_new_session=True)
+        detached = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(3)'], start_new_session=True)
+        (root / 'detached').write_text(str(detached.pid))
+    if scenario == 'failed':
+        reply['failed'] = True
     if scenario == 'oversize':
         print(' ' * 1048577)
     if scenario == 'malformed':
