@@ -276,6 +276,7 @@ in
         checks.compute-network-policy-runtime = test // {
           meta = test.meta // {
             hestia.group = "${system}-compute-network-policy-runtime";
+            schedulingPriority = 2;
           };
         };
       }

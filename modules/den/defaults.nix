@@ -1,6 +1,7 @@
 { den, lib, ... }:
 {
   den.reservedKeys = [ "settings" ];
+  perSystem.verificationRequirements.den-semantics = "fast";
 
   den.default.includes = [
     den.batteries.define-user

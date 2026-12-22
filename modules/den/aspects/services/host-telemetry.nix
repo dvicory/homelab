@@ -24,6 +24,8 @@ let
 in
 {
   den.aspects.services.host-telemetry = {
+    verification.linux.host-telemetry-converters = "fast";
+
     settings = {
       expectedDisks = mkOption {
         type = types.attrsOf diskPath;

@@ -53,15 +53,22 @@ def call(method, path, body=None, headers=None, form=False, expect=(200,)):
     return reply, payload
 
 
-def totp(secret, algo, digits, step):
-    counter = struct.pack(">Q", int(time.time()) // step)
-    digest = hmac.new(bytes(secret), counter, getattr(hashlib, algo)).digest()
+def totp(otp):
+    step = otp["step"]
+    current = int(time.time()) // step
+    otp["next_use"] = (current + 1) * step + 1
+    counter = struct.pack(">Q", current)
+    digest = hmac.new(bytes(otp["secret"]), counter, getattr(hashlib, otp["algo"])).digest()
     offset = digest[-1] & 0x0F
     code = struct.unpack(">I", digest[offset : offset + 4])[0] & 0x7FFFFFFF
-    return code % (10**digits)
+    return code % (10**otp["digits"])
 
 
 def login(username, password, otp=None):
+    # Don't reuse an enrolment or login code. A reconciliation may already
+    # have taken us into the next step; wait only before starting authentication.
+    if otp and (delay := otp["next_use"] - time.time()) > 0:
+        time.sleep(delay)
     reply, payload = call("POST", "/v1/auth", {"step": {"init": username}})
     session = {"X-KANIDM-AUTH-SESSION-ID": reply["X-KANIDM-AUTH-SESSION-ID"]}
     mech = "passwordmfa" if otp else "password"
@@ -70,7 +77,7 @@ def login(username, password, otp=None):
     state = json.loads(payload)["state"]
     while "continue" in state:
         if "totp" in state["continue"]:
-            credential = {"totp": totp(**otp)}
+            credential = {"totp": totp(otp)}
         elif "password" in state["continue"]:
             credential = {"password": password}
         else:
@@ -124,16 +131,33 @@ def basic_secret(client):
     return get(f"/v1/oauth2/{client}/_basic_secret")
 
 
-def secret_matches(client, namespace, name, key):
-    secret = json.loads(
+def published_secret(namespace, name):
+    return json.loads(
         subprocess.run(
             KUBECTL + ["get", "secret", "--namespace", namespace, name, "--output", "json"],
             check=True,
             capture_output=True,
         ).stdout
     )
-    published = base64.b64decode(secret.get("data", {}).get(key, ""))
-    return hmac.compare_digest(published, basic_secret(client).encode())
+
+
+def check_publication(targets):
+    # Check all bindings in one admin session, including both keys of shared Secrets.
+    expected = {}
+    for client, spec in targets:
+        expected.setdefault((spec["namespace"], spec["name"]), []).append((client, spec["key"]))
+    for (namespace, name), bindings in expected.items():
+        secret = published_secret(namespace, name)
+        data = secret.get("data", {})
+        assert set(data) == {key for _, key in bindings}, (namespace, name, sorted(data))
+        assert secret["type"] == "Opaque", (namespace, name, secret["type"])
+        for client, key in bindings:
+            assert hmac.compare_digest(base64.b64decode(data[key]), basic_secret(client).encode()), (
+                f"{client} Secret differs from Kanidm"
+            )
+    labels = published_secret("argocd", "argocd-kanidm-oidc")["metadata"].get("labels", {})
+    assert labels.get("app.kubernetes.io/part-of") == "argocd", labels
+    return True
 
 
 def create_client(name, landing):
@@ -157,13 +181,11 @@ def oidc_groups(person, requests):
     update({"password": password})
     check = update("totpgenerate")["mfaregstate"]["TotpCheck"]
     otp = {key: check[key] for key in ("secret", "algo", "digits", "step")}
-    status = update({"totpverify": [totp(**otp), "probe"]})
+    status = update({"totpverify": [totp(otp), "probe"]})
     if status["mfaregstate"] == "TotpInvalidSha1":
         status = update("totpacceptsha1")
     assert status["can_commit"], "credential update cannot commit"
     call("POST", "/v1/credential/_commit", session, ADMIN)
-    # Use a fresh TOTP step for sign-in rather than the enrolment code.
-    time.sleep(otp["step"] - time.time() % otp["step"] + 1)
     user = login(person, password, otp)
     credentials = saved_credentials()
     credentials[person] = {"password": password, "otp": otp}
@@ -201,11 +223,7 @@ def authorise(user, client, redirect, scopes, allowed=True, published=None):
     if published is None:
         client_secret = basic_secret(client)
     else:
-        secret = json.loads(subprocess.run(
-            KUBECTL + ["get", "secret", "--namespace", published["namespace"],
-                       published["name"], "--output", "json"],
-            check=True, capture_output=True,
-        ).stdout)
+        secret = published_secret(published["namespace"], published["name"])
         client_secret = base64.b64decode(secret["data"][published["key"]]).decode()
     basic = base64.b64encode(f"{client}:{client_secret}".encode()).decode()
     _, payload = call(
@@ -280,12 +298,12 @@ def stale_maps(client, groups):
 
 
 def private_oauth(person, **request):
-    credentials = saved_credentials()[person]
+    credentials = saved_credentials()
     # Fresh native login, not an old bearer token's cached group projection.
-    if credentials["otp"] is not None:
-        step = credentials["otp"]["step"]
-        time.sleep(step - time.time() % step + 1)
-    claims = authorise(login(person, **credentials), **request)
+    user = login(person, **credentials[person])
+    if credentials[person]["otp"] is not None:
+        save_credentials(credentials)
+    claims = authorise(user, **request)
     if request.get("allowed", True):
         assert claims["sub"] == get(f"/v1/person/{person}")["attrs"]["uuid"][0], claims
     return claims
@@ -322,8 +340,8 @@ def cleanup_private():
 command, arguments = sys.argv[3], json.loads(sys.argv[4])
 if command == "state":
     print(json.dumps(state(**arguments)))
-elif command == "secret-matches":
-    print(json.dumps(secret_matches(**arguments)))
+elif command == "check-publication":
+    print(json.dumps(check_publication(**arguments)))
 elif command == "registered":
     print(json.dumps(registered()))
 elif command == "create-client":

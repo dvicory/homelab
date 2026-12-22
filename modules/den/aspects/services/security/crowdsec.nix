@@ -1,5 +1,7 @@
 { inputs, ... }: {
   den.aspects.services.security.crowdsec = {
+    verification.x86_64-linux.crowdsec-upgrade = "vm";
+
     nixos =
       {
         config,

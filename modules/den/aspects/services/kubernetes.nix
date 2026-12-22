@@ -1,6 +1,8 @@
 { inputs, ... }:
 {
   den.aspects.services.kubernetes = {
+    verification.x86_64-linux.k3s-security-upgrade = "vm";
+
     firewall = [
       {
         # Authenticated kubelet metrics stay on Flannel's local pod bridge.

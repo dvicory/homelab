@@ -1,5 +1,11 @@
 { ... }:
 {
+  den.aspects.kubernetes.services.gateway.verification = {
+    all.public-edge-contracts = "fast";
+    x86_64-linux.public-edge-runtime = "vm";
+    x86_64-linux.verify-kubernetes-api-gateway = "native";
+  };
+
   den.aspects.kubernetes.services.gateway.k8s-manifests =
     {
       cluster,

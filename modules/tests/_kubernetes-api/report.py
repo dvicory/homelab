@@ -37,6 +37,10 @@ REQUIRED_SCENARIOS = [
     "gateway-real-webauthn-authorization",
     "gateway-access-error-log-privacy",
 ]
+FAMILY_SCENARIOS = {
+    family: [name for name in REQUIRED_SCENARIOS if name.startswith(prefix)]
+    for family, prefix in (("argo", "argo-"), ("gateway", "gateway-"), ("secret", "runtime-secret-"))
+}
 
 
 ARGO_CRDS = ("applications.argoproj.io", "appprojects.argoproj.io", "applicationsets.argoproj.io")
@@ -855,7 +859,7 @@ def check_report(raw, required):
             raise ValueError("scenario-failure-or-skip")
 
 
-def check_acceptance(report, expected_image=EXPECTED_IMAGE, expected_server_version=EXPECTED_SERVER_VERSION):
+def check_acceptance(report, expected_image=EXPECTED_IMAGE, expected_server_version=EXPECTED_SERVER_VERSION, *, family=None):
     """Validate persisted results against the independent packaged identities."""
     if not isinstance(report, dict):
         raise ValueError("acceptance-report-shape")
@@ -867,10 +871,20 @@ def check_acceptance(report, expected_image=EXPECTED_IMAGE, expected_server_vers
         report.get(key) != expected_server_version for key in ("serverPackageVersion", "serverGitVersion")
     ):
         raise ValueError("target-version-mismatch")
+    if family is None:
+        if "family" in report:
+            raise ValueError("unexpected-family")
+        required = REQUIRED_SCENARIOS
+    else:
+        if family not in FAMILY_SCENARIOS or report.get("family") != family:
+            raise ValueError("wrong-family")
+        if not isinstance(report.get("fixture"), str) or not report["fixture"]:
+            raise ValueError("missing-family-fixture")
+        required = FAMILY_SCENARIOS[family]
     supplied = report.get("requiredScenarios")
-    if not isinstance(supplied, list) or len(supplied) != len(REQUIRED_SCENARIOS) or set(supplied) != set(REQUIRED_SCENARIOS):
+    if not isinstance(supplied, list) or sorted(supplied) != sorted(required):
         raise ValueError("required-scenario-inventory")
-    check_report({"tests": report.get("executed")}, REQUIRED_SCENARIOS)
+    check_report({"tests": report.get("executed")}, required)
     if any(
         operation.get("hasFailure") is not False
         for test in report["executed"] for step in test["steps"] for operation in step["operations"]
@@ -886,10 +900,31 @@ def check_acceptance(report, expected_image=EXPECTED_IMAGE, expected_server_vers
         cleanup.get(key) is not True for key in ("containers", "volumes", "network", "credentials")
     ) or any(value is not True for value in cleanup.values()):
         raise ValueError("owned-state-cleanup-failed")
-    if report.get("status") != "passed" or report.get("fullAcceptance") is not True or any(
-        key in report for key in ("failurePhase", "failureReason", "commandFailure")
+    if report.get("status") != "passed" or report.get("fullAcceptance") is not (family is None) or any(
+        key in report for key in ("failurePhase", "failureReason", "commandFailure", "progress")
     ):
         raise ValueError("acceptance-failed")
+
+
+def check_family_reports(reports, expected_image, expected_server_version):
+    """Check parsed reports keyed by the expected CI family, not by artifact claims."""
+    if not isinstance(reports, dict) or reports.keys() != FAMILY_SCENARIOS.keys():
+        raise ValueError("family-coverage")
+    executed = []
+    fixtures = set()
+    for family in FAMILY_SCENARIOS:
+        report = reports[family]
+        try:
+            check_acceptance(report, expected_image, expected_server_version, family=family)
+        except (AttributeError, KeyError, TypeError, ValueError):
+            raise ValueError(f"invalid-{family}-acceptance-report") from None
+        fixture = report.get("fixture")
+        if fixture in fixtures:
+            raise ValueError("family-fixture-isolation")
+        fixtures.add(fixture)
+        executed.extend(test["name"] for test in report["executed"])
+    if sorted(executed) != sorted(REQUIRED_SCENARIOS):
+        raise ValueError("scenario-coverage")
 
 
 def self_check():
@@ -1401,20 +1436,61 @@ def self_check():
             continue
         raise AssertionError("incomplete acceptance accepted")
 
+    reports = {
+        family: {
+            **complete, "fixture": f"homelab-api-{index:032x}", "family": family,
+            "fullAcceptance": False, "requiredScenarios": names,
+            "executed": [test for test in complete["executed"] if test["name"] in names],
+        }
+        for index, (family, names) in enumerate(FAMILY_SCENARIOS.items())
+    }
+    check_family_reports(reports, expected_image, expected_server_version)
+    gateway = reports["gateway"]
+    without_cel = [test for test in gateway["executed"] if test["name"] != "gateway-cel-admission"]
+    for bad in (
+        {"argo": reports["argo"], "secret": reports["secret"]},
+        {**reports, "extra": complete},
+        {**reports, "gateway": reports["argo"]},
+        {**reports, "gateway": complete},
+        *({**reports, "gateway": {**gateway, **change}} for change in (
+            {"image": expected_image + "-other-build"},
+            {"serverPackageVersion": expected_server_version + "-modified"},
+            {"serverGitVersion": expected_server_version + "-modified"},
+            {"fixture": reports["argo"]["fixture"]},
+            {"requiredScenarios": [test["name"] for test in without_cel], "executed": without_cel},
+            {"executed": without_cel + without_cel[:1]},
+            {"executed": gateway["executed"] + reports["secret"]["executed"][:1]},
+            {"fullAcceptance": True}, {"scoped": True}, {"progress": {}},
+            {"cleanup": {**complete["cleanup"], "credentials": False}},
+            {"mutation": {"gatewayTLSCEL": True, "argo": ""}},
+            {"executed": [{**test, "status": "skipped"} for test in gateway["executed"]]},
+        )),
+    ):
+        try:
+            check_family_reports(bad, expected_image, expected_server_version)
+        except ValueError:
+            continue
+        raise AssertionError("invalid family aggregate accepted")
+
 
 if __name__ == "__main__":
     import sys
 
     if sys.argv[1:] == ["--capture-retained"]:
         capture_retained_witness()
-    elif len(sys.argv) == 3 and sys.argv[1] == "--check-full":
+    elif sys.argv[1:2] == ["--check-report"]:
+        import argparse
         import json
         from pathlib import Path
+        parser = argparse.ArgumentParser(allow_abbrev=False)
+        parser.add_argument("--check-report", type=Path, required=True)
+        parser.add_argument("--family", choices=FAMILY_SCENARIOS)
+        args = parser.parse_args()
 
         try:
-            check_acceptance(json.loads(Path(sys.argv[2]).read_text()))
+            check_acceptance(json.loads(args.check_report.read_text()), family=args.family)
         except (OSError, ValueError, TypeError, AttributeError, KeyError):
-            raise SystemExit("invalid-full-acceptance-report") from None
+            raise SystemExit(f"invalid-{args.family or 'full'}-acceptance-report") from None
     elif len(sys.argv) == 1:
         self_check()
     else:

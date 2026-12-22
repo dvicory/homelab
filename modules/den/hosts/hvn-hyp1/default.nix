@@ -15,6 +15,23 @@ let
   media4 = "/dev/disk/by-id/wwn-0x5000cca27061f6b4";
 in
 {
+  perSystem =
+    { system, ... }:
+    {
+      verificationRequirements = lib.optionalAttrs (system == "x86_64-linux") {
+        root-esp-mirror = "vm";
+        prepare-luks-storage-runtime = "vm";
+        classify-legacy-media = "vm";
+        mergerfs-capability = "vm";
+        host-telemetry-runtime = "vm";
+
+        prod-home-registry-failures = "fast";
+        prod-home-replacement = "vm";
+        prod-home-consumer-resilience = "vm";
+        prod-home-media-boot = "vm";
+      };
+    };
+
   den.hosts.x86_64-linux.hvn-hyp1 = {
     environment = "prod";
     system-access-groups = [

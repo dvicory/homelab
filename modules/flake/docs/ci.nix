@@ -51,13 +51,14 @@ let
     }
 
     ```sh
-    nix run .#${application.name} --${
+    nix run .#${application.app or application.name} --${
       lib.optionalString (application.arguments != [ ]) " ${lib.escapeShellArgs application.arguments}"
     }
     ${
-      lib.optionalString (
-        application ? reportCheckArguments
-      ) "nix run .#${application.name} -- ${lib.escapeShellArgs application.reportCheckArguments}\n"
+      lib.optionalString (application ? reportCheckArguments)
+        "nix run .#${
+          application.app or application.name
+        } -- ${lib.escapeShellArgs application.reportCheckArguments}\n"
     }```
 
     To use the hosted executor for a reviewed ref instead:
@@ -129,6 +130,9 @@ in
         hosted executor uses. Run them only on their named native platform with
         an exclusive disposable Docker daemon. Cleanup failure is a failure;
         scoped, skipped or mutated runs are not full acceptance.
+        Kubernetes acceptance requires all three families on separate fixtures.
+        A family report alone is diagnostic. Omit `--family` from both local
+        commands to run and check the entire suite on one disposable cluster.
 
         ${nativeSections}
 
@@ -144,8 +148,30 @@ in
         Set `check` and `system` only to diagnose a selected registration. Manual
         runs are diagnostic: they do not replace a PR's final required status or
         publish helpers, even when every selected job passes.
+
+        A PR can reuse matching results from up to eight successful first-attempt
+        main pushes or nightly runs within 24 hours, preferring the exact base.
+        The workflow tree, derivation and outputs must match. Native acceptance
+        also requires matching arguments, image, kernel, Docker and checked reports.
+        A PR or manual run never establishes evidence for another PR.
+        Nightly checks and VMs use only cache.nixos.org and never publish.
+
+        On PRs, Linux checks, outputs, VM resolution, Darwin preparation and
+        native application selection proceed independently. The runtime worker
+        evaluates bounded batches. Signed VM hits need no new runner; a single
+        ordinary KVM miss can execute there. Remaining misses run separately.
+        A heartbeat test can use a qualified Rewind driver on compatible hardware.
+        Otherwise CI selects QEMU before execution. Failures are never retried
+        with a different driver. To qualify without publishing, dispatch with
+        `check=rewind-heartbeat` and `system=x86_64-linux`.
+
+        Each platform renders and
+        validates its own manifests and schemas. Hosted Kyverno scenarios run
+        once on x86 Linux; different policy input digests fail Required CI.
+        Run `prod-home-manifests-policy` directly to diagnose a platform.
+
         In the Actions run, inspect the first failing job and its evidence
-        artifacts; a missing or skipped job is not passing evidence. Start with
+        artifacts; every check requires a result. Start with
         collected sanitized reports. Remove credentials, kubeconfigs and workload
         data before sharing additional diagnostics.
 
@@ -154,11 +180,37 @@ in
         hints, not a root-cause diagnosis; unavailable or unclassified results
         remain unresolved. A witness does not replace the failed acceptance.
 
-        Keep output selection, capabilities and registration decisions in
-        [`modules/flake/ci.nix`](modules/flake/ci.nix), not check-name branches in
-        the workflow. [The workflow](.github/workflows/ci.yml) owns dispatch and
-        artifacts; [`required-ci.py`](.github/required-ci.py) owns their final
-        join. Maintainers must require the final `Required CI` status in branch
+        CI discovers hosts, packages, development outputs and checks on the
+        configured flake systems. Register native acceptance with the app's
+        `perSystem.hostedNativeApplications`, not by editing the workflow.
+        Inspect `nix eval --json .#hostedCiPlan` and review additions, removals
+        and reclassifications in the CI summary. A new platform needs a supported
+        runner; a check without a capable executor fails planning.
+
+        Declare mandatory evidence on the owning Den aspect, for example
+        `verification.x86_64-linux.example = "vm";`. Use `linux` or `all`
+        for broader scope. `nix eval --json .#verification` shows how selected
+        hosts and clusters contribute obligations. Deselecting the last owner
+        removes the obligation, not execution of a still-registered check.
+        Use `perSystem.verificationRequirements` for independent fleet guarantees.
+        The supported kinds are `fast`, `vm`, `container` and `native`.
+
+        ## How the jobs fit together
+
+        [Nix](modules/flake/ci.nix) declares the work. The [workflow](.github/workflows/ci.yml)
+        assigns runners and transfers evidence. [The verifier](.github/ci/verify.py)
+        reconciles build receipts, cross-platform input digests and the combined
+        Kubernetes report against the declared image and server version.
+
+        In `.github/ci`, `evidence.py` selects independent runs. `plan_outputs.py`
+        resolves platform groups and applications, `plan_runtime.py` resolves VM
+        checks and `rewind.sh` selects or qualifies a driver. `nix_timing.py`
+        records build times and import-from-derivation inputs. `evaluation_inputs.sh`
+        can prepare the Darwin graph on ARM Linux; unresolved work runs on macOS.
+
+        The final gate runs without Nix. A separate [release check](.github/release/verify_source.py)
+        authorizes helper publication only for the exact trusted main run.
+        Maintainers must require the final `Required CI` status in branch
         protection; repository source alone cannot configure that protection.
 
         ## Update workflow dependencies

@@ -78,6 +78,31 @@ def require_application_exit(status, failure, label):
     require(status == expected, f"{label} (exit {status}, expected {expected})")
 
 
+def connected_to_api(tables, endpoint):
+    # /proc/net/tcp{,6} in the writer's private network namespace.
+    remote_port = f":{int(endpoint.rsplit(':', 1)[1]):04X}"
+    return any(row[3] == "01" and row[2].endswith(remote_port)
+               for row in map(str.split, tables.splitlines()) if len(row) >= 4)
+
+
+def sab_errors(api, app):
+    page = api(app, "/log?level=error&page=1&pageSize=20&sortKey=id&sortDirection=descending")
+    return {row["id"]: row["message"] for row in page["records"] if row["logger"] == "Sabnzbd"}
+
+
+def wait_for_sab_error(api, before, expected=None):
+    # Arr flushes its log asynchronously. Compare with the server's own
+    # response to the stale credential, never Configarr's console wording.
+    deadline = time.monotonic() + 10
+    while True:
+        for app, prior in before.items():
+            for event, message in sab_errors(api, app).items():
+                if event > max(prior, default=0) and (expected is None or message == expected[app]):
+                    return message
+        require(time.monotonic() < deadline, "no new matching Arr rejection of the retired SAB credential")
+        time.sleep(0.2)
+
+
 def require_container_exit(result, failure, name, *, diagnostic_secrets=None):
     # Application output stays private unless the caller opts in with its
     # credential redactions. Keep the exception at the end of bootstrap logs.
@@ -123,6 +148,25 @@ def command(*args, timeout=60, env=None, stdin=None):
     # Do not leak generated credentials or application output on failure.
     require(result.returncode == 0, f"{args[0]} command failed (exit {result.returncode})")
     return result.stdout.strip()
+
+
+def ensure_image(docker_prefix, env, image, platform):
+    require("@sha256:" in image, "native scenario requires digest-pinned images")
+    local = subprocess.run([*docker_prefix, "image", "inspect", "--format", "{{.Os}}/{{.Architecture}}", image],
+                           capture_output=True, text=True, timeout=30, env=env)
+    if local.returncode == 0 and local.stdout.strip() == platform:
+        return
+    # Only acquisition is idempotent. Never repeat a container or an acceptance assertion.
+    for delay in (0, 2, 8, 20):
+        if delay:
+            print(f"Registry throttled image pull; waiting {delay}s", file=sys.stderr)
+            time.sleep(delay)
+        result = subprocess.run([*docker_prefix, "pull", "--quiet", "--platform", platform, image],
+                                capture_output=True, text=True, timeout=900, env=env)
+        if result.returncode == 0:
+            return
+        require("toomanyrequests:" in result.stderr.lower(), f"image pull failed (exit {result.returncode})")
+    raise AssertionError("registry still throttling image pull after four attempts")
 
 
 def manifest(group, name):
@@ -626,11 +670,17 @@ def main():
                 # Kubernetes volumes do not copy image-directory contents or ownership.
                 return ("--mount", f"type=volume,src={volume},dst={target},volume-subpath={subpath},volume-nocopy" + (",readonly" if readonly else ""))
 
+            prepared = set()
+
             def run(name, image, *options, argv=(), environment=None, detached=False, failure=False,
                     timeout=900, diagnostic_secrets=None, stdin=None):
+                if image not in prepared:
+                    ensure_image(docker_prefix, docker_env, image, args.platform)
+                    prepared.add(image)
                 container = network + "-" + name
                 owned_containers.append(container)  # Register before run: timeouts must not orphan containers.
-                parameters = [*docker_prefix, "run", "--name", container, "--platform", args.platform, "--network", network]
+                parameters = [*docker_prefix, "run", "--pull=never", "--name", container,
+                              "--platform", args.platform, "--network", network]
                 # Detached helpers remain inspectable until their real exit
                 # status is collected; all containers use owned cleanup below.
                 if not detached:
@@ -644,7 +694,7 @@ def main():
                 result = subprocess.run([*parameters, image, *argv], input=stdin, capture_output=True,
                                         text=True, timeout=timeout, env=env)
                 require_container_exit(result, failure, name, diagnostic_secrets=diagnostic_secrets)
-                return container
+                return container if detached else result
 
             # The setup helper owns only this new Linux volume; application
             # daemons retain production entrypoints, IDs and supplemental groups.
@@ -1004,7 +1054,8 @@ for index in range(int(sys.argv[2])):
 import json, sys
 from pathlib import Path
 root = Path('/fixture' + sys.argv[1])
-print(json.dumps({name: {'head': (root / name / '.git/HEAD').read_text().strip()}
+print(json.dumps({name: {'head': (root / name / '.git/HEAD').read_text().strip(),
+                         'locked': any((root / name / '.git').glob('*.lock'))}
                   for name in ['trash-guides', 'recyclarr-config']}))
 ''', repository_root))
             # A genuine shallow A-only upstream cache must lack B, even though
@@ -1435,11 +1486,14 @@ import(process.argv[1]);
                 docker("pause", containers[app])
             old_writers = (reconcile_configarr(detached=True, fetch=False),
                            reconcile_seerr(detached=True))
-            for lock in ("configarr", "seerr"):
-                deadline = time.monotonic() + 10
-                while not lock_held(lock):
-                    require(time.monotonic() < deadline, "old-generation writer did not acquire its lock")
+            # The writer takes its flock *before* updating the pinned Git cache.
+            # Killing it then can strand an index.lock. Wait for the paused API.
+            for writer, lock, target in zip(old_writers, ("configarr", "seerr"), ("radarr", "seerr"), strict=True):
+                deadline = time.monotonic() + 15
+                while not connected_to_api(docker("exec", writer, "sh", "-ec", "cat /proc/net/tcp*"), ports[target]):
+                    require(time.monotonic() < deadline, f"{lock} did not reach the paused {target} API")
                     time.sleep(0.05)
+                require(lock_held(lock), f"{lock} reached the paused API without its writer lock")
             for writer in old_writers:
                 docker("rm", "-f", "-v", writer)
                 inspected = subprocess.run([*docker_prefix, "container", "inspect", writer],
@@ -1449,6 +1503,7 @@ import(process.argv[1]);
                 docker("unpause", containers[app])
             require(not lock_held("configarr") and not lock_held("seerr"),
                     "retired generation retained a writer lock")
+            require(cache_state() == cold_cache, "retiring Configarr changed or locked its pinned Git cache")
 
             keys["radarr"] = runtime["RADARR_API_KEY"] = secrets.token_hex(32)
             runtime["SABNZBD_API_KEY"] = secrets.token_hex(32)
@@ -1478,9 +1533,12 @@ import(process.argv[1]);
             denied(lambda: request(ports["sabnzbd"], "/api?" + urlencode({
                 "mode": "get_config", "output": "json", "apikey": old_sab_key})), statuses=(403,))
             # Persisted dependent connections still carry the old generation.
+            stale_errors = {}
             for app in ("radarr", "sonarr"):
                 stale_client = one(api(app, "/downloadclient"), "name", "SABnzbd (Homelab)")
+                before = {app: sab_errors(api, app)}
                 denied(lambda: api(app, "/downloadclient/test", "POST", stale_client), statuses=(400,))
+                stale_errors[app] = wait_for_sab_error(api, before)
             stale_application = one(api("prowlarr", "/applications"), "name",
                                     "homelab-" + policy["arr"]["radarr"]["standard"]["name"])
             denied(lambda: api("prowlarr", "/applications/test", "POST", stale_application), statuses=(400,))
@@ -1498,7 +1556,9 @@ import(process.argv[1]);
             refused_state = arr_snapshot()
             require(all(one(refused_state[app]["/downloadclient"], "name", "SABnzbd (Homelab)")["enable"] is False
                         for app in ("radarr", "sonarr")), "native clients were not disabled before adoption probe")
+            before = {app: sab_errors(api, app) for app in stale_errors}
             reconcile_configarr(failure=True, overrides={"SABNZBD_API_KEY": old_sab_key}, fetch=False)
+            wait_for_sab_error(api, before, stale_errors)
             require(arr_snapshot() == refused_state, "retired SAB credential enabled or changed retained clients")
             for app in ("radarr", "sonarr"):
                 refused_client = one(api(app, "/downloadclient"), "name", "SABnzbd (Homelab)")

@@ -9,7 +9,6 @@
   ...
 }:
 let
-  manifests = ../../generated/manifests/prod-home;
   productionK3s = self.nixosConfigurations.compute-1.config.services.k3s;
   k3sPackage = productionK3s.package;
   jellyfinSelector = config.flake.clusterRoutes.prod-home.routes.jellyfin.backendPodSelector;
@@ -36,7 +35,32 @@ in
         };
         # Read generated resources at build time, after the parent regenerates
         # them. Expected callers never come from the policy being tested.
-        inputs =
+        fixture = import ./_network-runtime-inputs.nix {
+          inherit lib pkgs mkInputs;
+          name = "household-directory-runtime";
+          extra = [ ../../generated/manifests/prod-home/network-policy ];
+          select =
+            {
+              kind,
+              namespace,
+              name,
+              workload,
+            }:
+            (kind "NetworkPolicy" && namespace "identity")
+            || (kind "Service" && namespace "identity" && name "kanidm")
+            || (kind "Gateway" && namespace "gateway" && name "household")
+            || (
+              workload
+              && (
+                (namespace "identity" && (name "kanidm" || name "kanidm-provision"))
+                || (namespace "jellyfin" && name "jellyfin")
+                || (namespace "argocd" && name "argocd-server")
+              )
+            );
+        };
+        inherit (fixture) inputs;
+        mkInputs =
+          manifests:
           pkgs.runCommand "household-directory-runtime-inputs"
             {
               nativeBuildInputs = [ (pkgs.python3.withPackages (ps: [ ps.pyyaml ])) ];
@@ -279,6 +303,7 @@ in
             });
       in
       {
+        checks.household-directory-runtime-inputs = fixture.check;
         checks.household-directory-runtime = test // {
           meta = test.meta // {
             hestia.group = "${system}-household-directory-runtime";

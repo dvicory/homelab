@@ -368,18 +368,8 @@ producer first, then select it only after normal main publication verifies it:
    image constants in `modules/tests/prod-home-replacement.py`. Selected
    source, patch and stock runtime metadata come from the same immutable
    release; changing an unselected producer must not change the running one.
-5. Regenerate the manifests and run the checks:
-
-   ```sh
-   nix run .#sync-prod-home-manifests
-   nix build .#checks."$system".jellyfin-contracts \
-     .#checks."$system".prod-home-manifests-fresh
-   nix build .#checks.x86_64-linux.prod-home-replacement \
-     .#checks.x86_64-linux.prod-home-consumer-resilience
-   ```
-
-   Both runtime checks are required. Each uses an independent x86_64 Linux
-   KVM fixture, a builder permitting `sandbox = relaxed`, and registry access.
+5. Run `nix run .#sync-prod-home-manifests`, commit the generated changes
+   and wait for [Required CI](../../CI.md) on that revision.
 6. Obtain separate consumer merge/rollout approval. Argo pulls the selected
    images; do not import helpers or activate the guest to deliver them.
 7. After sync, accept hardware transcoding as described in "Accept hardware
@@ -387,13 +377,8 @@ producer first, then select it only after normal main publication verifies it:
 
 Expected result: selected source, patch and stock runtime cannot drift
 independently; changing an unselected producer leaves the selected release
-unchanged. `jellyfin-contracts` and both runtime checks pass. Each runtime
-fixture bootstraps the genuine Incus/ZFS/MergerFS/K3s/Argo stack from canonical
-manifests, provisions Jellyfin, delivers staged secrets, and verifies the stock
-image, administrator, libraries, and playback state.
-
-Both runtime checks must run their complete required scenario inventories;
-do not select scenarios by changed files.
+unchanged. After sync, verify the stock image, administrator access, libraries
+and playback state.
 
 ### First real upgrade
 
@@ -409,8 +394,7 @@ record each item below in the upgrade pull request:
   mode replaced it and the patch is removed.
 - [ ] On the upgrade branch, a temporary edit that changes only the server
   image or digest, or only the provisioner source, fails evaluation.
-- [ ] Both `prod-home-replacement` and `prod-home-consumer-resilience` pass
-  their complete required scenario inventories at the upgrade's head.
+- [ ] Link the successful Required CI run for the upgrade revision.
 - [ ] After the Argo sync, the `provision` log on the production host reports
   that `/config` is initialized and left unchanged, the server reports the
   new version, and the administrator, libraries, and playback still work.

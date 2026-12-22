@@ -16,7 +16,7 @@
   ...
 }:
 let
-  manifests = ../../generated/manifests/prod-home;
+  enforcer = ../../generated/manifests/prod-home/network-policy;
   k3s = self.nixosConfigurations.compute-1.config.services.k3s;
   nodeAddress = "10.0.0.10";
   # App ports, as in the media aspects.
@@ -74,7 +74,21 @@ in
         };
         # Stand-in pods with the committed workload pod labels, and the
         # committed media NetworkPolicies, as kubectl Lists.
-        inputs =
+        fixture = import ./_network-runtime-inputs.nix {
+          inherit lib pkgs mkInputs;
+          name = "media-ingress-runtime";
+          select =
+            {
+              kind,
+              namespace,
+              workload,
+              ...
+            }:
+            (workload || kind "NetworkPolicy") && namespace "media";
+        };
+        inherit (fixture) inputs;
+        mkInputs =
+          manifests:
           pkgs.runCommand "media-ingress-inputs"
             {
               nativeBuildInputs = [ (pkgs.python3.withPackages (ps: [ ps.pyyaml ])) ];
@@ -192,7 +206,7 @@ in
 
             start_all()
             cluster.wait_until_succeeds(f"{kubectl} get --raw=/readyz", timeout=300)
-            cluster.succeed(f"{kubectl} apply -f ${manifests}/network-policy")
+            cluster.succeed(f"{kubectl} apply -f ${enforcer}")
             cluster.succeed(f"{kubectl} create namespace media")
             cluster.succeed(f"{kubectl} create namespace gateway")
             cluster.wait_until_succeeds(f"{kubectl} get serviceaccount default --namespace media", timeout=60)
@@ -279,6 +293,7 @@ in
           });
       in
       {
+        checks.media-ingress-runtime-inputs = fixture.check;
         checks.media-ingress-runtime = test // {
           meta = test.meta // {
             hestia.group = "${system}-media-ingress-runtime";

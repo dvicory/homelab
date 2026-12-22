@@ -10,6 +10,16 @@ let
   };
 in
 {
+  den.aspects.kubernetes.services.media.verification = {
+    all.media-contracts = "fast";
+    all.media-storage-contracts = "fast";
+    all.media-producer-exit = "fast";
+    all.seerr-credential-boundary = "fast";
+    x86_64-linux.media-ingress-runtime = "vm";
+    x86_64-linux.media-ingress-runtime-inputs = "fast";
+    x86_64-linux.media-live-acceptance = "native";
+  };
+
   den.aspects.kubernetes.services.media = {
     includes = [
       den.aspects.kubernetes.services.radarr

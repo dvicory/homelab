@@ -3,7 +3,7 @@
 { config, lib, ... }:
 {
   perSystem =
-    { pkgs, ... }:
+    { pkgs, system, ... }:
     let
       python = pkgs.python3.withPackages (ps: [ ps.pyyaml ]);
       # Freeze both sides of the old API/image pair independently of this checkout.
@@ -138,6 +138,44 @@
             assert stable(grouped) == grouped, "disabled groups and their membership/order are not incidental leaves"
             moved_later = [*items[:2], items[4], *items[2:4]]
             assert stable(moved_later) != canonical, "a disabled node crossing the enabled boundary must remain visible"
+            # Replay the registry's pull-only failures, never a failed container.
+            from unittest.mock import patch
+            image = "example.invalid/app@sha256:" + "a" * 64
+            def pull_case(errors, expected, delays):
+                missing = subprocess.CompletedProcess(["docker", "image", "inspect"], 1)
+                pulls = [subprocess.CompletedProcess(["docker", "pull"], int(bool(e)), stderr=e) for e in errors]
+                with patch("subprocess.run", side_effect=[missing, *pulls]) as run, patch("time.sleep") as pause:
+                    try:
+                        acceptance["ensure_image"](("docker",), {}, image, "linux/amd64")
+                    except AssertionError as error:
+                        assert expected and expected in str(error)
+                    else:
+                        assert not expected
+                    assert [call.args[0][1] for call in run.call_args_list] == ["image"] + ["pull"] * len(errors)
+                    assert [call.args[0] for call in pause.call_args_list] == delays
+            throttled = "download failed after attempts=1: toomanyrequests: retry-after: 110.566µs"
+            pull_case([throttled, ""], None, [2])
+            pull_case(["unauthorized"], "image pull failed", [])
+            pull_case([throttled] * 4, "still throttling", [2, 8, 20])
+            connected = acceptance["connected_to_api"]
+            endpoint = "radarr.media.svc:7878"
+            assert connected("sl local_address rem_address st\n0: 0100007F:C002 0200007F:1EC6 01", endpoint)
+            assert not connected("0: 0100007F:1EC6 0200007F:C002 01\n1: 0100007F:C002 0200007F:1EC6 06", endpoint)
+            wait_for_sab_error = acceptance["wait_for_sab_error"]
+            def arr(app, path):
+                return {"records": [
+                    {"id": 3, "logger": "Git", "message": "denied"},
+                    {"id": 2, "logger": "Sabnzbd", "message": "denied"},
+                ]}
+            assert wait_for_sab_error(arr, {"radarr": {}}, {"radarr": "denied"}) == "denied"
+            for prior, expected in (({2: "denied"}, "denied"), ({}, "other")):
+                with patch("time.monotonic", side_effect=[0, 11]):
+                    try:
+                        wait_for_sab_error(arr, {"radarr": prior}, {"radarr": expected})
+                    except AssertionError as error:
+                        assert "no new matching Arr rejection" in str(error)
+                    else:
+                        raise AssertionError("stale, unrelated or mismatched event proved a refusal")
             require_exit = acceptance["require_application_exit"]
             require_exit(0, False, "successful producer")
             require_exit(1, True, "refusing producer")
@@ -264,6 +302,20 @@
             PY
             touch "$out"
           '';
+      hostedNativeApplications = lib.mkBefore (
+        lib.optional (system == "x86_64-linux") {
+          name = "media-live-acceptance";
+          arguments = [
+            "--docker-host"
+            "unix:///var/run/docker.sock"
+            "--platform"
+            "linux/amd64"
+          ];
+          timeoutSeconds = 2700;
+          requirements.docker = true;
+          cleanupPrefix = "homelab-media-live-";
+        }
+      );
       packages.media-live-acceptance = runner;
       apps.media-live-acceptance = {
         type = "app";
