@@ -38,6 +38,7 @@
 # its registry, so the builder must permit sandbox = relaxed.
 {
   config,
+  extendModules,
   inputs,
   lib,
   self,
@@ -51,6 +52,69 @@ in
     { pkgs, system, ... }:
     lib.optionalAttrs (system == "x86_64-linux") (
       let
+        cluster = config.den.clusters.prod-home;
+        compute =
+          config.den.hosts.${cluster.hostSystem}.${cluster.hostName}.settings.virtualization.compute;
+        # Exercise the opt-in through Den, without changing the production
+        # fixture below or treating Cilium as an nfqueue crash-test substitute.
+        trial =
+          (extendModules {
+            modules = [
+              ({ den, ... }: {
+                den.clusters.prod-home.settings.kubernetes.services.jellyfin.transcoding = lib.mkForce "software";
+                den.hosts.${system} = {
+                  ${compute.instance}.aspect = lib.mkForce {
+                    includes = [
+                      den.aspects.${compute.instance}
+                      den.aspects.virtualization.incus-guest.provides.virtual-machine
+                      den.aspects.services.cilium
+                    ];
+                  };
+                  ${cluster.hostName}.settings.virtualization.compute.accelerator = lib.mkForce null;
+                };
+              })
+            ];
+          }).config.flake;
+        vm = trial.nixosConfigurations.${compute.instance}.config;
+        cilium =
+          let
+            inherit (vm.services) k3s;
+            inherit (vm.networking) firewall;
+            podCIDR = lib.removePrefix "--cluster-cidr=" (
+              lib.findFirst (lib.hasPrefix "--cluster-cidr=") (throw "Missing Cilium Pod CIDR") k3s.extraFlags
+            );
+          in
+          assert !vm.boot.isContainer;
+          assert builtins.elem "--flannel-backend=none" k3s.extraFlags;
+          assert builtins.elem "--disable-network-policy" k3s.extraFlags;
+          assert k3s.extraKubeProxyConfig.mode == "nftables";
+          assert !(trial.nixidyEnvs.${system}.prod-home.config.applications ? network-policy);
+          assert firewall.enable && !(builtins.elem 10250 firewall.allowedTCPPorts);
+          assert lib.all (iface: !(builtins.elem 10250 iface.allowedTCPPorts)) (
+            lib.attrValues firewall.interfaces
+          );
+          assert lib.hasInfix ''iifname "lxc*" ip saddr ${podCIDR} tcp dport 10250'' firewall.extraInputRules;
+          pkgs.runCommand "compute-cilium"
+            {
+              nativeBuildInputs = [
+                pkgs.yq-go
+                pkgs.jq
+              ];
+            }
+            ''
+              manifest=${k3s.manifests.cilium.source}
+              yq -o=json '.' "$manifest" | jq -se '
+                [.[] | select(.kind == "DaemonSet" or .kind == "Deployment") | .spec.template.spec] as $pods |
+                [.[] | select(.kind == "ConfigMap" and .metadata.name == "cilium-config") | .data] as $config |
+                ($config[0]."enable-policy" == "default") and
+                ($config[0]."kube-proxy-replacement" == "false") and
+                ($pods | length == 2) and all($pods[]; .hostNetwork) and
+                all($pods[] | (.containers[], .initContainers[]?);
+                  (.securityContext.privileged != true) and
+                  (.image | test("^quay.io/cilium/(cilium|operator-generic):v[0-9.]+@sha256:[0-9a-f]{64}$")))
+              ' > /dev/null
+              ln -s "$manifest" "$out"
+            '';
         inherit
           (import ./_compute-configurations.nix {
             inherit self lib system;
@@ -267,6 +331,8 @@ in
             });
       in
       {
+        _module.args.ciliumTrial = trial;
+        checks.compute-cilium = cilium;
         legacyPackages.compute-network-policy-runtime-test = test // {
           inherit guestBundle;
           inputs = inputs';

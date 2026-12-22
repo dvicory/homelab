@@ -1,9 +1,19 @@
 {
+  config,
+  den,
   lib,
   rootPath,
   self,
   ...
 }:
+let
+  cluster = config.den.clusters.prod-home;
+  compute =
+    config.den.hosts.${cluster.hostSystem}.${cluster.hostName}.settings.virtualization.compute;
+  cilium =
+    config.den.hosts.${cluster.hostSystem}.${compute.instance}.hasAspect
+      den.aspects.services.cilium;
+in
 {
   perSystem =
     {
@@ -14,6 +24,10 @@
     }:
     let
       manifestSource = rootPath + "/generated/manifests/prod-home";
+      # The host applies root.yaml automatically. A seed must not reinstall
+      # the container enforcer while the GitOps tree still targets Flannel.
+      deliverRoot =
+        !cilium || !(builtins.pathExists (manifestSource + "/apps/Application-network-policy.yaml"));
       environment =
         if builtins.pathExists manifestSource then
           lib.fileset.toSource {
@@ -71,9 +85,11 @@
           exit 1
         fi
         cmp "$1" ${environment}/bootstrap.yaml
-        cat "$seed_project" > "$out/root.yaml"
-        printf '\n---\n' >> "$out/root.yaml"
-        cat "$1" >> "$out/root.yaml"
+        ${lib.optionalString deliverRoot ''
+          cat "$seed_project" > "$out/root.yaml"
+          printf '\n---\n' >> "$out/root.yaml"
+          cat "$1" >> "$out/root.yaml"
+        ''}
         yq 'select(.kind == "Deployment" or .kind == "StatefulSet" or .kind == "DaemonSet")' "$out/controllers.yaml" > "$out/readiness.yaml"
         yq 'select(.kind == "Prometheus" or .kind == "Alertmanager")' "$out/controllers.yaml" > "$out/operator-readiness.yaml"
         yq 'select(.kind == "Job")' "$out/controllers.yaml" > "$out/jobs.yaml"
@@ -83,9 +99,25 @@
         yq 'select(.kind == "Job")' "$out/pre-install.yaml" > "$out/pre-install-jobs.yaml"
       '';
       runtime = config.packages.compute-runtime;
+      # K3s installs the CNI independently of the seed. Only the Argo seed
+      # waits for it, never K3s, the agent, or the operator.
+      entrypoint =
+        if cilium then
+          pkgs.writeShellScript "household-bootstrap-cilium" ''
+            set -eu
+            if [ "''${1-}" = --fresh-cluster ]; then
+              ${lib.getExe pkgs.kubectl} -n kube-system wait --for=create daemonset/cilium --timeout=180s
+              ${lib.getExe pkgs.kubectl} -n kube-system rollout status daemonset/cilium --timeout=600s
+              # A DaemonSet with no eligible nodes can complete a rollout.
+              ${lib.getExe pkgs.kubectl} -n kube-system wait --for='jsonpath={.status.numberReady}=1' daemonset/cilium --timeout=600s
+            fi
+            exec ${runtime}/bin/household-bootstrap "$@"
+          ''
+        else
+          "${runtime}/bin/household-bootstrap";
       bootstrap = pkgs.runCommand "household-bootstrap" { nativeBuildInputs = [ pkgs.makeWrapper ]; } ''
         mkdir -p "$out/bin"
-        makeWrapper ${runtime}/bin/household-bootstrap "$out/bin/household-bootstrap" \
+        makeWrapper ${entrypoint} "$out/bin/household-bootstrap" \
           --set-default HOUSEHOLD_BOOTSTRAP_MANIFESTS ${manifests}
       '';
     in
@@ -114,13 +146,14 @@
       // lib.optionalAttrs (lib.hasSuffix "-linux" system) (
         let
           hostBootstrap =
-            pkgs.runCommand "household-bootstrap-host" { nativeBuildInputs = [ pkgs.makeWrapper ]; }
-              ''
-                mkdir -p "$out/bin"
-                makeWrapper ${runtime}/bin/household-bootstrap-host "$out/bin/household-bootstrap-host" \
-                  --set-default HOUSEHOLD_BOOTSTRAP_MANIFESTS ${manifests} \
-                  --set-default HOUSEHOLD_BOOTSTRAP_BIN ${bootstrap}/bin/household-bootstrap
-              '';
+            assert lib.assertMsg deliverRoot
+              "Regenerate the GitOps tree without kube-network-policies before Cilium host bootstrap.";
+            pkgs.runCommand "household-bootstrap-host" { nativeBuildInputs = [ pkgs.makeWrapper ]; } ''
+              mkdir -p "$out/bin"
+              makeWrapper ${runtime}/bin/household-bootstrap-host "$out/bin/household-bootstrap-host" \
+                --set-default HOUSEHOLD_BOOTSTRAP_MANIFESTS ${manifests} \
+                --set-default HOUSEHOLD_BOOTSTRAP_BIN ${bootstrap}/bin/household-bootstrap
+            '';
         in
         {
           household-bootstrap-host = hostBootstrap;
