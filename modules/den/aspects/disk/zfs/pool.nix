@@ -1,4 +1,23 @@
-{ lib, self, ... }: {
+{ lib, self, ... }:
+let
+  retainedDatasets = {
+    home = {
+      dataset = "safe/home";
+      path = "/home";
+    };
+    persist = {
+      dataset = "safe/persist";
+      path = "/persist";
+      postMountHook = ''
+        install -D -m 600 /tmp/runtime_host_key /mnt/persist/etc/ssh/ssh_host_ed25519_key
+        echo "Installed runtime host key at /persist/etc/ssh/ssh_host_ed25519_key for agenix rekeying"
+      '';
+    };
+  };
+in
+{
+  den.lib.homelab.retainedDatasets = retainedDatasets;
+
   den.aspects.disk.zfs.provides.pool = {
     age-secrets = { host, ... }: {
       age.secrets.zfs-passphrase = {
@@ -137,22 +156,13 @@
                 mountpoint = "/nix";
                 options.mountpoint = "legacy";
               };
-              "safe/home" = {
-                type = "zfs_fs";
-                mountpoint = "/home";
-                options.mountpoint = "legacy";
-              };
-              "safe/persist" = {
-                type = "zfs_fs";
-                mountpoint = "/persist";
-                options.mountpoint = "legacy";
-
-                postMountHook = ''
-                  install -D -m 600 /tmp/runtime_host_key /mnt/persist/etc/ssh/ssh_host_ed25519_key
-                  echo "Installed runtime host key at /persist/etc/ssh/ssh_host_ed25519_key for agenix rekeying"
-                '';
-              };
-            };
+            } // lib.mapAttrs' (_: entry: lib.nameValuePair entry.dataset ({
+              type = "zfs_fs";
+              mountpoint = entry.path;
+              options.mountpoint = "legacy";
+            } // lib.optionalAttrs (entry ? postMountHook) {
+              inherit (entry) postMountHook;
+            })) retainedDatasets;
           };
         };
 

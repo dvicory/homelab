@@ -68,6 +68,7 @@
     in
     {
       packages = {
+        preserve = callPackage (self + "/pkgs/by-name/preserve/package.nix") { };
         inherit
           generate-secrets
           rekey

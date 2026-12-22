@@ -32,6 +32,39 @@ in
       };
     };
 
+  fleet.preserve.household =
+    let
+      owner = config.den.hosts.x86_64-linux.hvn-hyp1;
+      inherit (owner.settings.virtualization.compute) retainedPaths;
+      datasets = lib.mapAttrsToList (role: entry: lib.nameValuePair "household/${role}" {
+        consistency = "filesystem";
+        source = {
+          inherit (entry) path;
+          dataset = "${owner.zfs.rootPool.name}/${entry.dataset}";
+        };
+      }) den.lib.homelab.retainedDatasets;
+      applications = lib.mapAttrsToList (key: boundary:
+        let requirement = clusterResources.preserve.${key} or { }; in
+        lib.nameValuePair (requirement.state or "retained/${key}") (
+          removeAttrs requirement [ "state" ] // {
+            source.path = boundary.path;
+          }
+        )
+      ) retainedPaths;
+      sources = builtins.groupBy (entry: entry.name) (datasets ++ applications);
+      states = lib.mapAttrs (name: entries:
+        assert lib.assertMsg (builtins.length entries == 1) "Preserve: multiple sources for ${name}";
+        (builtins.head entries).value
+      ) sources;
+    in
+    assert lib.assertMsg (
+      lib.all (key: retainedPaths ? ${key}) (builtins.attrNames (clusterResources.retainedPaths // clusterResources.preserve))
+    ) "Preserve: a retained application declaration has no host mapping";
+    config.fleet.preserve.compile {
+      inherit states;
+      protectedPaths = [ owner.settings.services.storage-roots.roots.media.path ];
+    };
+
   den.hosts.x86_64-linux.hvn-hyp1 = {
     environment = "prod";
     system-access-groups = [
