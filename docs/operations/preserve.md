@@ -29,6 +29,8 @@ preserve --inventory "$inv" rehearse private/files repository "$id" second --exe
 
 `backup` requests the configured job. It does not certify a copy. One ZFS capture can serve local, receiver and selected directory copies. Read `status` after dispatch. Empty means observed but no point; unavailable means the catalog couldn't be read. `points` can exit nonzero while still returning usable sibling copies. `status` also fails for unmet enabled obligations. Age measures the source snapshot or export, not when it arrived. Unknown timestamps and future captures do not prove freshness. An integrity check is not a rehearsal. Run a new rehearsal when the producer version changes, after a failure or when the policy deadline passes.
 
+Rehearsing a historical selection does not prove a new selection. When replacing storage, use a new target name and rehearse a new capture. Restic repository IDs and ZFS dataset GUIDs distinguish replacement storage under the same path. An unavailable catalog can show prior evidence but cannot certify current protection. An interrupted rehearsal counts from its start; a later completed success supersedes it.
+
 Restore without `--execute` checks the selection and local paths only. Use separate private scratch and receipt directories, outside all live sources and retained targets. Use a new child name each time. Native checks repeat on execution. Keep the receipt private. If interrupted, inspect both paths before retrying; a partial receipt grants no authority. Never roll back or force a receive, mount over active state or execute recovered programs. Cleanup only disposable outputs whose ownership you established. Disabling a job does not retire its data or authorize deletion.
 
 ## Recover without Preserve

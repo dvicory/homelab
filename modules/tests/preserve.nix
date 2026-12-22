@@ -118,6 +118,10 @@ in
             (compile (
               lib.recursiveUpdate example {
                 states.unclassified.source.path = "/data/db";
+                states.inactive.source = {
+                  path = "/inactive";
+                  subpath = 1;
+                };
                 policies.daily.copies.primary.subpath = "docs";
                 policies.daily.copies.sibling.subpath = "photos";
               }

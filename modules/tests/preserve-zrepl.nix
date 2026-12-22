@@ -209,6 +209,13 @@ in
                 machine.fail(f"systemctl start {reader}")
                 assert report()["private"]["points"] == [point]
 
+            with subtest("Refuse a capture behind the retained clock without pruning"):
+                future = old[:-32] + "9" * 32
+                sh(f"zfs snapshot {future}")
+                machine.fail(f"systemctl start {unit}")
+                assert set(listing(src)) == {old, future} and listing(dst) == {dst + '@' + suffix: guid}
+                sh(f"zfs destroy {future}", f"systemctl reset-failed {unit}")
+
             with subtest("Cancelling the consumer releases only its own hold and view"):
                 sh("touch /run/pause", cli + "backup ${state} local")
                 wait("test -e /run/held")

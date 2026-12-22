@@ -236,6 +236,14 @@
                 test "$(zfs list -H -o acltype,xattr ${ds})" = $'posix\tsa'
                 # zrepl breaks equal creation-second ties by descending name.
                 suffix=${prefix owner}$(printf '%032d' "$(date +%s%N)")
+                # Fail before capture if the clock regressed behind a retained point.
+                existing=$(zfs list -Hpd 1 -t snapshot -o name ${ds})
+                while IFS= read -r snap; do
+                  prior=''${snap#*@}
+                  if [[ $prior =~ ^${prefix owner}[0-9a-f]{32}$ ]]; then
+                    [[ $prior < $suffix ]] || exit 1
+                  fi
+                done <<< "$existing"
                 zfs snapshot ${ds}@$suffix
                 result=0
                 zrepl signal wakeup ${unit}-pull || result=1
