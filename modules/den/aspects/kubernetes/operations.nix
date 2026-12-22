@@ -120,7 +120,8 @@ in
           credentials and console settings. After reboot, verify bouncer
           registration and enforcement; its registration directory is ephemeral.
         - **K3s:** Before replacing the guest, require `compute-guest-upgrade`,
-          `prod-home-replacement` and `prod-home-consumer-resilience` to pass.
+          `prod-home-replacement`, `prod-home-consumer-resilience` and
+          `prod-home-media-boot` to pass.
           Check node filesystem capacity and inodes after replacement. Do not
           grant the guest host ZFS access to fix missing statistics.
 
