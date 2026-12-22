@@ -133,7 +133,8 @@ in
             machine.succeed(native + f"backup --tag {labels} /source/selected >/dev/null")
             assert points() == []
             machine.succeed(f"systemctl start {unit}.timer")
-            machine.wait_until_succeeds(native + f"snapshots --json --tag {labels},complete | jq -e 'length == 1' >/dev/null")
+            machine.wait_until_succeeds(f"systemctl is-failed -q {unit} || " + native + f"snapshots --json --tag {labels},complete | jq -e 'length == 1' >/dev/null", timeout=90)
+            machine.succeed(f"test $(systemctl show -p Result --value {unit}) = success")
             machine.succeed(f"systemctl stop {unit}.timer")
             old, = points()
             first = old["id"]
@@ -158,6 +159,10 @@ in
             machine.succeed(restore + "raced", "mkdir /restore/raced; echo retained >/restore/raced/file")
             machine.fail(restore + "raced --execute", restore + "../source --execute")
             machine.succeed("test $(cat /restore/raced/file) = retained")
+            # A bind of a *child* is invisible to canonical path checks alone.
+            machine.succeed("mkdir -m700 /moved/private; mount --bind /moved/private /restore")
+            machine.fail(restore + "alias --execute")
+            machine.succeed("test ! -e /moved/private/alias && test ! -e /receipts/alias.json", "umount /restore")
             machine.succeed(restore + "one --execute", cli + "verify one")
             machine.succeed("test $(stat -c %a /receipts/one.json) = 600")
             machine.succeed(cli + f"rehearse private/files repository {first} two --execute")

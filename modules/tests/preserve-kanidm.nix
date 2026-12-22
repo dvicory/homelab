@@ -149,7 +149,12 @@ in
 
             with subtest("restore the older account and membership, not the replacement"):
                 machine.fail(f"{cli} status")
-                machine.succeed(f"{cli} rehearse ${state} daily {first['id']} older --execute", f"{cli} status")
+                machine.succeed(
+                    f"{cli} restore ${state} daily {first['id']} historical --execute",
+                    "${kanidm.verify} /restore/historical",
+                    f"{cli} rehearse ${state} daily {first['id']} older --execute",
+                    f"{cli} status",
+                )
                 machine.succeed(
                     f"{cli} restore ${state} daily {second['id']} bytes --execute",
                     f"{cli} verify bytes",

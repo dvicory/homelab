@@ -76,7 +76,10 @@ in
         set -euo pipefail
         file="$1/backup.json.gz"
         test -f "$file" && test ! -L "$file" || exit 1
-        ${probe} --tmpfs /data:uid=${toString retained.uid},gid=${toString retained.gid},mode=0700 \
+        fresh=$(mktemp -d /run/kanidm-recovery.XXXXXXXX)
+        trap 'rm -rf -- "$fresh"' EXIT
+        chown ${toString retained.uid}:${toString retained.gid} "$fresh"
+        ${probe} -v "$fresh:/data" \
           -v "$file:/backup.json.gz:ro" ${image} ${./kanidm.py} verify < ${lib.escapeShellArg credential}
       '';
       rehearse = pkgs.writeShellScript "rehearse-kanidm" ''

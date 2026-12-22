@@ -83,8 +83,16 @@ plan['protectedPaths'].append(plan['scratch'])
 run('verify', 'two', ok=False)
 attempt('three')
 plan['protectedPaths'].pop()
+boundaries = plan['protectedPaths']
+plan['protectedPaths'] = []
+attempt('unfenced')
+assert not Path('receipts/unfenced.json').exists()
+plan['protectedPaths'] = boundaries
 receipt = Path('receipts/two.json')
 record = json.loads(receipt.read_text())
+receipt.write_text(json.dumps({**record, 'target': 'other'}))
+run('verify', 'two', ok=False)
+assert Path('scratch/two/file').read_bytes() == Path('catalog/primary/archive-1').read_bytes()
 record['destination'] = plan['scratch'] + '/one'
 receipt.write_text(json.dumps(record))
 run('verify', 'two', ok=False)
