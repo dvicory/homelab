@@ -73,6 +73,19 @@ in
                       }
                     );
                   };
+                  # Recovery requirements stay with the application, not the guest's storage descriptor.
+                  options.preserve = lib.mkOption {
+                    default = { };
+                    type = lib.types.attrsOf (
+                      lib.types.submodule {
+                        options = {
+                          state = lib.mkOption { type = lib.types.nonEmptyStr; };
+                          consistency = lib.mkOption { type = lib.types.str; };
+                          version = lib.mkOption { type = lib.types.str; };
+                        };
+                      }
+                    );
+                  };
                   options.mediaPaths = lib.mkOption {
                     type = lib.types.submodule {
                       options = {
