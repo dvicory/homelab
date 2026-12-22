@@ -1,4 +1,7 @@
-{ inputs, ... }:
+{ inputs, config, ... }:
+let
+  inherit (config) flake-file;
+in
 {
   flake-file.inputs.files.url = "github:sini/files";
   imports = [ inputs.files.flakeModules.default ];
@@ -46,6 +49,39 @@
       };
     in
     {
+      # Keep each upstream comparison, but give it only its checked-in file.
+      checks =
+        lib.mapAttrs (
+          name: check:
+          lib.mkForce (
+            check.overrideAttrs {
+              toplevel = lib.fileset.toSource {
+                root = ../..;
+                fileset = ../.. + "/${lib.removePrefix "files/" name}";
+              };
+            }
+          )
+        ) config.files.checks
+        # Upstream's check embeds the entire checkout. Run its actual writer
+        # in isolation unless it needs the lock file or repository hooks.
+        //
+          lib.optionalAttrs
+            (
+              !flake-file.auto-follow.enable
+              && flake-file.check-hooks == [ ]
+              && flake-file.write-hooks == [ ]
+              && flake-file.intoPath == "."
+            )
+            {
+              check-flake-file = lib.mkForce (
+                pkgs.runCommandLocal "check-flake-file" { nativeBuildInputs = [ pkgs.diffutils ]; } ''
+                  ${lib.getExe config.packages.write-flake}
+                  diff -u ${../../flake.nix} flake.nix
+                  touch "$out"
+                ''
+              );
+            };
+
       apps.write-files = app config.files.writer;
       apps.diff-files = app config.files.diff;
     };

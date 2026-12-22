@@ -6,7 +6,6 @@
 }:
 let
 
-  imageTagFor = system: "${system}-${inputs.self.shortRev or "dirty"}";
   catalogueLib = inputs.secure-hermes-nix.lib.catalogue;
 
   codexPackageFor = system: inputs.llm-agents.packages.${system}.codex;
@@ -205,7 +204,6 @@ let
     in
     pkgs.dockerTools.buildLayeredImage {
       name = "hermes-agent";
-      tag = imageTagFor system;
       contents = [
         hermesPackage
         # Hermes uses this client to drive the configured Fortress CDP
@@ -551,7 +549,12 @@ in
             name: lib.hasAttrByPath [ "age" "secrets" name ] osConfig
           ) requiredSecrets;
           image =
-            if cfg.image == null then "localhost/hermes-agent:${imageTagFor host.system}" else cfg.image;
+            if cfg.image == null then
+              # Podman loads this archive before activation. Use dockerTools'
+              # image configuration hash, independent of the deployment revision.
+              "localhost/hermes-agent:${inputs.self.packages.${host.system}.hermes-agent-image.imageTag}"
+            else
+              cfg.image;
           project = profile.project // (cfg.project or { });
           projectDir = "${workspaceRoot}/projects/${project.name}";
           repository = lib.findFirst (value: value != null) "https://github.com/dvicory/homelab.git" [

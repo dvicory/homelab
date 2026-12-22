@@ -9,6 +9,7 @@ import yaml
 
 from transport import (
     NativeRejection, aggregate, batch_rows, dump, expected_identities, load, native_rows, run, validate_rows,
+    variant_binding,
 )
 
 
@@ -47,6 +48,33 @@ def rejects(category, operation):
         return error
     else:
         raise AssertionError(f"accepted required {category} rejection")
+
+
+def check_variant_binding():
+    with TemporaryDirectory() as tmp:
+        left, right = (Path(tmp).resolve() / name for name in ("left", "right"))
+        for root in (left, right):
+            root.mkdir()
+            (root / "crds.yaml").write_text("kind: CustomResourceDefinition\n")
+            (root / "schema-report.json").write_text(json.dumps({"path": str(root)}))
+            dump(root / "native-discovery.yaml", {"spec": {"crds": [str(root / "crds.yaml")], "resources": []}})
+            (root / "bootstrap").mkdir()
+            (root / "bootstrap" / "app.yaml").write_text("kind: Application\n")
+        expected = variant_binding(left)
+        assert variant_binding(right) == expected
+        discovery = right / "native-discovery.yaml"
+        changed = load(discovery)
+        changed["spec"]["resources"].append({"kind": "Namespace"})
+        dump(discovery, changed)
+        assert variant_binding(right) != expected
+        changed["spec"]["crds"] = [str(left / "crds.yaml")]
+        dump(discovery, changed)
+        rejects("source-mismatch", lambda: variant_binding(right))
+        (left / "bootstrap" / "app.yaml").write_text("kind: AppProject\n")
+        assert variant_binding(left) != expected
+        (left / "crds.yaml").unlink()
+        (left / "crds.yaml").symlink_to(right / "crds.yaml")
+        rejects("source-mismatch", lambda: variant_binding(left))
 
 
 def check_reports(root):
@@ -242,6 +270,8 @@ if __name__ == "__main__":
     parser.add_argument("--source-check", choices=("coverage", "provenance", "all"), default="all")
     args = parser.parse_args()
     check_loader()
+    if not args.reports and not args.inputs:
+        check_variant_binding()
     for root in args.reports:
         check_reports(root)
     if args.inputs:

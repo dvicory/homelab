@@ -131,7 +131,8 @@
           inherit name;
           requiredFeatures.kvm = true;
           nodes.machine =
-            { pkgs, ... }:
+            # Keep the workload on Homelab's pkgs even with a different VM driver.
+            { ... }:
             {
               system.stateVersion = "26.05";
               virtualisation.memorySize = 2048;

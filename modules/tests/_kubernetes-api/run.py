@@ -15,7 +15,7 @@ import time
 import uuid
 
 import yaml
-from report import EXPECTED_ARCHIVE, EXPECTED_IMAGE, EXPECTED_SERVER_VERSION
+from report import EXPECTED_ARCHIVE, EXPECTED_IMAGE, EXPECTED_SERVER_VERSION, FAMILY_SCENARIOS
 from report import ARGO_CRDS, ARGO_RECOVERY_APPS, ARGO_RECOVERY_JOBS, ENVOY_READINESS_STATS, REQUIRED_SCENARIOS, argo_recovery_witness, bridge_netfilter_witness, check_acceptance, check_report, classify_docker_error, classify_kubectl_error, classify_network_policy_error, containerd_socket_failure, coredns_owned_workloads, coredns_pod_events_witness, coredns_workload_witness, crd_condition_witness, dns_query_witness, dns_service_endpoints, envoy_readiness_witness, gateway_owned_workloads, gateway_prerequisite_witness, network_policy_witness, sanitize_tests
 
 OWNER_LABEL = "verification.homelab/fixture"
@@ -279,12 +279,17 @@ def main():
     parser.add_argument("--fixture-settings", required=True, type=Path, help="Complete materialized fixture JSON; bundled by the x86_64-linux app. Other frontends require an explicit compatible closure.")
     parser.add_argument("--docker-context", required=True, help="Explicit local Unix-socket Docker context")
     parser.add_argument("--report", required=True, type=Path, help="New sanitized JSON output (refuses overwrite)")
+    parser.add_argument("--family", choices=FAMILY_SCENARIOS)
     parser.add_argument("--test-dir", type=Path)
     parser.add_argument("--exclude-test-regex", default="")
     parser.add_argument("--selector", default="")
     parser.add_argument("--remove-gateway-tls-cel", action="store_true")
     parser.add_argument("--argo-mutation", choices=["always-healthy", "source-error-ignored", "cascade-retained"], default="")
     args = parser.parse_args()
+    if args.remove_gateway_tls_cel and args.family not in (None, "gateway"):
+        parser.error("--remove-gateway-tls-cel requires the gateway family")
+    if args.argo_mutation and args.family not in (None, "argo"):
+        parser.error("--argo-mutation requires the argo family")
     settings_path = args.fixture_settings.resolve()
     settings = json.loads(settings_path.read_text())
     if args.test_dir is None:
@@ -296,7 +301,8 @@ def main():
     token = uuid.uuid4().hex
     name = f"homelab-api-{token}"
     network = f"{name}-network"
-    required = REQUIRED_SCENARIOS
+    required = FAMILY_SCENARIOS[args.family] if args.family else REQUIRED_SCENARIOS
+    gateway = args.family in (None, "gateway")
     report = {
         "fixture": name, "scenario": "kubernetes-native-safety", "requiredScenarios": required,
         "image": settings["image"], "architecture": platform.machine(), "fixtureArchitecture": "x86_64-linux",
@@ -308,7 +314,10 @@ def main():
         "cleanup": {"containers": False, "volumes": False, "network": False, "credentials": False},
         "timingsSeconds": {},
     }
-    report["secretScript"] = {key: settings["secret"][key] for key in ("provenance", "scriptSha256", "system", "deployedSystem", "nativePlatformOverride") if key in settings["secret"]}
+    if args.family:
+        report["family"] = args.family
+    if args.family in (None, "secret"):
+        report["secretScript"] = {key: settings["secret"][key] for key in ("provenance", "scriptSha256", "system", "deployedSystem", "nativePlatformOverride") if key in settings["secret"]}
     temp = tempfile.TemporaryDirectory(prefix="homelab-api-")
     work = Path(temp.name)
     work.chmod(0o700)
@@ -435,8 +444,10 @@ def main():
     signal.signal(signal.SIGINT, interrupt)
     try:
         supplied = settings["requiredScenarios"]
-        if len(supplied) != len(required) or set(supplied) != set(required):
+        if len(supplied) != len(REQUIRED_SCENARIOS) or set(supplied) != set(REQUIRED_SCENARIOS):
             raise ValueError("required-scenario-inventory")
+        if args.family:
+            settings.update(settings["familyPlans"][args.family])
         context = json.loads(run(docker + ["context", "inspect", args.docker_context]).stdout)[0]
         endpoint = context["Endpoints"]["docker"]["Host"]
         if not endpoint.startswith("unix:///") or "\n" in endpoint:
@@ -571,10 +582,11 @@ def main():
         phase = "network-policy-readiness"
         kubectl("rollout", "status", "daemonset/kube-network-policies", "-n", "kube-system", "--timeout=180s", timeout=190)
         phase = "owned-client-create"
-        tools = settings["gateway"]["toolsImage"]
-        hosts = settings["gateway"].get("hostnames", [])
-        for suffix, offset in [("trusted", 11), ("stranger", 20)]:
-            create_container(f"{name}-{suffix}", tools, ["/bin/sh", "-c", "sleep infinity"], address(offset), hosts)
+        if gateway:
+            tools = settings["gateway"]["toolsImage"]
+            hosts = settings["gateway"].get("hostnames", [])
+            for suffix, offset in [("trusted", 11), ("stranger", 20)]:
+                create_container(f"{name}-{suffix}", tools, ["/bin/sh", "-c", "sleep infinity"], address(offset), hosts)
         for container in settings["containers"]:
             suffix = container["suffix"]
             container_name = f"{name}-{suffix}"
@@ -584,10 +596,11 @@ def main():
             env[key] = container_name
             if ip:
                 env[key + "_IP"] = ip
-        phase = "gateway-crd-admission"
-        crd = Path(settings["crd"]).read_text()
-        kubectl("apply", "--server-side", "-f", "-", input=crd, operation="gateway-crd-apply")
-        wait_gateway_crd()
+        if gateway:
+            phase = "gateway-crd-admission"
+            crd = Path(settings["crd"]).read_text()
+            kubectl("apply", "--server-side", "-f", "-", input=crd, operation="gateway-crd-apply")
+            wait_gateway_crd()
         for family, script in settings["setup"].items():
             phase = f"{family}-fixture-prerequisites"
             run([script], timeout=1200)
@@ -687,7 +700,7 @@ def main():
             raise ValueError("scoped-execution-not-full-acceptance")
         if args.remove_gateway_tls_cel or args.argo_mutation:
             raise ValueError("negative-mutation-unexpectedly-passed")
-        report["fullAcceptance"] = True
+        report["fullAcceptance"] = args.family is None
         report["status"] = "passed"
     except (Exception, KeyboardInterrupt) as error:
         report["failurePhase"] = phase
@@ -911,10 +924,10 @@ def main():
             report["fullAcceptance"] = False
         if report["status"] == "passed":
             try:
-                check_acceptance(report)
+                check_acceptance(report, family=args.family)
             except (ValueError, TypeError, AttributeError, KeyError):
                 report.update(status="failed", fullAcceptance=False,
-                              failurePhase="final-report", failureReason="invalid-full-acceptance-report")
+                              failurePhase="final-report", failureReason=f"invalid-{args.family or 'full'}-acceptance-report")
         report["timingsSeconds"]["cleanup"] = round(time.monotonic() - cleanup_start, 3)
         report["timingsSeconds"]["total"] = round(time.monotonic() - started, 3)
         output.seek(0)
