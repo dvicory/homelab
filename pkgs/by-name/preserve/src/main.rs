@@ -132,6 +132,11 @@ fn public_point(point: &mut Value) {
 }
 
 impl CopyPlan {
+    fn current_scope(&self, point: &Value) -> bool {
+        point
+            .get("recoveryScope")
+            .is_none_or(|scope| scope == &self.recovery_scope)
+    }
     fn compatible(&self, point: &Value) -> bool {
         let actual = point["consistency"].as_str().unwrap_or("");
         let producer_ok = self.consistency != "application"
@@ -169,10 +174,15 @@ impl CopyPlan {
     }
     fn report(&self, status: bool, history: &[Value]) -> Value {
         let mut row = json!({"state":self.state,"copy":self.copy,"target":self.target,"domain":self.domain,"backend":self.backend,"status":"unavailable","points":[]});
+        let observation = self.observe(status);
         if status {
-            recovery::add_history(&mut row, self, history);
+            let store = observation
+                .as_ref()
+                .ok()
+                .and_then(|o| o["points"][0].get("store"));
+            recovery::add_history(&mut row, self, history, store);
         }
-        let Ok(mut observation) = self.observe(status) else {
+        let Ok(mut observation) = observation else {
             return row;
         };
         let mut points = observation["points"].take();
@@ -180,7 +190,7 @@ impl CopyPlan {
         let mut newest = None;
         for point in list.iter_mut() {
             let usable = self.compatible(point);
-            if usable {
+            if usable && self.current_scope(point) {
                 newest = newest.max(point["capturedAt"].as_u64());
             }
             public_point(point);

@@ -54,7 +54,7 @@
             let
               subpath = src.subpath or settings.subpath or null;
             in
-            if subpath == null then src.path else "${src.path}/${subpath}";
+            if validRelative subpath then "${src.path}/${subpath}" else src.path;
           conflicts =
             settings:
             lib.filter (
@@ -123,6 +123,20 @@
               rehearseAfter = settings.rehearseAfter or declaration.rehearseAfter or selected.rehearseAfter or 0;
               overlapping = if enabled then conflicts settings else [ ];
               job = {
+                # Moving a source or replacing a target requires a new rehearsal.
+                recoveryScope = builtins.hashString "sha256" (
+                  builtins.toJSON {
+                    inherit domain consistency;
+                    source = {
+                      inherit path;
+                      dataset = source.dataset or null;
+                      export = source.export or null;
+                    };
+                    subpath = source.subpath or settings.subpath or null;
+                    path = destination.path or null;
+                    dataset = destination.dataset or null;
+                  }
+                );
                 inherit
                   state
                   copy
@@ -190,20 +204,7 @@
                 maxAge = publicDeadline maxAge;
                 timeout = publicDeadline timeout;
                 rehearseAfter = publicDeadline rehearseAfter;
-                # Moving a source or replacing a target requires a new rehearsal.
-                recoveryScope = builtins.hashString "sha256" (
-                  builtins.toJSON {
-                    inherit domain consistency;
-                    source = {
-                      inherit path;
-                      dataset = source.dataset or null;
-                      export = source.export or null;
-                    };
-                    subpath = source.subpath or settings.subpath or null;
-                    path = destination.path or null;
-                    dataset = destination.dataset or null;
-                  }
-                );
+                inherit (job) recoveryScope;
                 operations = if enabled && errors == [ ] then operations job else { };
               };
             };

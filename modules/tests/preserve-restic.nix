@@ -119,15 +119,16 @@ in
 
             # Exercise old data delivered now and a clock-skewed capture using
             # native timestamps, in a catalog separate from the timer proof.
+            machine.succeed("mkdir /moved/selected")
             for year in (2001, 2099):
-                machine.succeed(native + f"backup --time '{year}-01-01 00:00:00' --tag {labels},complete,completedAt=$(date +%s) /source/selected >/dev/null")
+                machine.succeed(native + f"backup --time '{year}-01-01 00:00:00' --tag {labels},complete,scope=${(lib.head moved.jobs).recoveryScope},completedAt=$(date +%s) /moved/selected >/dev/null")
                 report = json.loads(machine.fail(cli + "status 2>/dev/null"))["copies"][0]
                 assert report["status"] != "ok"
                 if year == 2001:
                     assert report["status"] == "stale"
                     delayed, = report["points"]
                     assert delayed["completedAt"] - delayed["capturedAt"] > 86400
-            machine.succeed("mv /repository /clock-fixture", native + "init")
+            machine.succeed("rmdir /moved/selected; mv /repository /clock-fixture", native + "init")
 
             # A failed run may have left an ordinary snapshot without the success tag.
             machine.succeed(native + f"backup --tag {labels} /source/selected >/dev/null")
@@ -166,6 +167,15 @@ in
             machine.succeed(restore + "one --execute", cli + "verify one")
             machine.succeed("test $(stat -c %a /receipts/one.json) = 600")
             machine.succeed(cli + f"rehearse private/files repository {first} two --execute")
+            def last_success():
+                return json.loads(machine.succeed(cli + "status"))["copies"][0]["rehearsal"]["lastSuccess"]
+
+            assert last_success() is None  # Historical recovery did not exercise /moved.
+            machine.succeed(cli + f"rehearse private/files repository {second} current --execute")
+            assert last_success()
+            machine.succeed("mv /repository /saved", native + "init", cli + "backup private/files repository")
+            assert last_success() is None  # Same path, new repository.
+            machine.succeed("mv /repository /replacement", "mv /saved /repository")
             check_tree(machine, "/restore/one")
             check_tree(machine, "/restore/two")
             machine.succeed("chmod 644 /restore/one/docs/data; echo third >/restore/two/docs/data")
