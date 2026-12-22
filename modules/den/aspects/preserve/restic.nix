@@ -94,11 +94,14 @@
           inherit (job) destination settings consistency;
           path = scope job;
           runtime = "/run/${unit job}";
+          summary = "/run/restic-results/${name job}.jsonl";
           application = consistency == "application";
           shared = consistency == "filesystem";
           capture = if shared then settings.capturedAtFile else "${path}/capturedAt";
         in
         {
+          # systemd opens StandardOutput before creating RuntimeDirectory.
+          systemd.tmpfiles.rules = [ "d /run/restic-results 0700 root root -" ];
           services.restic.backups.${name job} = {
             repository = destination.path;
             inherit (destination) passwordFile;
@@ -117,6 +120,7 @@
             backupPrepareCommand = ''
               set -euo pipefail
               exec >/dev/null
+              : > ${summary}
               ${lib.optionalString (settings ? prepare) ''
                 ${pkgs.writeShellScript "prepare-restic-source" ''
                   set -euo pipefail
@@ -146,7 +150,7 @@
           systemd.services.${unit job} = {
             serviceConfig = {
               RuntimeDirectoryMode = "0700";
-              StandardOutput = "append:${runtime}/backup.jsonl";
+              StandardOutput = "append:${summary}";
               StandardError = "null";
               PrivateTmp = lib.mkForce (consistency == "live");
             };
@@ -155,7 +159,7 @@
             postStart = ''
               set -euo pipefail
               ${lib.optionalString shared settings.validateView}
-              id=$(tail -1 ${runtime}/backup.jsonl | ${lib.getExe pkgs.jq} -er 'select(.message_type == "summary") | .snapshot_id')
+              id=$(tail -1 ${summary} | ${lib.getExe pkgs.jq} -er 'select(.message_type == "summary") | .snapshot_id')
               [[ $id =~ ^[0-9a-f]{64}$ ]]
               tags="complete,completedAt=$(date +%s)"
               ${lib.optionalString (shared || application) ''
