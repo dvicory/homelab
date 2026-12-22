@@ -137,6 +137,7 @@ let
     "root-esp-mirror"
     "prod-home-replacement"
     "prod-home-consumer-resilience"
+    "prod-home-media-boot"
     "host-telemetry-runtime"
     "monitoring-k3s-runtime"
     "monitoring-grafana-runtime"
@@ -380,34 +381,13 @@ let
       priority = [
         "identity-provision-runtime"
         "prod-home-consumer-resilience"
+        "prod-home-media-boot"
         "prod-home-replacement"
         "compute-network-policy-runtime"
         "compute-guest-upgrade"
       ];
       inherit nativeApplications;
     };
-
-  # Do not expose Rewind as a fleet package or as a replacement for local tests.
-  rewindFor =
-    vendor:
-    withSystem "x86_64-linux" (
-      { pkgs, ... }:
-      let
-        adapter = ../tests/_rewind-heartbeat.nix;
-        experiment = import adapter { inherit pkgs vendor; };
-        # Publish this vendor-specific closure only after the three unchanged
-        # tests and the negative control have passed on a trusted main runner.
-        qualified = pkgs.linkFarm "heartbeat-rewind-${vendor}" {
-          inherit adapter;
-          inherit (experiment) runtime;
-        };
-      in
-      {
-        qualified = artifactFor qualified;
-        tests = lib.mapAttrs (_: artifactFor) experiment.tests;
-        negative = artifactFor experiment.negative;
-      }
-    );
 
   artifactFor = package: {
     inherit (package) drvPath;
@@ -509,21 +489,6 @@ in
       ) "No capable hosted executor for: ${lib.concatStringsSep ", " uncovered}";
       lib.genAttrs (builtins.attrNames topology.runners) hostedPlanFor;
     hostedCiArtifacts = lib.genAttrs ciSystems hostedArtifactsFor;
-    hostedRewind = lib.genAttrs [ "amd" "intel" ] rewindFor;
-    hostedRuntime =
-      let
-        system = "x86_64-linux";
-        p = self.hostedCiArtifacts.${system};
-      in
-      {
-        inherit (p) source;
-        inherit (self.hostedCiPlan.${system}) priority;
-        checks = map (entry: {
-          inherit (entry) name requirements;
-          rewind = lib.elem entry.name heartbeatChecks;
-          artifact = p.checks.${entry.name};
-        }) p.inventory.runtime;
-      };
     ciBundles = lib.mapAttrs (
       system: jobs: withSystem system ({ pkgs, ... }: pkgs.linkFarm "ci-${system}" jobs)
     ) ciJobs;

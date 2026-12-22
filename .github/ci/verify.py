@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import sys
 from tempfile import TemporaryDirectory
@@ -21,12 +22,51 @@ def key(receipt):
     return tuple(receipt[field] for field in ("role", "system", "group", "check"))
 
 
+def shared_checks(inventory):
+    return {e["name"]: e["sharedPolicy"] for e in inventory["fast"] if e.get("sharedPolicy")}
+
+
+def executed(inventory, system):
+    return [e for e in inventory["fast"] if system == "x86_64-linux" or not e.get("sharedPolicy")]
+
+
+def record_checks(root, system):
+    inventory = json.loads((root / "check-inventory.json").read_bytes())
+    checks = [{"name": e["name"], "drvPath": e["drvPath"]} for e in executed(inventory, system)]
+    bindings = {}
+    for name in set(shared_checks(inventory).values()):
+        require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name), "invalid binding name")
+        bindings[name] = (root / "result" / name).read_text().strip()
+    (root / "executed-checks.json").write_text(json.dumps(checks))
+    (root / "bindings.json").write_text(json.dumps(bindings))
+
+
+def check_families(verified):
+    from report import check_family_reports
+
+    families = {}
+    targets = set()
+    for name, result in verified.items():
+        application = result["application"]
+        if "family" in application:
+            family = application["family"]
+            require(name == f"verify-kubernetes-api-{family}" and family not in families, "invalid API family")
+            targets.add((application["expectedImage"], application["expectedServerVersion"]))
+            families[family] = json.loads(result["report"])
+    require(len(targets) == 1, "Kubernetes families must exercise one declared image and version")
+    check_family_reports(families, *next(iter(targets)))
+
+
 def account(plan, inventories, receipts, reports, artifacts):
     require(set(plan) == SYSTEMS, "full CI requires all three planned platforms")
     require(set(inventories) == SYSTEMS, "full CI requires all three evaluated platform inventories")
     expected = {}
+    policies = shared_checks(inventories["x86_64-linux"])
+    digests = set()
+    verified = {}
     for system, platform in plan.items():
         inventory = inventories[system]
+        require(shared_checks(inventory) == policies, "inconsistent shared policy identities")
         lazy = {part: [{k: v for k, v in entry.items() if k != "drvPath"} for entry in entries]
                 for part, entries in inventory.items()}
         require(lazy == platform["inventory"], "evaluated inventory differs from planned registrations/capabilities")
@@ -39,7 +79,7 @@ def account(plan, inventories, receipts, reports, artifacts):
         groups = platform["groups"]
         require(len(groups) == len(set(groups)) and "checks" in groups, "missing/duplicate standard output group")
         for group in groups:
-            checks = inventory["fast"] if group == "checks" else []
+            checks = executed(inventory, system) if group == "checks" else []
             expected[("build", system, group, "")] = checks
         for entry in inventory["runtime"]:
             require(entry["hosted"] and entry["runtime"], "invalid hosted runtime classification")
@@ -91,14 +131,22 @@ def account(plan, inventories, receipts, reports, artifacts):
                 require(report_key in reports, "missing persisted native report")
                 require(hashlib.sha256(reports[report_key]).hexdigest() == receipt["reportSha256"],
                         "persisted report bytes differ from packaged checker acceptance")
+                verified[declared["name"]] = {"application": declared, "report": reports[report_key].decode()}
             else:
                 require(receipt["reportSha256"] == "", "unexpected native report acceptance")
         else:
             checks = [{"name": entry["name"], "drvPath": entry["drvPath"]} for entry in declared]
+            if identity[2] == "checks":
+                bindings = receipt.get("bindings", {})
+                require(set(bindings) == set(policies.values()), "missing or unexpected shared check binding")
+                require(all(re.fullmatch("[0-9a-f]{64}", v) for v in bindings.values()), "invalid policy digest")
+                digests.add(tuple(sorted(bindings.items())))
             require(receipt["checks"] == checks, "omitted/replaced check derivation execution")
             if identity[2] == "runtime":
                 require(result["drvPath"] == checks[0]["drvPath"], "runtime receipt built a replacement derivation")
     require(set(reports) == expected_reports, "missing/unexpected approved native report")
+    require(len(digests) == 1, "native policy inputs differ; x86 verification cannot cover other platforms")
+    return verified
 
 
 def load(root, run_id):
@@ -298,6 +346,8 @@ def self_test():
 if __name__ == "__main__":
     if sys.argv[1:] == ["--self-test"]:
         self_test()
+    elif sys.argv[1] == "--record-checks":
+        record_checks(Path(sys.argv[2]), sys.argv[3])
     else:
-        account(*load(Path(sys.argv[1]), os.environ["RUN_ID"]))
+        check_families(account(*load(Path(sys.argv[1]), os.environ["RUN_ID"])))
         print("all required platforms, output groups, runtime/native executions, bootstrap and checked report bytes accounted for")
