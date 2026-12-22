@@ -41,11 +41,11 @@ in
           echo '{"schemaVersion":2,"manifests":[{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"${digest}","size":'"$size"'}]}' > "$out/index.json"
         '';
         state = "identity/kanidm";
-        path = "/exports/identity";
+        path = kanidm.exportPath job;
         plan = preserve.compile {
           states.${state} = {
             source = {
-              inherit path;
+              path = "/exports/identity";
               export = "kanidm";
             };
             consistency = "application";
@@ -91,6 +91,7 @@ in
               pkgs.openssl
             ];
             systemd.tmpfiles.rules = [
+              "d /exports/identity 0700 root root -"
               "d ${retained.guestPath} ${retained.mode} ${toString retained.uid} ${toString retained.gid} -"
             ];
           };
@@ -161,7 +162,9 @@ in
                 )
                 assert "unexpected membership" in machine.fail("${kanidm.verify} /restore/bytes 2>&1")
                 machine.fail(f"{cli} rehearse ${state} daily {second['id']} changed --execute")
-                machine.fail(f"{cli} verify changed")
+                evidence = json.loads(machine.succeed("cat /receipts/changed.json"))
+                assert evidence["dataVerified"] and not evidence["applicationVerified"] and not evidence["success"]
+                machine.succeed(f"{cli} verify changed")
                 machine.fail(f"{cli} status")
 
             with subtest("native-only discovery, independent key and clean scratch"):

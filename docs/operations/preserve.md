@@ -64,9 +64,11 @@ zfs send "$snapshot" | zfs receive -u -o mountpoint=/restore/native \
 
 Check the received GUID and mount properties before inspecting files. Compare the historical contents, IDs, modes, links, ACLs, xattrs and sparse allocation. Child datasets are not included. The second pool shares administrative authority with the first; the source can destroy retained history in this fixture. It does not qualify as deletion-isolated.
 
+After a power loss, check `zfs holds -H "$snapshot"` for reader holds. Stop new captures first, identify the reader service and confirm its invocation is no longer running and its view is unmounted. Match the `reader-` suffix to the recorded systemd invocation ID for that snapshot. Only then release that exact hold with `zfs release "$tag" "$snapshot"`. If ownership is uncertain, leave it in place. Never release independent holds or replication bookmarks to unblock pruning.
+
 ### Kanidm export
 
-List Restic snapshots in `/vault` with the independent recovery key and tags `state=identity/kanidm,copy=daily,target=vault,consistency=application,complete`. Match the `version` tag to the pinned server and select the export time, not the transfer time. Restore the full ID with `:/exports/identity` into fresh scratch as above. Validate the entire gzip stream and JSON before using it. Never copy a running database as a substitute.
+List Restic snapshots in `/vault` with the independent recovery key and tags `state=identity/kanidm,copy=daily,target=vault,consistency=application,complete`. Match the `version` tag to the pinned server and select the export time, not the transfer time. Restore the full ID with the recorded copy-specific path `:/exports/identity/daily` into fresh scratch as above. Validate the entire gzip stream and JSON before using it. Never copy a running database as a substitute.
 
 Mount only the selected export read-only at `/backup.json.gz` inside an isolated same-version server with an empty private data volume. Use the original test domain, fresh TLS and no outbound network. Run `kanidmd database restore /backup.json.gz -c /server.toml`, then start the server without provisioning. Authenticate using the separately held fixture credential. Confirm Alice's display name and exact readers membership and the absence of the later Bob account. Successful extraction alone proves none of that.
 

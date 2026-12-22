@@ -143,27 +143,13 @@ fn save(mut file: File, record: &Value) -> Result<()> {
         .map_err(|_| "receipt write failed; inspect scratch")
 }
 
-fn check(
-    copy: &CopyPlan,
-    point: &Value,
-    dest: &Path,
-    receipt: &Value,
-    rehearsal: bool,
-) -> Result<()> {
+fn check(copy: &CopyPlan, point: &Value, dest: &Path, receipt: &Value, action: &str) -> Result<()> {
     if !fs::symlink_metadata(dest).is_ok_and(|m| m.is_dir()) || resolve(dest)? != dest {
         return Err("invalid recovered directory");
     }
-    let verify = |action| {
-        let answer = invoke(copy, action, Some(point), Some(dest), Some(receipt))?;
-        if answer["verified"] != true {
-            return Err("verification failed");
-        }
-        Ok(())
-    };
-    verify("verify")?;
-    if rehearsal && (copy.consistency == "application" || copy.operations.contains_key("rehearse"))
-    {
-        verify("rehearse")?;
+    let answer = invoke(copy, action, Some(point), Some(dest), Some(receipt))?;
+    if answer["verified"] != true {
+        return Err("verification failed");
     }
     Ok(())
 }
@@ -199,6 +185,7 @@ pub fn restore(
         return Err("incompatible or incomplete point");
     }
     let mut record = json!({"version":1,"state":copy.state,"copy":copy.copy,"target":copy.target,"backend":copy.backend,"producerVersion":copy.version,"point":point,"destination":dest,"rehearsal":rehearse});
+    record["recoveryScope"] = json!(copy.recovery_scope);
     if !execute {
         crate::public_point(&mut record["point"]);
         record["preflight"] = json!("operator checks only; native checks required at execution");
@@ -210,6 +197,10 @@ pub fn restore(
         .mode(0o600)
         .open(&path)
         .map_err(|_| "cannot reserve new receipt")?;
+    // Publish ownership before mutation. If interrupted, only this copy's
+    // rehearsal is unproven; the other copies keep their evidence.
+    record["startedAt"] = json!(now());
+    save(file, &record)?;
     let result = (|| {
         let (current, current_path) = locations(inv, name)?;
         if current != dest || current_path != path || !absent(&dest) {
@@ -221,14 +212,29 @@ pub fn restore(
         }
         record["receipt"] = restored["receipt"].clone();
         if rehearse {
-            check(copy, point, &dest, &record["receipt"], true)?;
+            let data = check(copy, point, &dest, &record["receipt"], "verify");
+            record["dataVerified"] = json!(data.is_ok());
+            data?;
+            if copy.operations.contains_key("rehearse") {
+                let application = check(copy, point, &dest, &record["receipt"], "rehearse");
+                record["applicationVerified"] = json!(application.is_ok());
+                application?;
+            }
             record["verified"] = json!(true);
         }
         Ok(())
     })();
     record["finishedAt"] = json!(now());
     record["success"] = json!(result.is_ok());
+    let temp = path.with_extension("finishing");
+    let file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&temp)
+        .map_err(|_| "cannot finish receipt")?;
     save(file, &record)?;
+    fs::rename(temp, &path).map_err(|_| "cannot publish receipt")?;
     result?;
     Ok(json!({"destination":dest,"receipt":path,"verified":rehearse,"point":id}))
 }
@@ -244,7 +250,8 @@ pub fn verify(inv: &Inventory, name: &str) -> Result<Value> {
         record["copy"].as_str().ok_or("missing copy")?,
     )?;
     if record["version"] != 1
-        || record["success"] != true
+        || (record["success"] != true && record["dataVerified"] != true)
+        || record["recoveryScope"] != copy.recovery_scope
         || record["destination"] != json!(dest)
         || record["target"] != copy.target
         || record["backend"] != copy.backend
@@ -253,8 +260,8 @@ pub fn verify(inv: &Inventory, name: &str) -> Result<Value> {
     {
         return Err("receipt incompatible with current plan");
     }
-    check(copy, &record["point"], &dest, &record["receipt"], false)?;
-    Ok(json!({"verified":true,"destination":dest}))
+    check(copy, &record["point"], &dest, &record["receipt"], "verify")?;
+    Ok(json!({"verified":true,"scope":"data","destination":dest}))
 }
 
 pub fn history(inv: &Inventory) -> Vec<Value> {
@@ -266,27 +273,24 @@ pub fn history(inv: &Inventory) -> Vec<Value> {
     else {
         return vec![];
     };
+    let scratch = inv.scratch.as_deref().and_then(|path| root(path).ok());
     entries
         .flatten()
         .filter(|entry| {
             entry.file_type().is_ok_and(|kind| kind.is_file())
                 && entry.path().extension().is_some_and(|ext| ext == "json")
         })
-        .map(|entry| {
+        .filter_map(|entry| {
             let path = entry.path();
-            let record = read_json(&path).unwrap_or(Value::Null);
+            let record = read_json(&path).ok()?;
             let name = path.file_stem().and_then(|s| s.to_str());
-            let expected = name.and_then(|n| inv.scratch.as_ref().map(|base| base.join(n)));
-            if record["version"] != 1
-                || record["destination"] != json!(expected)
-                || !record["finishedAt"].is_u64()
-            {
-                Value::Null
-            } else {
-                record
-            }
+            let expected = name.and_then(|n| scratch.as_ref().map(|base| base.join(n)));
+            (record["version"] == 1
+                && record["rehearsal"] == true
+                && record["destination"] == json!(expected)
+                && expected.is_some())
+            .then_some(record)
         })
-        .filter(|r| r.is_null() || r["rehearsal"] == true)
         .collect()
 }
 
@@ -297,24 +301,25 @@ pub fn add_history(row: &mut Value, copy: &CopyPlan, history: &[Value]) {
         if record["state"] != copy.state
             || record["copy"] != copy.copy
             || record["target"] != copy.target
+            || record["recoveryScope"] != copy.recovery_scope
             || record["backend"] != copy.backend
             || record["producerVersion"] != copy.version
         {
             continue;
         }
         let time = record["finishedAt"].as_u64();
-        if record["success"] == true
+        if time.is_some()
+            && record["success"] == true
             && record["verified"] == true
             && record["receipt"].is_object()
             && copy.compatible(&record["point"])
         {
             last_success = last_success.max(time);
         } else {
-            last_failure = last_failure.max(time);
+            last_failure = last_failure.max(time.or_else(|| record["startedAt"].as_u64()));
         }
     }
-    let due = (copy.rehearse_after > 0 && history.iter().any(Value::is_null))
-        || last_failure.is_some() && last_failure >= last_success
+    let due = last_failure.is_some() && last_failure >= last_success
         || (copy.rehearse_after > 0
             && last_success
                 .and_then(|t| now().checked_sub(t))

@@ -168,7 +168,12 @@
               ${lib.optionalString application ''
                 tags+=${lib.escapeShellArg ",version=${job.version}"}
               ''}
-              ${lib.getExe pkgs.restic} --no-cache tag --add "$tags" "$id" >/dev/null
+              ${lib.getExe pkgs.restic} --no-cache --retry-lock 90s tag --json --add "$tags" "$id" |
+                ${lib.getExe pkgs.jq} -es --arg id "$id" '
+                  any(.[]; .message_type == "changed" and .old_snapshot_id == $id and
+                    (.new_snapshot_id | test("^[0-9a-f]{64}$"))) and
+                  any(.[]; .message_type == "summary" and .changed_snapshots == 1)
+                ' >/dev/null
             '';
           };
         };

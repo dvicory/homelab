@@ -88,20 +88,28 @@ in
         ${verify} "$dest" >/dev/null
         echo '{"version":1,"verified":true}'
       '';
+      exportPath = job: "${job.source.path}/${job.copy}";
       bind =
         job:
         assert lib.assertMsg (
           job.source.export == "kanidm" && job.consistency == "application" && job.version == version
         ) "${job.state}/${job.copy}: require a Kanidm ${version} application export";
+        let
+          source = job.source // {
+            path = exportPath job;
+          };
+        in
         job
         // {
+          inherit source;
           settings = job.settings // {
-            prepare = "${prepare job} || exit 1";
+            prepare = "${prepare (job // { inherit source; })} || exit 1";
           };
         };
     in
     {
       inherit
+        exportPath
         image
         version
         validate

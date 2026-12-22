@@ -213,6 +213,7 @@ in
                 sh("touch /run/pause", cli + "backup ${state} local")
                 wait("test -e /run/held")
                 newer, = set(listing(src)) - {old}
+                assert old < newer
                 sh(f"zfs hold independent {newer}", f"zfs holds -H {newer} | grep reader-",
                    f"systemctl stop {reader}", "rm /run/pause /run/held")
                 machine.fail(f"mountpoint {view}", f"zfs holds -H {newer} | grep reader-")

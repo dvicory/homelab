@@ -63,6 +63,10 @@ let
         path = "/new/child";
         dataset = "lab/notes/child";
       };
+      "notes/incomplete" = {
+        source.path = "/inactive";
+        policy = "invalid";
+      };
     };
     policies = {
       archive.copies.daily = {
@@ -74,6 +78,11 @@ let
         maxAge = 3600;
       };
       drop.disposable = true;
+      invalid.copies.pending = {
+        target = "repository";
+        maxAge = -1;
+        timeout = -1;
+      };
     };
     targets = {
       repository = {
@@ -119,6 +128,7 @@ in
       assert production.source.path == "/new" && (builtins.head production.copies).backend == "zrepl";
       assert (index demo)."notes/test".mode == "disposable";
       assert (index demo)."notes/child".mode == "unresolved";
+      assert (index demo)."notes/incomplete".mode == "unresolved";
       assert production.mode == "planned" && production.policy == "replicate";
       pkgs.runCommand "preserve-inventory"
         {
@@ -134,6 +144,7 @@ in
           for file in "$household" "$example"; do
             preserve --inventory "$file" plan > plan.txt
             preserve --inventory "$file" --json plan > plan.json
+            preserve --inventory "$file" --json status > status.json
             jq -e --slurpfile declared "$file" '.states == $declared[0].states' plan.json
             jq -r '.states[] | "\(.state): \(.mode)"' plan.json | while read -r row; do
               grep -F -- "$row" plan.txt

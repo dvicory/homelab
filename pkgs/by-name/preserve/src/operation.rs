@@ -4,10 +4,60 @@ use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
 const LIMIT: usize = 1024 * 1024;
+static CANCELLED: AtomicBool = AtomicBool::new(false);
+
+pub fn handle_cancellation() {
+    extern "C" fn cancel(_: libc::c_int) {
+        CANCELLED.store(true, Ordering::Relaxed);
+    }
+    // Only set a flag in signal context. The normal wait path owns cleanup.
+    for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+        unsafe {
+            libc::signal(signal, cancel as *const () as libc::sighandler_t);
+        }
+    }
+}
+
+// The CLI runs one wrapper at a time. On Linux its orphaned grandchildren
+// belong to this thread even if they detached from the original process group.
+#[cfg(target_os = "linux")]
+fn reap_helpers() -> Result<()> {
+    let mut leaked = false;
+    loop {
+        let children = std::fs::read_to_string("/proc/thread-self/children")
+            .map_err(|_| "cannot account for operation children")?;
+        let Some(child) = children.split_whitespace().next() else {
+            break;
+        };
+        let pid: libc::pid_t = child.parse().map_err(|_| "invalid child id")?;
+        // Only this thread waits for these children. Until waitpid reaps a
+        // child its PID cannot be reused by an unrelated process.
+        unsafe {
+            match libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG) {
+                0 => {
+                    leaked = true;
+                    if libc::kill(pid, libc::SIGKILL) != 0
+                        || libc::waitpid(pid, std::ptr::null_mut(), 0) != pid
+                    {
+                        return Err("cannot reap operation child");
+                    }
+                }
+                -1 => return Err("cannot account for operation child"),
+                _ => (),
+            }
+        }
+    }
+    if leaked {
+        Err("operation left a running helper")
+    } else {
+        Ok(())
+    }
+}
 
 pub fn invoke(
     copy: &CopyPlan,
@@ -16,6 +66,9 @@ pub fn invoke(
     destination: Option<&Path>,
     receipt: Option<&Value>,
 ) -> Result<Value> {
+    if CANCELLED.load(Ordering::Relaxed) {
+        return Err("operation cancelled");
+    }
     let executable = copy
         .operations
         .get(operation)
@@ -30,6 +83,10 @@ pub fn invoke(
     let data = serde_json::to_vec(&request).map_err(|_| "cannot encode operation")?;
     if data.len() > LIMIT {
         return Err("operation input too large");
+    }
+    #[cfg(target_os = "linux")]
+    if unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) } != 0 {
+        return Err("cannot supervise operation descendants");
     }
     // Never forward native logs or untrusted diagnostic text to the operator.
     let mut child = Command::new(executable)
@@ -50,6 +107,9 @@ pub fn invoke(
     });
     let start = Instant::now();
     let outcome = loop {
+        if CANCELLED.load(Ordering::Relaxed) {
+            break Err("operation cancelled");
+        }
         match child.try_wait() {
             Ok(Some(status)) if status.success() => break Ok(()),
             Ok(None) if start.elapsed() < Duration::from_secs(copy.timeout) => {
@@ -62,6 +122,8 @@ pub fn invoke(
     // Close inherited pipes held by helpers even if the leader already exited.
     let _ = child.kill();
     let _ = child.wait();
+    #[cfg(target_os = "linux")]
+    reap_helpers()?;
     outcome?;
     while !input.is_finished() || !output.is_finished() {
         if start.elapsed() >= Duration::from_secs(copy.timeout) {

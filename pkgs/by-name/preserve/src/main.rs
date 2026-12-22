@@ -39,6 +39,7 @@ struct CopyPlan {
     backend: String,
     target: String,
     domain: String,
+    recovery_scope: String,
     consistency: String,
     version: String,
     max_age: u64,
@@ -168,6 +169,9 @@ impl CopyPlan {
     }
     fn report(&self, status: bool, history: &[Value]) -> Value {
         let mut row = json!({"state":self.state,"copy":self.copy,"target":self.target,"domain":self.domain,"backend":self.backend,"status":"unavailable","points":[]});
+        if status {
+            recovery::add_history(&mut row, self, history);
+        }
         let Ok(mut observation) = self.observe(status) else {
             return row;
         };
@@ -197,9 +201,6 @@ impl CopyPlan {
         row["age"] = json!(age);
         row["maxAge"] = json!(self.max_age);
         row["points"] = points;
-        if status {
-            recovery::add_history(&mut row, self, history);
-        }
         row
     }
 }
@@ -290,6 +291,7 @@ fn execute(mut args: Vec<String>, json_output: bool) -> Result<()> {
                 for copy in &state.copies {
                     let row = copy.report(status, &history);
                     success &= row["status"] != "unavailable"
+                        && row["status"] != "failed"
                         && (!status || (row["status"] == "ok" && row["rehearsal"]["due"] != true));
                     rows.push(row);
                 }
@@ -328,6 +330,7 @@ fn execute(mut args: Vec<String>, json_output: bool) -> Result<()> {
 }
 
 fn main() {
+    operation::handle_cancellation();
     let mut args: Vec<_> = std::env::args().skip(1).collect();
     if args == ["--help"] {
         println!("{USAGE}");
