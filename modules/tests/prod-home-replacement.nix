@@ -489,6 +489,16 @@
         };
         legacyPackages.prod-home-consumer-resilience-test = consumerTest;
         checks.prod-home-replacement = replacementTest // {
+          # A substituted test can leave even expensive build inputs unrealized.
+          hostedCacheRoots =
+            let
+              incus = hostConfig.virtualisation.incus.package;
+            in
+            [
+              computeGuest.go
+              incus.client
+            ]
+            ++ map (output: incus.${output}) incus.outputs;
           meta = replacementTest.meta // {
             hestia.group = "${system}-prod-home-replacement";
             schedulingPriority = 3;

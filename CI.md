@@ -305,6 +305,41 @@ nix build --no-link -L ".#checks.$system.\"files/CI.md\""
 nix build --no-link -L ".#checks.$system.\"files/README.md\""
 ```
 
+## Configure the optional R2 binary cache
+
+Leave `R2_CACHE` unset to retain the current cache. To switch publication:
+
+1. Create a dedicated Cloudflare R2 Standard bucket with a public HTTPS
+   custom domain. Allow anonymous reads only. Upload `nix-cache-info`
+   containing `StoreDir: /nix/store` and a newline. Check it with
+   `curl -fsS https://HOST/nix-cache-info`. Avoid caching 404s. Do not
+   expire archives independently of their metadata. Monitor storage
+   and requests; this cache has no automatic garbage collector.
+2. Restrict the GitHub environment `r2-publish` to the protected `main`
+   branch only, not tags. Set its secrets `R2_ACCESS_KEY_ID` and
+   `R2_SECRET_ACCESS_KEY` to the S3 credentials of an Object Read & Write
+   token scoped to this bucket only.
+3. In a private directory outside the checkout on a trusted machine:
+
+   ```sh
+   umask 077
+   nix key generate-secret --key-name homelab-r2-1 > r2.key
+   nix key convert-secret-to-public < r2.key
+   ```
+
+   Set only the environment secret `R2_SIGNING_KEY` to the contents of
+   `r2.key`. Never put private keys in Nix settings or repository variables.
+4. Unset the repository Actions variable `CACHIX_CACHE`. Set `R2_CACHE`
+   to one JSON object with public values:
+   `{"host":"cache.example.org","key":"homelab-r2-1:BASE64","account":"ACCOUNT_ID","bucket":"BUCKET_NAME"}`.
+   Use the printed public key and the account's 32-character hex ID.
+
+Only protected main pushes publish: small runtime results, explicitly
+declared `hostedCacheRoots`, realized Darwin evaluation inputs and
+qualified Rewind dependencies. These closures are public. Verify a clean
+runner can substitute signed results before relying on the cache.
+To roll back, unset `R2_CACHE`, revoke the token and restore `CACHIX_CACHE`.
+
 ## Deliver helper images
 
 After an explicitly approved producer merge, wait for the ordinary main

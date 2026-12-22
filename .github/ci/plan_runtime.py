@@ -10,7 +10,7 @@ from urllib.parse import quote
 
 from evidence import load, lookup
 
-CACHE = 'https://dvicory-homelab.cachix.org'
+CACHE = os.environ.get('HOMELAB_BINARY_CACHE', 'https://dvicory-homelab.cachix.org')
 
 
 def nix(*args):
@@ -20,9 +20,8 @@ def nix(*args):
 def substitute(entry):
     artifact = entry['artifact']
     paths = list(artifact['outputs'].values())
-    # Verify the root on Homelab Cachix, then let Nix resolve its references
-    # across the configured signed stores. A Cachix-only copy can miss e.g.
-    # Bash from cache.nixos.org even when the VM result is available.
+    # Check the publishing store's signature first. References may come
+    # from other trusted stores, so resolve the closure via Nix.
     if not paths or subprocess.run(['nix', 'store', 'verify', '--store', CACHE, '--no-contents',
                                     '--sigs-needed', '1', *paths]).returncode:
         return None

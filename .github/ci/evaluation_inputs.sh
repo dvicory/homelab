@@ -19,7 +19,7 @@ if [[ $1 == prefetch ]]; then
   for path in "${paths[@]}"; do
     [[ $path =~ $store_path && $path != *.drv ]] || exit 1
   done
-  nix copy --from https://dvicory-homelab.cachix.org --option require-sigs true "${paths[@]}" ||
+  nix copy --from "${HOMELAB_BINARY_CACHE:-https://dvicory-homelab.cachix.org}" --option require-sigs true "${paths[@]}" ||
     echo "Missing signed evaluation inputs; unresolved checks will run natively."
   exit 0
 fi
