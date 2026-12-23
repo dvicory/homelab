@@ -442,6 +442,14 @@ in
           passthru.hostedPortable = builtins.hashString "sha256" (builtins.toJSON recipe);
         } recipe.script
       ) config.portableChecks;
+      config.portableChecks.ci-verification = {
+        tools = [ "python3" ];
+        script = ''
+          python3 -B ${../../.github/ci}/test_ci.py
+          touch "$out"
+        '';
+      };
+      config.verificationRequirements = lib.mapAttrs (_: _: "portable") config.portableChecks;
       options.verificationRequirements = lib.mkOption {
         type = lib.types.attrsOf (
           lib.types.enum [

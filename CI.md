@@ -320,10 +320,12 @@ assigns runners and transfers evidence. [The verifier](.github/ci/verify.py)
 reconciles build receipts, cross-platform input digests and the combined
 Kubernetes report against the declared image and server version.
 
+Run `python3 -B .github/ci/test_ci.py` locally to exercise planning,
+reuse and the final verifier without a GitHub runner or network access.
 In `.github/ci`, `evidence.py` selects independent runs. `plan_outputs.py`
-resolves individual outputs and applications. `plan_runtime.py` schedules
-runtime checks and compares the combined batches with the independent
-inventory. `rewind.sh` selects or qualifies a driver. `nix_timing.py`
+resolves outputs and records builds. Each [runtime lane](.github/workflows/runtime.yml)
+uses `plan_runtime.py` to dispatch misses. Required CI compares the original
+batches with the independent inventory. `rewind.sh` selects or qualifies a driver. `nix_timing.py`
 records build times and import-from-derivation inputs. `evaluation_inputs.sh`
 transfers unresolved Darwin recipes and sources from ARM Linux. A Mac
 evaluates them itself if the graph cannot be prepared, and builds misses.

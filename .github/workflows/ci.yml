@@ -115,28 +115,7 @@ jobs:
         env:
           CACHIX_CACHE: ${{ vars.CACHIX_CACHE }}
           R2_CACHE: ${{ vars.R2_CACHE }}
-        run: |
-          set -euo pipefail
-          case "${CACHIX_CACHE:-}" in
-            ""|dvicory-homelab) ;;
-            *) printf '%s\n' 'Unsupported CACHIX_CACHE; expected dvicory-homelab or empty.' >&2; exit 1 ;;
-          esac
-          {
-            printf 'NIX_CONFIG<<EOF\n%s\n' "${NIX_CONFIG:-}"
-            nix eval --raw --file modules/nix/caches.nix --apply '
-              module:
-              let settings = module.flake.modules.generic.nix-common.nix.settings;
-              in "extra-substituters = ${builtins.concatStringsSep " " settings.extra-substituters}\n"
-                + "extra-trusted-public-keys = ${builtins.concatStringsSep " " settings.extra-trusted-public-keys}\n"
-            '
-            if [ -n "$R2_CACHE" ]; then
-              bash .github/ci/r2.sh configure
-            fi
-            printf 'EOF\n'
-            if [ -n "$R2_CACHE" ]; then
-              printf 'HOMELAB_BINARY_CACHE=https://%s\n' "$(jq -er .host <<< "$R2_CACHE")"
-            fi
-          } >> "$GITHUB_ENV"
+        run: bash .github/ci/worker.sh
       - &sample-runner
         name: Identify the current Docker environment
         if: &sample-condition env.PROOF_DIGEST != '' && runner.os == 'Linux' && runner.arch == 'X64' && github.job != 'build'
@@ -363,18 +342,6 @@ jobs:
         with:
           egress-policy: audit
 
-      - name: Enable available KVM acceleration
-        if: runner.os == 'Linux'
-        env:
-          REQUIRE_KVM: ${{ matrix.requirements.kvm || false }}
-        run: |
-          if [ -c /dev/kvm ]; then
-            sudo chmod a+rw /dev/kvm
-          elif [ "$REQUIRE_KVM" = true ]; then
-            echo 'This check requires a native KVM runner' >&2
-            exit 1
-          fi
-
       - *checkout
       - *download-proof
       - *sample-runner
@@ -398,30 +365,19 @@ jobs:
             build-dir = /nix/build
             sandbox = relaxed
           github_access_token: ${{ github.token }}
-
-      - name: Enable required container builder capabilities
-        if: runner.os == 'Linux' && matrix.requirements.uidRange
-        env:
-          REQUIRE_CGROUPS: ${{ matrix.requirements.cgroups }}
-        run: |
-          set -euo pipefail
-          if [ "$REQUIRE_CGROUPS" = true ]; then
-            test -f /sys/fs/cgroup/cgroup.controllers
-          fi
-          # These settings apply only to this disposable native container lane.
-          printf '%s\n' \
-            'auto-allocate-uids = true' \
-            'extra-system-features = uid-range' \
-            'extra-experimental-features = auto-allocate-uids cgroups' \
-            | sudo tee -a /etc/nix/nix.conf
-          sudo systemctl restart nix-daemon.service
-
       - name: Install Nix on macOS
         if: runner.os == 'macOS'
         uses: cachix/install-nix-action@448cde739abec1eaf0646249e3d25bb8d9bc7702 # v31.11.2
         with:
           github_access_token: ${{ github.token }}
-      - *shared-public-caches
+      - name: Configure caches and builder capabilities
+        env:
+          CACHIX_CACHE: ${{ vars.CACHIX_CACHE }}
+          R2_CACHE: ${{ vars.R2_CACHE }}
+          REQUIRE_KVM: ${{ matrix.requirements.kvm || false }}
+          REQUIRE_UID_RANGE: ${{ matrix.requirements.uidRange || false }}
+          REQUIRE_CGROUPS: ${{ matrix.requirements.cgroups || false }}
+        run: bash .github/ci/worker.sh
 
       # System builds and VM checks can fetch multi-GiB images. Hestia v3
       # buffers whole NARs in RAM; use durable/upstream caches for these groups.
@@ -451,11 +407,6 @@ jobs:
         with:
           name: ${{ env.DARWIN_ARCHIVE }}
           path: ${{ runner.temp }}
-      - name: Select a qualified driver on this runner
-        if: github.event_name == 'pull_request' && matrix.group == 'runtime' && matrix.vendors
-        env:
-          VENDORS: ${{ toJSON(matrix.vendors) }}
-        run: bash .github/ci/rewind.sh select
       - name: Build
         id: execute
         env:
@@ -468,25 +419,14 @@ jobs:
         run: |
           set -euo pipefail
           # Restrict import-from-derivation as well as the final check build.
-          if [[ "$FRESH_RUNTIME" == true || ( "$GITHUB_EVENT_NAME" == schedule && ( "$GROUP" == runtime || "$GROUP" == checks ) ) ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == schedule && ( "$GROUP" == runtime || "$GROUP" == checks ) ]]; then
             export NIX_CONFIG="${NIX_CONFIG:-}"$'\nsubstituters = https://cache.nixos.org'
           fi
           if [ -n "$GRAPH_DIGEST" ]; then
             test "$SYSTEM" = aarch64-darwin
             bash .github/ci/evaluation_inputs.sh import
           fi
-          if [[ "$GROUP" != checks && "$GROUP" != runtime ]]; then
-            exec python3 .github/ci/plan_outputs.py
-          fi
-          build_args=(--keep-going)
-          if [ "$GROUP" = runtime ]; then
-            # One runtime suite on this runner, never competing test heaps.
-            build_args+=(--max-jobs 1)
-            if [[ "$FRESH_RUNTIME" == true ]]; then
-              build_args+=(--option substituters https://cache.nixos.org)
-            fi
-          fi
-          # Release the evaluation heap before any build/VM starts (PR #64).
+          # Release the evaluation heap before any build/VM starts.
           if [ "$GROUP" = checks ] && [ -z "$CHECK" ]; then
             if [ -s "$RUNNER_TEMP/check-projection.json" ]; then
               echo 'Using the current Darwin check graph from ARM Linux.'
@@ -513,24 +453,8 @@ jobs:
             fi
             jq -c .inventory "$RUNNER_TEMP/check-projection.json" > "$RUNNER_TEMP/check-inventory.json"
             cat "$RUNNER_TEMP/check-inventory.json"
-            exec python3 .github/ci/plan_outputs.py
           fi
-          check_attr=$(jq -rn --arg check "$CHECK" '$check | @json')
-          if [ -n "${REWIND_VENDOR:-}" ]; then
-            nix eval --json ".#hostedRewind.$REWIND_VENDOR.tests.$check_attr" > "$RUNNER_TEMP/artifact.json"
-          else
-            nix eval --json ".#hostedCiArtifacts.$SYSTEM.checks.$check_attr" > "$RUNNER_TEMP/artifact.json"
-          fi
-          jq -n --arg system "$SYSTEM" --arg group "$GROUP" --arg check "$CHECK" \
-            --slurpfile artifact "$RUNNER_TEMP/artifact.json" \
-            '{role: "build", system: $system, group: $group, check: $check, artifact: $artifact[0]}' \
-            > "$RUNNER_TEMP/ci-artifact.json"
-          if [ -n "${PROOF_DIGEST:-}" ]; then
-            python3 .github/ci/verify.py --reuse-build "$RUNNER_TEMP"
-            if [ -s "$RUNNER_TEMP/ci-receipt.json" ]; then exit 0; fi
-          fi
-          drv=$(jq -er .drvPath "$RUNNER_TEMP/artifact.json")
-          python3 .github/ci/nix_timing.py nix build -L --out-link "$RUNNER_TEMP/result" --json "${build_args[@]}" "$drv^*" > "$RUNNER_TEMP/build.json"
+          python3 .github/ci/plan_outputs.py
       - *record-failure
       - *upload-failure
 
@@ -545,32 +469,12 @@ jobs:
             ${{ runner.temp }}/evaluation-paths
           if-no-files-found: error
 
-      - name: Record successful declared build execution
-        env:
-          SYSTEM: ${{ matrix.system }}
-          GROUP: ${{ matrix.group }}
-          CHECK: ${{ matrix.check }}
-          FRESH_RUNTIME: ${{ matrix.fresh || false }}
-        run: |
-          set -euo pipefail
-          if [[ -s "$RUNNER_TEMP/ci-receipt.json" || -s "$RUNNER_TEMP/groups.json" ]]; then exit 0; fi
-          jq -n --arg system "$SYSTEM" --arg group "$GROUP" --arg check "$CHECK" \
-            --arg vendor "${REWIND_VENDOR:-}" \
-            --argjson fresh "$FRESH_RUNTIME" \
-            --slurpfile build "$RUNNER_TEMP/build.json" \
-            '{role: "build", system: $system, group: $group, check: $check, build: $build[0],
-              checks: [{name: $check, drvPath: $build[0][0].drvPath}], vendor: $vendor, fresh: $fresh}' \
-            > "$RUNNER_TEMP/ci-receipt.json"
-
       - name: Upload successful build receipt
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ci-receipt-${{ matrix.system }}-${{ matrix.group }}-${{ matrix.artifact || 'group' }}-${{ github.run_id }}
           overwrite: true
-          path: |
-            ${{ runner.temp }}/ci-receipt.json
-            ${{ runner.temp }}/ci-artifact.json
-            ${{ runner.temp }}/groups.json
+          path: ${{ runner.temp }}/groups.json
           if-no-files-found: error
 
       - name: Prepare approved R2 roots
@@ -664,112 +568,20 @@ jobs:
           path: ${{ runner.temp }}/groups.json
           if-no-files-found: error
 
-  # Actions waits for an entire matrix before releasing dependants. Give
-  # each resolver its own fan-out; the suffix is a worker slot, not a test.
-  runtime-resolve-0: &runtime-resolver
+  # Each lane dispatches its own misses, without a workflow-wide barrier.
+  runtime:
     needs: plan
-    env: *evidence
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
-    outputs:
-      matrix: ${{ steps.runtime.outputs.matrix }}
-      dispatch: ${{ steps.runtime.outputs.dispatch }}
-    steps:
-      - *checkout
-      - *download-proof
-      - *sample-runner
-      - *share-runner
-      - *install-nix
-      - *shared-public-caches
-      - name: Verify main receipts and signed substitutes
-        id: runtime
-        # Extra Nix batches wrap around the five worker slots.
-        run: python3 .github/ci/plan_runtime.py --resolve "${GITHUB_JOB##*-}" 5
-      - name: Save evaluated runtime batch
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: runtime-batch-${{ github.run_id }}-${{ github.job }}
-          path: ${{ runner.temp }}/batch.json
-          overwrite: true
-          if-no-files-found: error
-
-  runtime-resolve-1: *runtime-resolver
-  runtime-resolve-2: *runtime-resolver
-  runtime-resolve-3: *runtime-resolver
-  runtime-resolve-4: *runtime-resolver
-
-  runtime-plan:
-    needs: [inventory, runtime-resolve-0, runtime-resolve-1, runtime-resolve-2, runtime-resolve-3, runtime-resolve-4]
-    name: Check runtime coverage
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
-    steps:
-      - *checkout
-      - *required-plan
-      - name: Collect resolved batches
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: runtime-batch-${{ github.run_id }}-*
-          path: ${{ runner.temp }}/batches
-      - name: Require the full inventory in parallel with execution
-        run: python3 .github/ci/plan_runtime.py --join
-      - name: Upload actual substituted outputs and remaining declarations
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: runtime-plan-${{ github.run_id }}
-          path: ${{ runner.temp }}/runtime-plan.json
-          overwrite: true
-          if-no-files-found: error
-
-  runtime-build-0:
-    needs: [plan, runtime-resolve-0]
-    if: needs.runtime-resolve-0.outputs.dispatch == 'true'
-    name: &runtime-name ${{ matrix.check }} (${{ matrix.system }})
-    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.runtime-resolve-0.outputs.matrix) }}
-    steps: *build-steps
-
-  runtime-build-1:
-    needs: [plan, runtime-resolve-1]
-    if: needs.runtime-resolve-1.outputs.dispatch == 'true'
-    name: *runtime-name
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.runtime-resolve-1.outputs.matrix) }}
-    steps: *build-steps
-
-  runtime-build-2:
-    needs: [plan, runtime-resolve-2]
-    if: needs.runtime-resolve-2.outputs.dispatch == 'true'
-    name: *runtime-name
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.runtime-resolve-2.outputs.matrix) }}
-    steps: *build-steps
-
-  runtime-build-3:
-    needs: [plan, runtime-resolve-3]
-    if: needs.runtime-resolve-3.outputs.dispatch == 'true'
-    name: *runtime-name
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.runtime-resolve-3.outputs.matrix) }}
-    steps: *build-steps
-
-  runtime-build-4:
-    needs: [plan, runtime-resolve-4]
-    if: needs.runtime-resolve-4.outputs.dispatch == 'true'
-    name: *runtime-name
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.runtime-resolve-4.outputs.matrix) }}
-    steps: *build-steps
+      matrix:
+        lane: [0, 1, 2, 3, 4]
+    uses: ./.github/workflows/runtime.yml
+    with:
+      lane: ${{ matrix.lane }}
+      workers: ${{ strategy.job-total }}
+      digest: ${{ needs.plan.outputs.digest }}
+      archive: ${{ needs.plan.outputs.archive }}
 
   rewind:
     name: Qualify heartbeat driver
@@ -1091,17 +903,7 @@ jobs:
       - plan
       - inventory
       - coverage
-      - runtime-plan
-      - runtime-resolve-0
-      - runtime-resolve-1
-      - runtime-resolve-2
-      - runtime-resolve-3
-      - runtime-resolve-4
-      - runtime-build-0
-      - runtime-build-1
-      - runtime-build-2
-      - runtime-build-3
-      - runtime-build-4
+      - runtime
       - linux-checks
       - linux-outputs
       - bootstrap-darwin-builder
@@ -1124,18 +926,13 @@ jobs:
           [[ -z "$SYSTEM" || "$SYSTEM" = all ]]
           jq -e --arg event "$GITHUB_EVENT_NAME" '
             . as $jobs | to_entries | all(.[];
-              if (.key | startswith("runtime-build-")) and $event == "pull_request" then
-                $jobs[.key | sub("^runtime-build-"; "runtime-resolve-")].outputs.dispatch as $dispatch |
-                ($dispatch == "true" and .value.result == "success") or
-                ($dispatch == "false" and .value.result == "skipped")
-              else
-              .value.result == (if (((.key | startswith("runtime-")) or .key == "linux-checks" or .key == "linux-outputs" or .key == "coverage")
+              .value.result == (if ((.key == "runtime" or .key == "linux-checks" or .key == "linux-outputs" or .key == "coverage")
                   and $event != "pull_request")
                 or (.key == "darwin-build" and $jobs["bootstrap-darwin-builder"].outputs.dispatch != "true")
                 or (.key == "bootstrap-darwin-builder" and ($jobs.plan.outputs.topology | fromjson | .darwin | not))
                 or (.key == "build" and $jobs.inventory.outputs.build == "false")
                 or (.key == "native-applications" and $jobs.inventory.outputs.native == "false")
-                then "skipped" else "success" end) end)' <<< "$RESULTS"
+                then "skipped" else "success" end))' <<< "$RESULTS"
       - *checkout
       - name: Verify exact main CI source facts
         if: github.repository == 'dvicory/homelab' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.sha == github.workflow_sha
@@ -1149,12 +946,12 @@ jobs:
         with:
           pattern: executor-*-${{ needs.inventory.outputs.executor_attempt }}
           path: ${{ runner.temp }}/runners
-      - name: Download runtime substitutions
+      - name: Download independently evaluated runtime batches
         if: github.event_name == 'pull_request'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: runtime-plan-${{ github.run_id }}
-          path: ${{ runner.temp }}/runtime
+          pattern: runtime-batch-${{ github.run_id }}-*
+          path: ${{ runner.temp }}/batches
       - *required-plan
       - name: Download evaluated platform inventories
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
