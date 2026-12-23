@@ -84,17 +84,20 @@ def join(platform, batches):
     return dict(checks=entries, inventory=inventory), rows
 
 
-def batches(lane, workers):
-    # Bound each Nix heap independently of worker count. Discover the
-    # number of batches in the first evaluation, not a separate flake pass.
+def read_batch(index):
+    # Count and evaluate in the same flake pass, forcing only this batch.
+    return nix('eval', '--json', '.#hostedRuntime', '--apply',
+               'p: { count = builtins.length (builtins.attrNames p.batches); '
+               f'entries = p.batches."{index}" or []; }}')
+
+
+def batches(lane, workers, read=read_batch):
     if not 0 <= lane < workers:
         raise ValueError('invalid runtime worker')
-    first = nix('eval', '--json', '.#hostedRuntime', '--apply',
-                'p: { count = builtins.length (builtins.attrNames p.batches); '
-                f'entries = p.batches."{lane}" or []; }}')
+    first = read(lane)
     yield first['entries']
     for batch in range(lane + workers, first['count'], workers):
-        yield nix('eval', '--json', f'.#hostedRuntime.batches.{batch}')
+        yield read(batch)['entries']
 
 
 if __name__ == '__main__':

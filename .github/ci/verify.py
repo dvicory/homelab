@@ -430,7 +430,7 @@ def coverage_summary(base, current):
 def self_test():
     from evidence import lookup
     from plan_outputs import darwin_plan, partition, resolve_groups
-    from plan_runtime import join, resolve
+    from plan_runtime import batches, join, resolve
 
     # One runnable accounting check; real report semantics belong to the packaged app.
     def build(name):
@@ -573,6 +573,14 @@ def self_test():
     builder = artifacts[-1]
     darwin, rows = darwin_plan(groups(mac), {"inventory": inventories[mac]}, builder, history)
     assert not rows and builder in darwin["artifacts"]
+    # Every registration must reach one lane, even as the fleet grows
+    # past the worker budget or shrinks below it.
+    for count in (0, 2, 5, 13):
+        parts = [{"count": count, "entries": [i] if i < count else []}
+                 for i in range(max(count, 5))]
+        for lane in range(5):
+            assigned = [i for batch in batches(lane, 5, parts.__getitem__) for i in batch]
+            assert assigned == [i for i in range(count) if i % 5 == lane]
     registration = inventories[x86]["runtime"][0]
     candidate = dict(index=0, name=entry["name"], artifact=entry["artifact"], inventory=registration,
                      requirements=registration["requirements"])
