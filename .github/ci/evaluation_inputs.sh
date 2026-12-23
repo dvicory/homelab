@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Signed import-from-derivation inputs are fetch hints, never test evidence.
 set -euo pipefail
-work=$RUNNER_TEMP/darwin-checks
+work=$RUNNER_TEMP/darwin-graph
 mkdir -p "$work"
 store_path='^/nix/store/[0-9abcdfghijklmnpqrsvwxyz]{32}-[A-Za-z0-9+._?=-]{1,211}$'
 
 native() {
-  echo 'Evaluate checks on macOS: no usable cached Darwin evaluation inputs.'
+  echo 'No transferable Darwin graph; evaluate unresolved builds on macOS.'
   exit 0
 }
 
@@ -24,16 +24,32 @@ if [[ $1 == prefetch ]]; then
   exit 0
 fi
 
+if [[ $1 == import ]]; then
+  echo "$GRAPH_DIGEST  $RUNNER_TEMP/darwin.tar" | shasum -a 256 -c -
+  tar -xf "$RUNNER_TEMP/darwin.tar" -C "$work"
+  jq -e --arg rev "$GITHUB_SHA" '.source.revision == $rev' "$work/projection.json"
+  jq -c --arg group "$GROUP" '.batches[$group] // empty' "$work/projection.json" > "$work/batch.json"
+  [[ -s $work/batch.json ]] || native
+  jq -er '.paths[]' "$work/batch.json" |
+    nix copy --stdin --from "file://$work/graph" --option require-sigs true
+  if [[ $GROUP == checks ]]; then
+    jq -e '{artifact: .members.checks[""], inventory}' "$work/batch.json" > "$RUNNER_TEMP/check-projection.json"
+  else
+    jq -e .members "$work/batch.json" > "$RUNNER_TEMP/output-projection.json"
+  fi
+  exit 0
+fi
+
 [[ $1 == transfer ]]
 test -s "$RUNNER_TEMP/projection.json" || exit 0
 mv "$RUNNER_TEMP/projection.json" "$work/projection.json"
 jq -e --arg rev "$GITHUB_SHA" '.source.revision == $rev' "$work/projection.json" || native
-drv=$(jq -er .artifact.drvPath "$work/projection.json") || native
-[[ $drv =~ $store_path && $drv == *.drv ]] || native
+jq -er '.batches[].paths[]' "$work/projection.json" | sort -u > "$work/paths"
+while IFS= read -r drv; do
+  [[ $drv =~ $store_path && $drv == *.drv ]] || exit 1
+done < "$work/paths"
 # Even signed evaluator inputs must not travel as unsigned graph members.
-nix path-info --recursive --json "$drv" | jq -e 'length > 0 and all(.[]; .ca != null)' >/dev/null || native
-nix copy --to "file://$work/graph?compression=zstd" "$drv" || native
-# Only the current derivation and its sources travel to this run's macOS job.
-# The native worker uses normal Nix content-address and signature checks.
-tar -C "$work" -cf "$RUNNER_TEMP/checks.tar" projection.json graph
-echo "digest=$(sha256sum "$RUNNER_TEMP/checks.tar" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+nix path-info --recursive --json --stdin < "$work/paths" | jq -e 'length > 0 and all(.[]; .ca != null)' >/dev/null || native
+nix copy --to "file://$work/graph?compression=zstd" --stdin < "$work/paths" || native
+tar -C "$work" -cf "$RUNNER_TEMP/darwin.tar" projection.json graph
+echo "digest=$(sha256sum "$RUNNER_TEMP/darwin.tar" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"

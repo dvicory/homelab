@@ -54,8 +54,14 @@ def _trusted(run, now):
 
 
 def _artifacts(name):
-    return {item['workflow_run']['id']: item for item in _pages(f'artifacts?name={name}', 'artifacts')
-            if item['name'] == name and not item['expired'] and item.get('workflow_run')}
+    by_run = {}
+    for item in _pages(f'artifacts?name={name}', 'artifacts'):
+        if item['name'] == name and not item['expired'] and item.get('workflow_run'):
+            rid = item['workflow_run']['id']
+            if rid in by_run:
+                raise ValueError('ambiguous history artifact')
+            by_run[rid] = item
+    return by_run
 
 
 def _archive(item):
@@ -74,6 +80,10 @@ def _proof(run, item, data):
     if (proof['run'], proof['source'], proof['event']) != (str(run['id']), run['head_sha'], run['event']):
         raise ValueError('wrong main proof origin')
     if run['conclusion'] == 'failure':
+        # Release or qualification can fail after Required CI wrote a
+        # success. That run supplies neither a pass nor a failed recipe.
+        if 'failed' not in proof:
+            return None
         if not isinstance(proof['failed'], list) or not proof['failed']:
             raise ValueError('missing failed declarations')
     elif ('failed' in proof or not isinstance(proof['plan'], dict) or not proof['plan']
@@ -119,6 +129,8 @@ def _history(tree, now, pack=None):
             item = items[rid]
             data = cached.pop(rid) if rid in cached else pending.pop(rid).result()
             proof = _proof(trusted[rid], item, data)
+            if proof is None:
+                continue
             if pack is not None:
                 (pack / f"{item['id']}.zip").write_bytes(data)
             yield proof
@@ -258,6 +270,7 @@ def _self_test():
                    dict(artifact=artifact | dict(drvPath='/nix/store/c-vm.drv'))):
         assert not lookup(proofs, declaration | change)
     assert not _select([good | dict(created=now - HISTORY)], base, now)
+    assert _proof(run | dict(conclusion='failure'), item, data) is None
     failure = dict(run='123', event='push', source=run['head_sha'], failed=[declaration, native])
     failed = _proof(run | dict(conclusion='failure'), *packed(failure))
     assert lookup(_select([failed | dict(failed=[native]), good], base, now), declaration)

@@ -266,28 +266,51 @@ jobs:
       - name: Select unresolved Darwin builds
         id: darwin
         run: python3 .github/ci/plan_outputs.py --darwin
-      - name: Export the graph only for a Darwin check miss
+      - name: Export unresolved Darwin derivations and sources
         id: graph
-        if: env.PROOF_DIGEST != ''
         run: |
-          echo "archive=darwin-checks-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          echo "archive=darwin-graph-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
           bash .github/ci/evaluation_inputs.sh transfer
-      - name: Transfer current check derivation and sources
+      - name: Transfer the current Darwin graph
         if: steps.graph.outputs.digest != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: ${{ steps.graph.outputs.archive }}
-          path: ${{ runner.temp }}/checks.tar
+          path: ${{ runner.temp }}/darwin.tar
           compression-level: 0
           retention-days: *rerun-days
           if-no-files-found: error
       - name: Build Darwin Linux builder system
+        id: execute
+        if: steps.darwin.outputs.bootstrap == 'true'
+        run: |
+          drv=$(jq -er .artifact.drvPath "$RUNNER_TEMP/ci-artifact.json")
+          python3 .github/ci/nix_timing.py nix build --no-link --json "$drv^*" > "$RUNNER_TEMP/build.json"
+      - &record-failure
+        id: failed-inputs
+        name: Record failed declarations, never setup or queue failures
+        if: >-
+          failure() && github.run_attempt == '1' &&
+          (github.event_name == 'push' || github.event_name == 'schedule') &&
+          steps.execute.outcome == 'failure'
+        run: |
+          if test -s "$RUNNER_TEMP/ci-artifact.json"; then
+            jq -s . "$RUNNER_TEMP/ci-artifact.json" > "$RUNNER_TEMP/failed.json"
+          fi
+      - &upload-failure
+        name: Save failed inputs for independent runs
+        if: failure() && steps.failed-inputs.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ci-failure-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/failed.json
+          if-no-files-found: ignore
+          retention-days: 90
+      - name: Export the built Linux builder for macOS
         if: steps.darwin.outputs.bootstrap == 'true'
         run: |
           sudo mkdir -p /mnt/darwin-builder-cache
           sudo chown "$USER" /mnt/darwin-builder-cache
-          drv=$(jq -er .artifact.drvPath "$RUNNER_TEMP/ci-artifact.json")
-          python3 .github/ci/nix_timing.py nix build --no-link --json "$drv^*" > "$RUNNER_TEMP/build.json"
           system_path=$(jq -er '.[0].outputs.out' "$RUNNER_TEMP/build.json")
           nix copy --to "file:///mnt/darwin-builder-cache?compression=zstd" "$system_path"
           printf '%s\n' "$system_path" > /mnt/darwin-builder-cache/system-path
@@ -419,8 +442,8 @@ jobs:
           system_path=$(cat "$RUNNER_TEMP/darwin-builder-cache/system-path")
           sudo nix copy --option require-sigs false --from "file://$RUNNER_TEMP/darwin-builder-cache" "$system_path"
 
-      - name: Download current Darwin check graph
-        if: env.DARWIN_GRAPH != '' && matrix.group == 'checks'
+      - name: Download current Darwin graph
+        if: env.DARWIN_GRAPH != ''
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: ${{ env.DARWIN_ARCHIVE }}
@@ -431,6 +454,7 @@ jobs:
           VENDORS: ${{ toJSON(matrix.vendors) }}
         run: bash .github/ci/rewind.sh select
       - name: Build
+        id: execute
         env:
           SYSTEM: ${{ matrix.system }}
           GROUP: ${{ matrix.group }}
@@ -442,6 +466,13 @@ jobs:
           # Restrict import-from-derivation as well as the final check build.
           if [[ "$GITHUB_EVENT_NAME" == schedule && ( "$GROUP" == runtime || "$GROUP" == checks ) ]]; then
             export NIX_CONFIG="${NIX_CONFIG:-}"$'\nsubstituters = https://cache.nixos.org'
+          fi
+          if [ -n "$GRAPH_DIGEST" ]; then
+            test "$SYSTEM" = aarch64-darwin
+            bash .github/ci/evaluation_inputs.sh import
+          fi
+          if [[ "$GROUP" != checks && "$GROUP" != runtime ]]; then
+            exec python3 .github/ci/plan_outputs.py
           fi
           if [ -n "$CHECK" ]; then
             check_attr=$(jq -rn --arg check "$CHECK" '$check | @json')
@@ -456,14 +487,8 @@ jobs:
           fi
           # Release the evaluation heap before any build/VM starts (PR #64).
           if [ "$GROUP" = checks ] && [ -z "$CHECK" ]; then
-            if [ -n "$GRAPH_DIGEST" ]; then
-              test "$SYSTEM" = aarch64-darwin
-              echo "$GRAPH_DIGEST  $RUNNER_TEMP/checks.tar" | shasum -a 256 -c -
-              tar -xf "$RUNNER_TEMP/checks.tar" -C "$RUNNER_TEMP"
-              mv "$RUNNER_TEMP/projection.json" "$RUNNER_TEMP/check-projection.json"
-              jq -e --arg rev "$GITHUB_SHA" '.source.revision == $rev' "$RUNNER_TEMP/check-projection.json"
-              drv=$(jq -er .artifact.drvPath "$RUNNER_TEMP/check-projection.json")
-              nix copy --from "file://$RUNNER_TEMP/graph" --option require-sigs true "$drv"
+            if [ -s "$RUNNER_TEMP/check-projection.json" ]; then
+              echo 'Using the current Darwin check graph from ARM Linux.'
             elif [ "$SYSTEM" = x86_64-linux ]; then
               # PRs join the runtime worker's own inventory at Required CI.
               # Other events retain a separate VM evaluation to bound memory.
@@ -503,6 +528,8 @@ jobs:
           fi
           drv=$(jq -er .drvPath "$RUNNER_TEMP/artifact.json")
           python3 .github/ci/nix_timing.py nix build -L --out-link "$RUNNER_TEMP/result" --json "${build_args[@]}" "$drv^*" > "$RUNNER_TEMP/build.json"
+      - *record-failure
+      - *upload-failure
 
       - name: Upload platform check inventory
         if: always() && matrix.group == 'checks' && matrix.check == ''
@@ -521,7 +548,7 @@ jobs:
           CHECK: ${{ matrix.check }}
         run: |
           set -euo pipefail
-          if [ -s "$RUNNER_TEMP/ci-receipt.json" ]; then exit 0; fi
+          if [[ -s "$RUNNER_TEMP/ci-receipt.json" || -s "$RUNNER_TEMP/groups.json" ]]; then exit 0; fi
           bindings='{}'
           if [ "$GROUP" = checks ] && [ -z "$CHECK" ]; then
             python3 .github/ci/verify.py --record-checks "$RUNNER_TEMP" "$SYSTEM"
@@ -545,6 +572,7 @@ jobs:
           path: |
             ${{ runner.temp }}/ci-receipt.json
             ${{ runner.temp }}/ci-artifact.json
+            ${{ runner.temp }}/groups.json
           if-no-files-found: error
 
       - name: Prepare approved R2 roots
@@ -636,17 +664,16 @@ jobs:
           path: ${{ runner.temp }}/groups.json
           if-no-files-found: error
 
-  runtime-resolve:
+  # Actions waits for an entire matrix before releasing dependants. Give
+  # each resolver its own fan-out; the suffix is a worker slot, not a test.
+  runtime-resolve-0: &runtime-resolver
     needs: plan
-    name: Resolve runtime lane ${{ matrix.lane }}
     env: *evidence
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
-    # A parallelism budget, not a test list. Extra Nix batches wrap around.
-    strategy:
-      fail-fast: false
-      matrix:
-        lane: [0, 1, 2, 3, 4]
+    outputs:
+      matrix: ${{ steps.runtime.outputs.matrix }}
+      dispatch: ${{ steps.runtime.outputs.dispatch }}
     steps:
       - *checkout
       - *download-proof
@@ -655,26 +682,27 @@ jobs:
       - *install-nix
       - *shared-public-caches
       - name: Verify main receipts and signed substitutes
-        env:
-          LANE: ${{ matrix.lane }}
-          WORKERS: ${{ strategy.job-total }}
-        run: python3 .github/ci/plan_runtime.py --resolve "$LANE" "$WORKERS"
+        id: runtime
+        # Extra Nix batches wrap around the five worker slots.
+        run: python3 .github/ci/plan_runtime.py --resolve "${GITHUB_JOB##*-}" 5
       - name: Save evaluated runtime batch
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: runtime-batch-${{ github.run_id }}-${{ matrix.lane }}
+          name: runtime-batch-${{ github.run_id }}-${{ github.job }}
           path: ${{ runner.temp }}/batch.json
           overwrite: true
           if-no-files-found: error
 
+  runtime-resolve-1: *runtime-resolver
+  runtime-resolve-2: *runtime-resolver
+  runtime-resolve-3: *runtime-resolver
+  runtime-resolve-4: *runtime-resolver
+
   runtime-plan:
-    needs: [inventory, runtime-resolve]
-    name: Check runtime coverage and schedule misses
+    needs: [inventory, runtime-resolve-0, runtime-resolve-1, runtime-resolve-2, runtime-resolve-3, runtime-resolve-4]
+    name: Check runtime coverage
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
-    outputs:
-      matrix: ${{ steps.runtime.outputs.matrix }}
-      dispatch: ${{ steps.runtime.outputs.dispatch }}
     steps:
       - *checkout
       - *required-plan
@@ -683,8 +711,7 @@ jobs:
         with:
           pattern: runtime-batch-${{ github.run_id }}-*
           path: ${{ runner.temp }}/batches
-      - name: Require the full inventory before dispatch
-        id: runtime
+      - name: Require the full inventory in parallel with execution
         run: python3 .github/ci/plan_runtime.py --join
       - name: Upload actual substituted outputs and remaining declarations
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -694,14 +721,54 @@ jobs:
           overwrite: true
           if-no-files-found: error
 
-  runtime-build:
-    needs: [plan, runtime-plan]
-    if: needs.runtime-plan.outputs.dispatch == 'true'
-    name: ${{ matrix.check }} (${{ matrix.system }})
+  runtime-build-0:
+    needs: [plan, runtime-resolve-0]
+    if: needs.runtime-resolve-0.outputs.dispatch == 'true'
+    name: &runtime-name ${{ matrix.check }} (${{ matrix.system }})
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.runtime-plan.outputs.matrix) }}
+      matrix: ${{ fromJSON(needs.runtime-resolve-0.outputs.matrix) }}
+    steps: *build-steps
+
+  runtime-build-1:
+    needs: [plan, runtime-resolve-1]
+    if: needs.runtime-resolve-1.outputs.dispatch == 'true'
+    name: *runtime-name
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.runtime-resolve-1.outputs.matrix) }}
+    steps: *build-steps
+
+  runtime-build-2:
+    needs: [plan, runtime-resolve-2]
+    if: needs.runtime-resolve-2.outputs.dispatch == 'true'
+    name: *runtime-name
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.runtime-resolve-2.outputs.matrix) }}
+    steps: *build-steps
+
+  runtime-build-3:
+    needs: [plan, runtime-resolve-3]
+    if: needs.runtime-resolve-3.outputs.dispatch == 'true'
+    name: *runtime-name
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.runtime-resolve-3.outputs.matrix) }}
+    steps: *build-steps
+
+  runtime-build-4:
+    needs: [plan, runtime-resolve-4]
+    if: needs.runtime-resolve-4.outputs.dispatch == 'true'
+    name: *runtime-name
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.runtime-resolve-4.outputs.matrix) }}
     steps: *build-steps
 
   rewind:
@@ -882,6 +949,7 @@ jobs:
       - name: Identify the native Docker environment
         run: *runner-fingerprint
       - name: Run complete declared native acceptance
+        id: execute
         run: |
           set -euo pipefail
           deadline=$(jq -er .timeoutSeconds <<< "$APPLICATION")
@@ -910,6 +978,8 @@ jobs:
             "$program" "${report_arguments[@]}"
             sha256sum "$report" | cut -d ' ' -f 1 > "$RUNNER_TEMP/native-report-sha256"
           fi
+      - *record-failure
+      - *upload-failure
       - name: Record independent owned cleanup
         if: always()
         run: |
@@ -1011,7 +1081,28 @@ jobs:
   required-ci:
     # Even a skipped manual job must never satisfy branch protection.
     name: ${{ github.event_name == 'workflow_dispatch' && 'Manual CI (diagnostic only)' || github.event_name == 'schedule' && 'Nightly independent CI' || 'Required CI' }}
-    needs: [plan, inventory, coverage, runtime-resolve, runtime-plan, runtime-build, linux-checks, linux-outputs, bootstrap-darwin-builder, build, darwin-build, native-applications, workflow-security]
+    needs:
+      - plan
+      - inventory
+      - coverage
+      - runtime-plan
+      - runtime-resolve-0
+      - runtime-resolve-1
+      - runtime-resolve-2
+      - runtime-resolve-3
+      - runtime-resolve-4
+      - runtime-build-0
+      - runtime-build-1
+      - runtime-build-2
+      - runtime-build-3
+      - runtime-build-4
+      - linux-checks
+      - linux-outputs
+      - bootstrap-darwin-builder
+      - build
+      - darwin-build
+      - native-applications
+      - workflow-security
     env: *evidence
     if: always() && (github.event_name != 'workflow_dispatch' || (inputs.check == '' && inputs.system == 'all'))
     runs-on: ubuntu-24.04
@@ -1027,14 +1118,18 @@ jobs:
           [[ -z "$SYSTEM" || "$SYSTEM" = all ]]
           jq -e --arg event "$GITHUB_EVENT_NAME" '
             . as $jobs | to_entries | all(.[];
-              .value.result == (if ((.key == "runtime-resolve" or .key == "runtime-plan" or .key == "linux-checks" or .key == "linux-outputs" or .key == "coverage")
+              if (.key | startswith("runtime-build-")) and $event == "pull_request" then
+                $jobs[.key | sub("^runtime-build-"; "runtime-resolve-")].outputs.dispatch as $dispatch |
+                ($dispatch == "true" and .value.result == "success") or
+                ($dispatch == "false" and .value.result == "skipped")
+              else
+              .value.result == (if (((.key | startswith("runtime-")) or .key == "linux-checks" or .key == "linux-outputs" or .key == "coverage")
                   and $event != "pull_request")
                 or (.key == "darwin-build" and $jobs["bootstrap-darwin-builder"].outputs.dispatch != "true")
                 or (.key == "bootstrap-darwin-builder" and ($jobs.plan.outputs.topology | fromjson | .darwin | not))
                 or (.key == "build" and $jobs.inventory.outputs.build == "false")
-                or (.key == "runtime-build" and $jobs["runtime-plan"].outputs.dispatch != "true")
                 or (.key == "native-applications" and $jobs.inventory.outputs.native == "false")
-                then "skipped" else "success" end))' <<< "$RESULTS"
+                then "skipped" else "success" end) end)' <<< "$RESULTS"
       - *checkout
       - name: Verify exact main CI source facts
         if: github.repository == 'dvicory/homelab' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.sha == github.workflow_sha

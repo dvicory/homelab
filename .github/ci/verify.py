@@ -106,9 +106,12 @@ def account(plan, inventories, receipts, reports, artifacts, *, prior=None, reus
                 "partition replaced a registered check derivation/capability")
         groups = platform["groups"]
         require(len(groups) == len(set(groups)) and "checks" in groups, "missing/duplicate standard output group")
-        for group in groups:
-            checks = executed(inventory, system) if group == "checks" else []
-            expected[("build", system, group, "")] = checks
+        expected[("build", system, "checks", "")] = executed(inventory, system)
+        for category, members in platform["outputMembers"].items():
+            require(category not in ("checks", "runtime") and len(set(members)) == len(members),
+                    "invalid or duplicate output registration")
+            for name in members:
+                expected[("build", system, category, name)] = []
         require(shared_checks(inventory) == policies,
                 "inconsistent shared policy identities")
         for entry in inventory["runtime"]:
@@ -429,8 +432,8 @@ def coverage_summary(base, current):
 
 def self_test():
     from evidence import lookup
-    from plan_outputs import darwin_plan, partition, resolve_groups
-    from plan_runtime import batches, join, resolve
+    from plan_outputs import darwin_plan, declared, partition, resolve_outputs
+    from plan_runtime import batches, dispatch, join, resolve
 
     # One runnable accounting check; real report semantics belong to the packaged app.
     def build(name):
@@ -458,7 +461,7 @@ def self_test():
                         "groups": ["checks", "packages", "darwinConfigurations", "futureOutputGroup"],
                         "priority": [], "nativeApplications": []}
         for group in plan[system]["groups"]:
-            execution("build", system, group, "", build(f"{system}-{group}"),
+            execution("build", system, group, "" if group == "checks" else "default", build(f"{system}-{group}"),
                       checks=[{"name": "contract", "drvPath": result["drvPath"]}] if group == "checks" else [])
         execution("build", system, "runtime", "runtime-proof", runtime_result,
                   checks=[{"name": "runtime-proof", "drvPath": runtime_result["drvPath"]}])
@@ -513,6 +516,8 @@ def self_test():
     assert summary.index("Removed (3)") < summary.index("Lost owners") < summary.index("<details>")
     assert 'Added (1)' in summary and 'renamed\\u0060\\n' in summary
     assert "::error::" not in summary and "<img>" not in summary
+    for platform in plan.values():
+        platform["outputMembers"] = {g: ["default"] for g in platform["groups"] if g != "checks"}
     report_key = ("x86_64-linux", "native-proof", "proof.json")
     reports = {report_key: b'{"actual": "bytes"}\n'}
     execution("native", "x86_64-linux", "native-proof", "", build("native-proof"),
@@ -563,16 +568,16 @@ def self_test():
     history = [{"run": "1", "results": proof, "builds": []},
                {"run": "2", "results": {}, "builds": [r for r in receipts if r["role"] != "native"]}]
     def groups(system):
-        return {a["group"]: a["artifact"] for a in artifacts
-                if a["system"] == system and a["role"] == "build" and not a["check"]}
+        return {a["group"]: {a["group"]: {a["check"]: a["artifact"]}} for a in artifacts
+                if a["system"] == system and a["role"] == "build" and a["group"] != "runtime"}
     arm, mac, x86 = "aarch64-linux", "aarch64-darwin", "x86_64-linux"
     native = {"native-proof": args[1]}
     rows, apps, choices = partition(plan, "pull_request", history, native, [args[2]])
     assert not apps and {r["system"] for r in rows} == {arm, mac}
     assert partition(plan, "pull_request", history, native, [])[1] == [args[0]]
     builder = artifacts[-1]
-    darwin, rows = darwin_plan(groups(mac), {"inventory": inventories[mac]}, builder, history)
-    assert not rows and builder in darwin["artifacts"]
+    darwin, rows, transfer = darwin_plan(groups(mac), {"inventory": inventories[mac]}, builder, history)
+    assert not rows and not transfer and builder in darwin["artifacts"]
     # Every registration must reach one lane, even as the fleet grows
     # past the worker budget or shrinks below it.
     for count in (0, 2, 5, 13):
@@ -592,11 +597,16 @@ def self_test():
         except ValueError:
             continue
         raise AssertionError("missing or duplicated runtime batch accepted")
-    preflight, dispatched = join(platform, [[], [candidate]])
-    assert not dispatched and preflight["checks"][0]["reusedFrom"] == "2"
+    preflight = join(platform, [[], [candidate]])
+    assert not dispatch([candidate]) and preflight["checks"][0]["reusedFrom"] == "2"
+    misses = [candidate | {"name": name, "priority": i, "alternatives": {}}
+              for i, name in enumerate(("other", "slow"))]
+    for miss in misses:
+        del miss["build"], miss["reusedFrom"]
+    assert [r["check"] for r in dispatch([candidate, *misses])] == ["slow", "other"]
     declarations = darwin["artifacts"] + [a for a in artifacts if a["role"] == "build"
-                                           and (a["system"] != mac or a["check"])
-                                           and not (a["system"] == x86 and a["check"])]
+                                           and (a["system"] != mac or a["group"] == "runtime")
+                                           and not (a["system"] == x86 and a["group"] == "runtime")]
     partial = inventories | {x86: {k: inventories[x86][k] for k in ("fast", "unsupported")}}
     def joined(projection):
         return account(plan, partial, [lookup(history, d) for d in declarations], {}, declarations,
@@ -609,9 +619,20 @@ def self_test():
         pass
     else:
         raise AssertionError("runtime worker silently removed a registered test")
-    _, misses = resolve_groups(arm, groups(arm) | {"packages": build("changed")}, history)
-    assert [r["group"] for r in misses] == ["packages"]
-    fallback, rows = darwin_plan(dict.fromkeys(groups(mac)), {}, builder, history)
+    mixed = groups(arm)["packages"]
+    mixed["packages"]["extra"] = build("changed")
+    hits, misses = resolve_outputs(declared(arm, mixed), history)
+    assert [r["check"] for r in misses] == ["extra"] and len(hits["receipts"]) == 1
+    combined = groups(mac)
+    combined["tools"] = combined.pop("packages") | combined.pop("futureOutputGroup")
+    graph = {"inventory": inventories[mac]}
+    _, rows, transfer = darwin_plan(combined, graph, builder, history)
+    assert not rows and not transfer
+    combined["tools"]["packages"]["extra"] = build("changed")
+    _, rows, transfer = darwin_plan(combined, graph, builder, history)
+    assert [r["group"] for r in rows] == ["tools"] and transfer["tools"]["paths"] == [build("changed")["drvPath"]]
+    fallback, rows, transfer = darwin_plan(dict.fromkeys(groups(mac)), {}, builder, history)
+    assert not transfer
     assert {r["group"] for r in rows} == set(groups(mac)) and not fallback["inventories"]
     assert builder not in fallback["artifacts"]
 
@@ -682,6 +703,11 @@ def self_test():
         except (ValueError, KeyError, TypeError):
             return
         raise AssertionError("invalid full CI accounting was accepted")
+    more = copy.deepcopy(plan)
+    more[mac]["outputMembers"]["packages"].append("extra")
+    refuses(p=more)
+    more[mac]["outputMembers"]["packages"] = ["default", "default"]
+    refuses(p=more)
     for index in range(len(receipts)):
         refuses(r=receipts[:index] + receipts[index + 1:])
     refuses(r=receipts + [receipts[0]])

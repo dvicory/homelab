@@ -24,12 +24,16 @@ def group_row(system, group):
     return dict(system=system, group=group, check='', artifact='', requirements={})
 
 
-def resolve_groups(system, groups, proofs):
+def declared(system, categories):
+    return [dict(role='build', system=system, group=group, check=name, artifact=artifact)
+            for group, members in categories.items() for name, artifact in members.items()]
+
+
+def resolve_outputs(declarations, proofs):
     bundle = dict(receipts=[], artifacts=[], inventories={})
     misses = []
-    for group, artifact in groups.items():
-        declaration = dict(role='build', system=system, group=group, check='', artifact=artifact)
-        receipt = lookup(proofs, declaration) if artifact else None
+    for declaration in declarations:
+        receipt = lookup(proofs, declaration)
         if receipt:
             bundle['receipts'].append(receipt)
             bundle['artifacts'].append(declaration)
@@ -38,32 +42,64 @@ def resolve_groups(system, groups, proofs):
     return bundle, misses
 
 
-def linux_outputs(root, system):
-    groups = nix('eval', '--json', f'.#hostedCiArtifacts.{system}.groups',
-                 '--apply', 'g: builtins.removeAttrs g ["checks"]')
-    bundle, misses = resolve_groups(system, groups, load(root))
+def build_outputs(root, system, batch=None):
+    projection = root / 'output-projection.json'
+    if projection.exists():
+        categories = json.loads(projection.read_bytes())
+        declarations = declared(system, categories)
+    else:
+        target = f'.#hostedCiArtifacts.{system}.outputs'
+        batches = ({batch: nix('eval', '--json', f'{target}.{batch}')} if batch
+                   else nix('eval', '--json', target))
+        declarations = [d for categories in batches.values() for d in declared(system, categories)]
+    bundle, misses = resolve_outputs(declarations, load(root))
     if misses:
-        builds = nix('build', '--json', '--no-link', '--keep-going', '--max-jobs', '2',
-                     *(d['artifact']['drvPath'] + '^*' for d in misses))
-        for declaration in misses:
-            result, = [r for r in builds if r['drvPath'] == declaration['artifact']['drvPath']]
-            bundle['artifacts'].append(declaration)
-            identity = {k: declaration[k] for k in ('system', 'role', 'group', 'check')}
-            bundle['receipts'].append(identity | {'build': [result], 'checks': []})
+        paths = sorted({d['artifact']['drvPath'] for d in misses})
+        # Aliases can share a derivation. Realize it once and account for every name.
+        try:
+            builds = nix('build', '--json', '--keep-going', '--max-jobs', '2',
+                         '--out-link', str(root / 'result'), *(p + '^*' for p in paths))
+        except subprocess.CalledProcessError:
+            (root / 'failed.json').write_text(json.dumps(misses))
+            raise
+        (root / 'build.json').write_text(json.dumps(builds))
+        results = {b['drvPath']: b for b in builds}
+        if len(builds) != len(paths) or set(results) != set(paths):
+            raise ValueError('missing or unexpected Nix build results')
+        for d in misses:
+            result = results[d['artifact']['drvPath']]
+            bundle['artifacts'].append(d)
+            bundle['receipts'].append({k: d[k] for k in ('system', 'role', 'group', 'check')}
+                                      | dict(build=[result], checks=[]))
     (root / 'groups.json').write_text(json.dumps(bundle))
 
 
 def darwin_plan(groups, graph, builder, proofs):
-    bundle, misses = resolve_groups(DARWIN, groups, proofs)
-    if any(d['group'] == 'checks' for d in bundle['artifacts']):
-        bundle['inventories'][DARWIN] = graph['inventory']
-    # A configuration build needs the exported closure, not just a receipt.
-    if not any(d['group'] == 'darwinConfigurations' for d in misses):
+    bundle = dict(receipts=[], artifacts=[], inventories={})
+    rows = []
+    transfer = {}
+    for name, members in groups.items():
+        if members is None:
+            rows.append(group_row(DARWIN, name))
+            continue
+        declarations = declared(DARWIN, members)
+        resolved, misses = resolve_outputs(declarations, proofs)
+        if misses:
+            # The worker accounts for this whole batch, including hits. If
+            # transfer fails it can re-evaluate without duplicating receipts.
+            rows.append(group_row(DARWIN, name))
+            transfer[name] = dict(members=members, paths=[d['artifact']['drvPath'] for d in misses])
+        else:
+            bundle['receipts'].extend(resolved['receipts'])
+            bundle['artifacts'].extend(resolved['artifacts'])
+            if name == 'checks':
+                bundle['inventories'][DARWIN] = graph['inventory']
+    if not any(r['group'] == 'darwinConfigurations' for r in rows):
         receipt = lookup(proofs, builder)
         if receipt:
             bundle['receipts'].append(receipt)
             bundle['artifacts'].append(builder)
-    return bundle, [group_row(DARWIN, d['group']) for d in misses]
+    return bundle, rows, transfer
 
 
 def darwin(root):
@@ -73,28 +109,32 @@ def darwin(root):
     # Darwin packages just to decide which groups exist.
     topology = nix('eval', '--json', '.#hostedCiArtifacts', '--apply', '''p: {
       builder = p.aarch64-linux.bootstrap.darwinLinuxBuilder;
-      groups = builtins.attrNames p.aarch64-darwin.groups;
+      groups = builtins.attrNames p.aarch64-darwin.outputs;
     }''')
-    # Independent runs already schedule all other groups via inventory.
-    names = topology['groups'] if os.environ['GITHUB_EVENT_NAME'] == 'pull_request' else ['darwinConfigurations']
-    groups = dict.fromkeys(names)
-    if proofs:
-        target = f'.#hostedCiArtifacts.{DARWIN}'
-        # Missing signed Helm inputs should not discard independent output hits.
-        for expr in ('p: { groups = builtins.removeAttrs p.groups ["checks"]; }',
-                     'p: { inherit (p) inventory source; artifact = p.groups.checks; }'):
-            try:
-                graph.update(nix('eval', '--json', '--max-jobs', '0', '--builders', '', target, '--apply', expr))
-            except subprocess.CalledProcessError:
-                print('Unresolved Darwin outputs will be evaluated on macOS.', file=sys.stderr)
-        groups.update(graph.get('groups', {}))
-        if 'artifact' in graph:
-            groups['checks'] = graph['artifact']
+    groups = dict.fromkeys(topology['groups'])
+    target = f'.#hostedCiArtifacts.{DARWIN}'
+    # Main and nightly checks evaluate natively for independent cache hints.
+    # PRs can use a transferred graph even when no prior receipt exists.
+    queries = ['p: { inherit (p) source outputs; }']
+    if os.environ['GITHUB_EVENT_NAME'] == 'pull_request':
+        groups['checks'] = None
+        queries.append('p: { inherit (p) inventory source; checks = p.groups.checks; }')
+    for expr in queries:
+        try:
+            graph.update(nix('eval', '--json', '--max-jobs', '0', '--builders', '', target, '--apply', expr))
+        except subprocess.CalledProcessError:
+            print('Unresolved Darwin outputs will be evaluated on macOS.', file=sys.stderr)
+    groups.update(graph.get('outputs', {}))
+    if 'checks' in graph:
+        groups['checks'] = {'checks': {'': graph['checks']}}
     builder = dict(system='aarch64-linux', role='bootstrap', group='darwinLinuxBuilder', check='',
                    artifact=topology['builder'])
-    bundle, rows = darwin_plan(groups, graph, builder, proofs)
-    if 'artifact' in graph and DARWIN not in bundle['inventories']:
-        (root / 'projection.json').write_text(json.dumps(graph))
+    bundle, rows, transfer = darwin_plan(groups, graph, builder, proofs)
+    if transfer:
+        if 'checks' in transfer:
+            transfer['checks']['inventory'] = graph['inventory']
+        projection = dict(source=graph['source'], batches=transfer)
+        (root / 'projection.json').write_text(json.dumps(projection))
     (root / 'groups.json').write_text(json.dumps(bundle))
     bootstrap = builder not in bundle['artifacts']
     if bootstrap:
@@ -130,7 +170,7 @@ def partition(plan, event, proofs=(), native=None, environments=()):
             rows.append(check_row(system, entry))
         if event != 'pull_request':
             rows.extend(group_row(system, group) for group in platform['groups']
-                        if not (system == DARWIN and group == 'darwinConfigurations'))
+                        if system != DARWIN or group == 'checks')
     return rows, applications, reuse
 
 
@@ -157,4 +197,4 @@ if __name__ == '__main__':
     elif sys.argv[1:] == ['--darwin']:
         darwin(root)
     else:
-        linux_outputs(root, os.environ['SYSTEM'])
+        build_outputs(root, os.environ['SYSTEM'], os.environ.get('GROUP'))
