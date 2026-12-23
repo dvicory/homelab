@@ -1184,23 +1184,31 @@ jobs:
           PYTHONPATH: modules/tests/_kubernetes-api
         run: python3 .github/ci/verify.py "$RUNNER_TEMP"
       - name: Check out verifier after independent executor failure
+        id: failure-checkout
         if: &failed-main failure() && !cancelled() && github.repository == 'dvicory/homelab' && (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && github.sha == github.workflow_sha
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Collect only observed failures, never queued work
+        id: failure-download
         if: *failed-main
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           pattern: ci-failure-*-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/failures
       - name: Record failed recipes without granting successful receipts
+        id: failure-record
         if: *failed-main
         run: python3 .github/ci/evidence.py --failures
       - name: Confirm only unassigned Macs prevented independent verification
         id: capacity
         if: >-
-          !cancelled() && ((failure() && github.run_attempt == '1') || (success() && github.run_attempt != '1')) &&
+          !cancelled() &&
+          ((failure() && github.run_attempt == '1' &&
+            steps.failure-checkout.outcome == 'success' &&
+            steps.failure-download.outcome == 'success' &&
+            steps.failure-record.outcome == 'success') ||
+           (success() && github.run_attempt != '1')) &&
           github.repository == 'dvicory/homelab' && (github.event_name == 'push' || github.event_name == 'schedule') &&
           github.ref == 'refs/heads/main' && github.sha == github.workflow_sha
         continue-on-error: true
@@ -1209,7 +1217,7 @@ jobs:
         run: python3 .github/ci/evidence.py --capacity
       - name: Account for independent Linux work without passing the gate
         id: linux
-        if: failure() && github.run_attempt == '1' && steps.capacity.outputs.eligible == 'true'
+        if: failure() && github.run_attempt == '1' && steps.capacity.outcome == 'success' && steps.capacity.outputs.eligible == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ github.run_id }}
@@ -1225,7 +1233,12 @@ jobs:
           python3 .github/ci/verify.py "$RUNNER_TEMP" --linux-only
       - name: Bind independent observations to the main verifier
         id: verified
-        if: ${{ !cancelled() && github.repository == 'dvicory/homelab' && (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && github.sha == github.workflow_sha && (failure() || github.run_attempt == '1' || steps.capacity.outputs.eligible == 'true') }}
+        if: >-
+          !cancelled() && github.repository == 'dvicory/homelab' &&
+          (github.event_name == 'push' || github.event_name == 'schedule') &&
+          github.ref == 'refs/heads/main' && github.sha == github.workflow_sha &&
+          (failure() || github.run_attempt == '1' ||
+           (steps.capacity.outcome == 'success' && steps.capacity.outputs.eligible == 'true'))
         env:
           FAILED: ${{ job.status == 'failure' }}
           LINUX_ONLY: ${{ steps.linux.outcome == 'success' }}
