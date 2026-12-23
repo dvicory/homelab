@@ -56,6 +56,10 @@ in
         lib.findFirst (
           object: object.kind == kind && object.metadata.name == name
         ) (throw "Missing native media fixture ${kind}/${name}") objects;
+      # Package the routed media workloads, not every application in the
+      # cluster. The test independently requires its expected admin routes.
+      mediaRoutes = lib.filterAttrs (_: route: route.namespace == "media") cluster.routes;
+      manifests = ../../generated/manifests/prod-home;
       fixture = pkgs.writeText "media-native-fixture.json" (
         builtins.toJSON {
           jellyfinPod =
@@ -91,13 +95,26 @@ in
       );
       source = lib.fileset.toSource {
         root = ../..;
-        fileset = lib.fileset.unions [
-          ./media-live-acceptance.py
-          ./media_request.py
-          ./media_catalog.py
-          ../../generated/manifests/prod-home
-          ../../assets/media-policy
-        ];
+        fileset = lib.fileset.unions (
+          [
+            ./media-live-acceptance.py
+            ./media_request.py
+            ./media_catalog.py
+            ../../assets/media-policy/source.json
+            ../../assets/media-policy/required-formats.json
+            (manifests + "/media-configuration")
+          ]
+          ++ lib.concatLists (
+            lib.mapAttrsToList (
+              name: route:
+              [ (manifests + "/${route.service}") ]
+              ++ lib.optionals (route.auth == "admin-gateway") [
+                (manifests + "/identity-gateway/HTTPRoute-${name}.yaml")
+                (manifests + "/identity-gateway/SecurityPolicy-${name}-admin.yaml")
+              ]
+            ) mediaRoutes
+          )
+        );
       };
       runner = pkgs.writeShellApplication {
         name = "media-live-acceptance";

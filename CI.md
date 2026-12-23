@@ -89,8 +89,9 @@ hosted executor uses. Run them only on their named native platform with
 an exclusive disposable Docker daemon. Cleanup failure is a failure;
 scoped, skipped or mutated runs are not full acceptance.
 Kubernetes acceptance requires all three families on separate fixtures.
-A family report alone is diagnostic. Omit `--family` from both local
-commands to run and check the entire suite on one disposable cluster.
+A family report alone is diagnostic. To run and check the entire suite
+on one disposable cluster, use `.#verify-kubernetes-api` instead of the
+family app and omit `--family` and its value from both local commands.
 
 ### `media-live-acceptance-configuration` on `x86_64-linux`
 
@@ -181,8 +182,8 @@ or raw logs.
 
 
 ```sh
-nix run .#verify-kubernetes-api -- --docker-context default --family argo --report kubernetes-api-result.json
-nix run .#verify-kubernetes-api -- --check-report kubernetes-api-result.json --family argo
+nix run .#verify-kubernetes-api-argo -- --docker-context default --family argo --report kubernetes-api-result.json
+nix run .#verify-kubernetes-api-argo -- --check-report kubernetes-api-result.json --family argo
 ```
 
 To use the hosted executor for a reviewed ref instead:
@@ -200,8 +201,8 @@ or raw logs.
 
 
 ```sh
-nix run .#verify-kubernetes-api -- --docker-context default --family gateway --report kubernetes-api-result.json
-nix run .#verify-kubernetes-api -- --check-report kubernetes-api-result.json --family gateway
+nix run .#verify-kubernetes-api-gateway -- --docker-context default --family gateway --report kubernetes-api-result.json
+nix run .#verify-kubernetes-api-gateway -- --check-report kubernetes-api-result.json --family gateway
 ```
 
 To use the hosted executor for a reviewed ref instead:
@@ -219,8 +220,8 @@ or raw logs.
 
 
 ```sh
-nix run .#verify-kubernetes-api -- --docker-context default --family secret --report kubernetes-api-result.json
-nix run .#verify-kubernetes-api -- --check-report kubernetes-api-result.json --family secret
+nix run .#verify-kubernetes-api-secret -- --docker-context default --family secret --report kubernetes-api-result.json
+nix run .#verify-kubernetes-api-secret -- --check-report kubernetes-api-result.json --family secret
 ```
 
 To use the hosted executor for a reviewed ref instead:

@@ -292,6 +292,8 @@ def main():
         parser.error("--argo-mutation requires the argo family")
     settings_path = args.fixture_settings.resolve()
     settings = json.loads(settings_path.read_text())
+    if settings.get("family") is not None and args.family != settings["family"]:
+        parser.error("--family must match the bundled fixture")
     if args.test_dir is None:
         args.test_dir = Path(settings["scenarios"])
     scoped = args.test_dir.resolve() != Path(settings["scenarios"]).resolve() or bool(args.exclude_test_regex or args.selector)
