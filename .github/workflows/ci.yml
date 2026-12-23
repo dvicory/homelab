@@ -69,7 +69,7 @@ jobs:
             if $requested == "" or $requested == "all" or (.runners | has($requested)) then .
             else error("not a configured CI platform: " + $requested) end')
           echo "topology=$topology" >> "$GITHUB_OUTPUT"
-      - name: Find fresh independent main executions for this verifier
+      - name: Index exact main builds and fresh native executions
         id: proof
         if: github.event_name == 'pull_request' && github.repository == 'dvicory/homelab'
         env:
@@ -82,7 +82,7 @@ jobs:
         with:
           name: ${{ steps.proof.outputs.archive }}
           path: ${{ runner.temp }}/baseline/evidence.json
-          # Reruns need the original inputs; new plans still enforce 24-hour freshness.
+          # Keep the selection stable for this attempt; expired reruns must replan.
           retention-days: &rerun-days 30
           if-no-files-found: error
 
@@ -1077,15 +1077,55 @@ jobs:
           TOPOLOGY: ${{ needs.plan.outputs.topology }}
           PYTHONPATH: modules/tests/_kubernetes-api
         run: python3 .github/ci/verify.py "$RUNNER_TEMP"
-      - name: Bind verified results to the main verifier
+      - name: Check out verifier after independent executor failure
+        if: &failed-main failure() && !cancelled() && github.repository == 'dvicory/homelab' && (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && github.sha == github.workflow_sha && github.run_attempt == '1'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Collect only observed failures, never queued work
+        if: *failed-main
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: ci-failure-*-${{ github.run_id }}
+          path: ${{ runner.temp }}/failures
+      - name: Record failed recipes without granting successful receipts
+        if: *failed-main
+        run: python3 .github/ci/evidence.py --failures
+      - name: Bind independent observations to the main verifier
         id: verified
-        if: github.repository == 'dvicory/homelab' && (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && github.sha == github.workflow_sha && github.run_attempt == '1'
-        run: echo "name=ci-proof-$(git rev-parse HEAD:.github)" >> "$GITHUB_OUTPUT"
-      - name: Save independent executions for matching future PR inputs
-        if: steps.verified.outputs.name != ''
+        if: ${{ !cancelled() && github.repository == 'dvicory/homelab' && (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && github.sha == github.workflow_sha && github.run_attempt == '1' }}
+        env:
+          FAILED: ${{ job.status == 'failure' }}
+        run: |
+          set -euo pipefail
+          if [[ "$FAILED" == true ]]; then
+            test -s "$RUNNER_TEMP/failure.json" || exit 0
+            mv "$RUNNER_TEMP/failure.json" "$RUNNER_TEMP/proof.json"
+          fi
+          tree=$(git rev-parse HEAD:.github)
+          echo "name=ci-proof-$tree" >> "$GITHUB_OUTPUT"
+          echo "pack=ci-pack-$tree" >> "$GITHUB_OUTPUT"
+      - name: Save independent observations for matching future PR inputs
+        if: ${{ !cancelled() && steps.verified.outputs.name != '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.verified.outputs.name }}
           path: ${{ runner.temp }}/proof.json
-          retention-days: 2
+          retention-days: 90
           if-no-files-found: error
+      - name: Consolidate original archives for fast PR lookups
+        if: steps.verified.outputs.pack != ''
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/ci/evidence.py --pack
+      - name: Save short-lived download pack, never new execution evidence
+        if: steps.verified.outputs.pack != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ steps.verified.outputs.pack }}
+          path: ${{ runner.temp }}/history/*.zip
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: ignore
