@@ -13,7 +13,7 @@ in
     x86_64-linux.household-directory-runtime = "vm";
     x86_64-linux.household-directory-runtime-inputs = "fast";
     x86_64-linux.identity-provision-runtime = "vm";
-    x86_64-linux.household-sign-in-runtime = "native";
+    artifacts.kanidm = [ "identity" ];
   };
 
   den.aspects.kubernetes.services.identity.settings.phase = lib.mkOption {

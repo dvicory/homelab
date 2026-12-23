@@ -108,6 +108,7 @@ in
       homarr
       gateway
       identity
+      den.aspects.tests.household-sign-in
       monitoring
     ];
   };

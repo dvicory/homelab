@@ -80,6 +80,10 @@ let
 in
 {
   den.aspects.kubernetes.services.jellyfin.verification.all.jellyfin-contracts = "fast";
+  den.aspects.kubernetes.services.jellyfin.verification.artifacts.jellyfin = [
+    "jellyfin"
+    "jellyfin-configuration"
+  ];
 
   den.aspects.kubernetes.services.jellyfin.settings.integration = lib.mkOption {
     type = lib.types.attrs;

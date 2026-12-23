@@ -57,7 +57,7 @@ in
 {
   den.aspects.tests.${suite}.verification.clusterSuites = [ suite ];
   perSystem = { pkgs, system, ... }: {
-    legacyPackages.verificationSuites.${suite} = lib.mapAttrs (
+    verificationSuites.${suite} = lib.mapAttrs (
       name: cluster:
       lib.optionalAttrs (system == "x86_64-linux") (
         let
