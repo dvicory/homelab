@@ -79,6 +79,7 @@ let
   };
 in
 {
+  den.aspects.kubernetes.services.jellyfin.includes = [ config.den.aspects.tests.household-sign-in ];
   den.aspects.kubernetes.services.jellyfin.verification.all.jellyfin-contracts = "fast";
   den.aspects.kubernetes.services.jellyfin.verification.artifacts.jellyfin = [
     "jellyfin"
