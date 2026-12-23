@@ -10,7 +10,7 @@ let
   runners = {
     x86_64-linux = "ubuntu-24.04";
     aarch64-linux = "ubuntu-24.04-arm";
-    aarch64-darwin = "macos-15";
+    aarch64-darwin = "macos-26";
   };
   ciSystems = lib.unique config.systems;
   topology =
@@ -486,18 +486,19 @@ in
         { pkgs, ... }:
         let
           jobs = ciJobs.${system};
-          # Keep native system closures on dedicated runners. The opposite
-          # platform's (normally empty) group still participates in the build.
-          small = [
+          # Avoid a separate Mac for development tools. Keep the system
+          # separate: it alone needs the exported Linux builder closure.
+          development = [
             "devShells"
             "formatters"
             "homeConfigurations"
             (if system == "aarch64-darwin" then "nixosConfigurations" else "darwinConfigurations")
-          ];
+          ]
+          ++ lib.optional (system == "aarch64-darwin") "packages";
         in
-        builtins.removeAttrs jobs small
+        builtins.removeAttrs jobs development
         // {
-          development = pkgs.linkFarm "ci-development" (lib.genAttrs small (name: jobs.${name}));
+          development = pkgs.linkFarm "ci-development" (lib.genAttrs development (name: jobs.${name}));
           checks = pkgs.linkFarm "ci-checks-hosted" (project system "checks" (hostedChecksFor system));
         }
       )
