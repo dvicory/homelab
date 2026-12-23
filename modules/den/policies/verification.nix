@@ -111,7 +111,7 @@ in
                     builtins.toJSON [
                       e.check.drvPath
                       e.check.verificationKind
-                      (e.check.execution or null)
+                      (e.check.executions or null)
                     ]
                   )
                 ) entries
@@ -135,6 +135,20 @@ in
         ) groups
       ) (builtins.attrValues (builtins.groupBy (e: e.name) selections));
       suites = lib.partition (entry: entry.check.verificationKind == "native") selected;
+      # Multiple scenarios can share a local command without sharing a result.
+      runs = lib.concatMap (
+        entry:
+        map (execution: {
+          inherit (entry) check labels;
+          name = entry.name + lib.optionalString (execution ? scenario) "-${execution.scenario}";
+          registration =
+            removeAttrs execution [ "scenario" ]
+            // lib.optionalAttrs (execution ? scenario) {
+              app = entry.name;
+            };
+        }) entry.check.executions
+      ) suites.right;
+      requirements = suites.wrong ++ runs;
     in
     {
       # legacyPackages has one definition per key. Merge the independently
@@ -160,16 +174,18 @@ in
           };
         }) suites.right
       );
-      config.hostedNativeApplications = map (e: e.check.execution // { inherit (e) name; }) suites.right;
+      config.hostedNativeApplications = lib.mkBefore (
+        map (run: run.registration // { inherit (run) name; }) runs
+      );
       config.verificationRequirements = lib.mkMerge (
         lib.concatMap (owner: owner.requirements) owners
-        ++ map (e: { ${e.name} = e.check.verificationKind; }) selected
+        ++ map (e: { ${e.name} = e.check.verificationKind; }) requirements
       );
       config.verificationOwners = lib.mkMerge (
         map (
           owner: lib.genAttrs (lib.concatMap builtins.attrNames owner.requirements) (_: [ owner.label ])
         ) owners
-        ++ map (e: { ${e.name} = e.labels; }) selected
+        ++ map (e: { ${e.name} = e.labels; }) requirements
       );
     };
 }

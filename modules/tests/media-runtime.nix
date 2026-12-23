@@ -8,14 +8,12 @@ let
     "playback"
     "recovery"
   ];
-  scenarioName = scenario: "media-live-acceptance-${scenario}";
+  suite = "media-live";
 in
 {
-  den.aspects.tests.media-live.verification.x86_64-linux = lib.genAttrs (map scenarioName scenarios) (
-    _: "native"
-  );
+  den.aspects.tests.${suite}.verification.clusterSuites = [ suite ];
   perSystem =
-    perSystem@{ pkgs, ... }:
+    { pkgs, system, ... }:
     let
       python = pkgs.python3.withPackages (ps: [ ps.pyyaml ]);
       # Freeze both sides of the old API/image pair independently of this checkout.
@@ -26,107 +24,133 @@ in
         rev = "90920bac376c6640478c1c45feaf6afa2c1c3900";
         narHash = "sha256-2KHmKX0smBDl3Pk554o30z44RxN2sAP1yX5gPvImSBM=";
       };
-      cluster = config.den.clusters.prod-home // {
-        routes = config.flake.clusterRoutes.prod-home.routes;
-      };
-      compute =
-        config.den.hosts.${cluster.hostSystem}.${cluster.hostName}.settings.virtualization.compute;
-      computeResources = {
-        inherit (compute) accelerator instance retainedPaths;
-        inherit (config.flake.clusterResources.prod-home) mediaPaths;
-      };
-      fixtureCluster = lib.recursiveUpdate cluster {
-        settings.kubernetes.services.jellyfin.administrator = "Jellyfin Admin";
-      };
-      configurationFor =
-        targetCluster:
-        (config.den.aspects.kubernetes.services.media.configuration."k8s-manifests" {
-          cluster = targetCluster;
-          routes = targetCluster.routes;
-          inherit computeResources;
-        }).applications.media-configuration.objects;
-      jellyfinApplications =
-        (config.den.aspects.kubernetes.services.jellyfin."k8s-manifests" {
-          cluster = fixtureCluster;
-          routes = fixtureCluster.routes;
-          inherit computeResources;
-        }).applications;
-      objectFor =
-        kind: name: objects:
-        lib.findFirst (
-          object: object.kind == kind && object.metadata.name == name
-        ) (throw "Missing native media fixture ${kind}/${name}") objects;
-      # Package the routed media workloads, not every application in the
-      # cluster. The test independently requires its expected admin routes.
-      mediaRoutes = lib.filterAttrs (_: route: route.namespace == "media") cluster.routes;
-      manifests = ../../generated/manifests/prod-home;
-      fixture = pkgs.writeText "media-native-fixture.json" (
-        builtins.toJSON {
-          jellyfinPod =
-            (objectFor "Deployment" "jellyfin" jellyfinApplications.jellyfin.objects).spec.template.spec;
-          jellarrPod =
-            (objectFor "Job" "jellyfin-configuration" jellyfinApplications.jellyfin-configuration.objects)
-            .spec.template.spec;
-          jellarrData =
-            (objectFor "ConfigMap" "jellarr-configuration" jellyfinApplications.jellyfin-configuration.objects)
-            .data;
-          configuration =
-            (objectFor "ConfigMap" "media-configuration" (configurationFor fixtureCluster)).data;
-          changedAdministratorConfiguration =
-            (objectFor "ConfigMap" "media-configuration" (
-              configurationFor (
-                lib.recursiveUpdate fixtureCluster {
-                  settings.kubernetes.services.jellyfin.administrator = "Another Administrator";
-                }
-              )
-            )).data;
-          # Fresh onboarding must not depend on production's publication phase.
-          seerrPhases = lib.genAttrs [ "initial" "ready" ] (
-            phase:
-            objectFor "Job" "media-config-seerr" (
-              configurationFor (
-                lib.recursiveUpdate fixtureCluster {
-                  settings.kubernetes.services.seerr.phase = phase;
-                }
-              )
-            )
+      mediaFor =
+        clusterName: definition:
+        let
+          cluster = definition // {
+            routes = config.flake.clusterRoutes.${clusterName}.routes;
+          };
+          compute =
+            config.den.hosts.${cluster.hostSystem}.${cluster.hostName}.settings.virtualization.compute;
+          computeResources = {
+            inherit (compute) accelerator instance retainedPaths;
+            inherit (config.flake.clusterResources.${clusterName}) mediaPaths;
+          };
+          fixtureCluster = lib.recursiveUpdate cluster {
+            settings.kubernetes.services.jellyfin.administrator = "Jellyfin Admin";
+          };
+          configurationFor =
+            targetCluster:
+            (config.den.aspects.kubernetes.services.media.configuration."k8s-manifests" {
+              cluster = targetCluster;
+              routes = targetCluster.routes;
+              inherit computeResources;
+            }).applications.media-configuration.objects;
+          jellyfinApplications =
+            (config.den.aspects.kubernetes.services.jellyfin."k8s-manifests" {
+              cluster = fixtureCluster;
+              routes = fixtureCluster.routes;
+              inherit computeResources;
+            }).applications;
+          objectFor =
+            kind: name: objects:
+            lib.findFirst (
+              object: object.kind == kind && object.metadata.name == name
+            ) (throw "Missing native media fixture ${kind}/${name}") objects;
+          # Package the routed media workloads, not every application in the
+          # cluster. The test independently requires its expected admin routes.
+          mediaRoutes = lib.filterAttrs (_: route: route.namespace == "media") cluster.routes;
+          manifests = ../../generated/manifests + "/${clusterName}";
+          fixture = pkgs.writeText "media-native-fixture.json" (
+            builtins.toJSON {
+              manifests = "${source}/generated/manifests/${clusterName}";
+              jellyfinPod =
+                (objectFor "Deployment" "jellyfin" jellyfinApplications.jellyfin.objects).spec.template.spec;
+              jellarrPod =
+                (objectFor "Job" "jellyfin-configuration" jellyfinApplications.jellyfin-configuration.objects)
+                .spec.template.spec;
+              jellarrData =
+                (objectFor "ConfigMap" "jellarr-configuration" jellyfinApplications.jellyfin-configuration.objects)
+                .data;
+              configuration =
+                (objectFor "ConfigMap" "media-configuration" (configurationFor fixtureCluster)).data;
+              changedAdministratorConfiguration =
+                (objectFor "ConfigMap" "media-configuration" (
+                  configurationFor (
+                    lib.recursiveUpdate fixtureCluster {
+                      settings.kubernetes.services.jellyfin.administrator = "Another Administrator";
+                    }
+                  )
+                )).data;
+              # Fresh onboarding must not depend on production's publication phase.
+              seerrPhases = lib.genAttrs [ "initial" "ready" ] (
+                phase:
+                objectFor "Job" "media-config-seerr" (
+                  configurationFor (
+                    lib.recursiveUpdate fixtureCluster {
+                      settings.kubernetes.services.seerr.phase = phase;
+                    }
+                  )
+                )
+              );
+            }
           );
-        }
-      );
-      source = lib.fileset.toSource {
-        root = ../..;
-        fileset = lib.fileset.unions (
-          [
-            ./media-live-acceptance.py
-            ./media_request.py
-            ./media_catalog.py
-            ../../assets/media-policy/source.json
-            ../../assets/media-policy/required-formats.json
-            (manifests + "/media-configuration")
-          ]
-          ++ lib.concatLists (
-            lib.mapAttrsToList (
-              name: route:
-              [ (manifests + "/${route.service}") ]
-              ++ lib.optionals (route.auth == "admin-gateway") [
-                (manifests + "/identity-gateway/HTTPRoute-${name}.yaml")
-                (manifests + "/identity-gateway/SecurityPolicy-${name}-admin.yaml")
+          source = lib.fileset.toSource {
+            root = ../..;
+            fileset = lib.fileset.unions (
+              [
+                ./media-live-acceptance.py
+                ./media_request.py
+                ./media_catalog.py
+                ../../assets/media-policy/source.json
+                ../../assets/media-policy/required-formats.json
+                (manifests + "/media-configuration")
               ]
-            ) mediaRoutes
-          )
-        );
-      };
-      runner = pkgs.writeShellApplication {
-        name = "media-live-acceptance";
-        runtimeInputs = [
-          python
-          pkgs.docker-client
-          pkgs.openssl
-        ];
-        text = ''
-          exec python ${source}/modules/tests/media-live-acceptance.py --fixture ${fixture} --seerr-baseline ${oldHomelab} "$@"
-        '';
-      };
+              ++ lib.concatLists (
+                lib.mapAttrsToList (
+                  name: route:
+                  [ (manifests + "/${route.service}") ]
+                  ++ lib.optionals (route.auth == "admin-gateway") [
+                    (manifests + "/identity-gateway/HTTPRoute-${name}.yaml")
+                    (manifests + "/identity-gateway/SecurityPolicy-${name}-admin.yaml")
+                  ]
+                ) mediaRoutes
+              )
+            );
+          };
+        in
+        {
+          media-live-acceptance = pkgs.writeShellApplication {
+            passthru = {
+              verificationKind = "native";
+              executions = lib.optionals (system == "x86_64-linux") (
+                map (scenario: {
+                  inherit scenario;
+                  arguments = [
+                    "--docker-host"
+                    "unix:///var/run/docker.sock"
+                    "--platform"
+                    "linux/amd64"
+                    "--scenario"
+                    scenario
+                  ];
+                  timeoutSeconds = 2700;
+                  requirements.docker = true;
+                  cleanupPrefix = "homelab-media-live-";
+                }) scenarios
+              );
+            };
+            name = "media-live-acceptance";
+            runtimeInputs = [
+              python
+              pkgs.docker-client
+              pkgs.openssl
+            ];
+            text = ''
+              exec python ${source}/modules/tests/media-live-acceptance.py --fixture ${fixture} --seerr-baseline ${oldHomelab} "$@"
+            '';
+          };
+        };
     in
     {
       checks.media-producer-exit =
@@ -380,33 +404,6 @@ in
             PY
             touch "$out"
           '';
-      hostedNativeApplications = lib.mkBefore (
-        map
-          (scenario: {
-            name = scenarioName scenario;
-            app = "media-live-acceptance";
-            arguments = [
-              "--docker-host"
-              "unix:///var/run/docker.sock"
-              "--platform"
-              "linux/amd64"
-              "--scenario"
-              scenario
-            ];
-            timeoutSeconds = 2700;
-            requirements.docker = true;
-            cleanupPrefix = "homelab-media-live-";
-          })
-          (
-            builtins.filter (
-              scenario: perSystem.config.verificationRequirements ? ${scenarioName scenario}
-            ) scenarios
-          )
-      );
-      packages.media-live-acceptance = runner;
-      apps.media-live-acceptance = {
-        type = "app";
-        program = lib.getExe runner;
-      };
+      verificationSuites.${suite} = lib.mapAttrs mediaFor config.den.clusters;
     };
 }

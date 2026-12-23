@@ -35,7 +35,6 @@ from urllib.parse import urlencode, urlsplit
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
-MANIFESTS = ROOT / "generated/manifests/prod-home"
 SCENARIOS = ("configuration", "authentication", "playback", "recovery")
 
 
@@ -193,13 +192,6 @@ def prefetch_images(docker_prefix, env, images, platform):
             pending.result()
     return unique
 
-
-def manifest(group, name):
-    return yaml.safe_load((MANIFESTS / group / name).read_text())
-
-
-def pod(group, name):
-    return manifest(group, name)["spec"]["template"]["spec"]
 
 
 # Hundreds of native policy probes share one isolated interpreter, not HTTP
@@ -631,6 +623,13 @@ def main():
     server = json.loads(docker("version", "--format", "{{json .Server}}"))
     require(tuple(map(int, server["ApiVersion"].split("."))) >= (1, 45), "Docker API 1.45+ is required for Linux volume subpaths")
     fixture = json.loads(args.fixture.read_text())
+
+    def manifest(group, name):
+        return yaml.safe_load((Path(fixture["manifests"]) / group / name).read_text())
+
+    def pod(group, name):
+        return manifest(group, name)["spec"]["template"]["spec"]
+
     cm = fixture["configuration"]
     policy = json.loads(cm["seerr.json"])
     configarr_pod = pod("media-configuration", "Job-media-configarr.yaml")

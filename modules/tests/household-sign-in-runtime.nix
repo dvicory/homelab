@@ -45,7 +45,7 @@ in
             household-sign-in-runtime = pkgs.writeShellApplication {
               passthru = {
                 verificationKind = "native";
-                inherit execution;
+                executions = [ execution ];
               };
               name = "household-sign-in-runtime";
               runtimeInputs = [

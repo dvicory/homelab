@@ -93,6 +93,26 @@ A family report alone is diagnostic. To run and check the entire suite
 on one disposable cluster, use `.#verify-kubernetes-api` instead of the
 family app and omit `--family` and its value from both local commands.
 
+### `household-sign-in-runtime` on `x86_64-linux`
+
+Executor requirements: `docker`, `ownedStorage`, `root`.
+The disposable executor must resolve `id.bzfx.net` to
+`127.0.0.1`; the application does not edit host resolution.
+Use an exclusive disposable runner with owned Docker and scratch storage,
+never a shared daemon or a production host. Prefer the hosted executor,
+which prepares this storage, over running the command on a workstation.
+
+
+```sh
+nix run .#household-sign-in-runtime --
+```
+
+To use the hosted executor for a reviewed ref instead:
+
+```sh
+gh workflow run ci.yml --ref "$REF" -f system=x86_64-linux -f check=household-sign-in-runtime
+```
+
 ### `media-live-acceptance-configuration` on `x86_64-linux`
 
 Executor requirements: `docker`.
@@ -151,26 +171,6 @@ To use the hosted executor for a reviewed ref instead:
 
 ```sh
 gh workflow run ci.yml --ref "$REF" -f system=x86_64-linux -f check=media-live-acceptance-recovery
-```
-
-### `household-sign-in-runtime` on `x86_64-linux`
-
-Executor requirements: `docker`, `ownedStorage`, `root`.
-The disposable executor must resolve `id.bzfx.net` to
-`127.0.0.1`; the application does not edit host resolution.
-Use an exclusive disposable runner with owned Docker and scratch storage,
-never a shared daemon or a production host. Prefer the hosted executor,
-which prepares this storage, over running the command on a workstation.
-
-
-```sh
-nix run .#household-sign-in-runtime --
-```
-
-To use the hosted executor for a reviewed ref instead:
-
-```sh
-gh workflow run ci.yml --ref "$REF" -f system=x86_64-linux -f check=household-sign-in-runtime
 ```
 
 ### `verify-kubernetes-api-argo` on `x86_64-linux`
