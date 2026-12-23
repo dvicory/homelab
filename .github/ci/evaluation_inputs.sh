@@ -48,8 +48,13 @@ jq -er '.batches[].paths[]' "$work/projection.json" | sort -u > "$work/paths"
 while IFS= read -r drv; do
   [[ $drv =~ $store_path && $drv == *.drv ]] || exit 1
 done < "$work/paths"
-# Even signed evaluator inputs must not travel as unsigned graph members.
-nix path-info --recursive --json --stdin < "$work/paths" | jq -e 'length > 0 and all(.[]; .ca != null)' >/dev/null || native
+# Substituted inputs can be signed rather than content-addressed. Verify
+# the signatures in the exported store, not just on the source runner.
+nix path-info --recursive --json --json-format 1 --stdin < "$work/paths" |
+  jq -r 'to_entries[] | select(.value.ca == null) | .key' > "$work/require-signature"
 nix copy --to "file://$work/graph?compression=zstd" --stdin < "$work/paths" || native
+if [[ -s $work/require-signature ]]; then
+  nix store verify --store "file://$work/graph" --no-contents --sigs-needed 1 --stdin < "$work/require-signature" || native
+fi
 tar -C "$work" -cf "$RUNNER_TEMP/darwin.tar" projection.json graph
 echo "digest=$(sha256sum "$RUNNER_TEMP/darwin.tar" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"

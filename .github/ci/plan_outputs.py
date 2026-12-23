@@ -1,4 +1,5 @@
 """Resolve only the work owned by this worker, using current Nix identities."""
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -55,17 +56,25 @@ def build_outputs(root, system, batch=None):
     bundle, misses = resolve_outputs(declarations, load(root))
     if misses:
         paths = sorted({d['artifact']['drvPath'] for d in misses})
-        # Aliases can share a derivation. Realize it once and account for every name.
-        try:
-            builds = nix('build', '--json', '--keep-going', '--max-jobs', '2',
-                         '--out-link', str(root / 'result'), *(p + '^*' for p in paths))
-        except subprocess.CalledProcessError:
-            (root / 'failed.json').write_text(json.dumps(misses))
-            raise
-        (root / 'build.json').write_text(json.dumps(builds))
-        results = {b['drvPath']: b for b in builds}
-        if len(builds) != len(paths) or set(results) != set(paths):
-            raise ValueError('missing or unexpected Nix build results')
+        # A failed multi-installable build doesn't identify which members
+        # failed. Bound concurrency and keep one exit status per derivation.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            jobs = {
+                path: pool.submit(nix, 'build', '--json', '--max-jobs', '1',
+                                  '--out-link', str(root / f'result-{i}'), path + '^*')
+                for i, path in enumerate(paths)
+            }
+        failed = [d for d in misses if isinstance(jobs[d['artifact']['drvPath']].exception(),
+                                                  subprocess.CalledProcessError)]
+        if failed:
+            (root / 'failed.json').write_text(json.dumps(failed))
+        results = {}
+        for path, job in jobs.items():
+            result, = job.result()
+            if result['drvPath'] != path:
+                raise ValueError('Nix returned a different derivation')
+            results[path] = result
+        (root / 'build.json').write_text(json.dumps(list(results.values())))
         for d in misses:
             result = results[d['artifact']['drvPath']]
             bundle['artifacts'].append(d)
