@@ -8,7 +8,7 @@ import subprocess
 import sys
 from urllib.parse import quote
 
-from evidence import load, lookup
+from evidence import failed_runtime, load, lookup
 
 CACHE = os.environ.get('HOMELAB_BINARY_CACHE', 'https://dvicory-homelab.cachix.org')
 
@@ -35,8 +35,13 @@ def substitute(entry):
 def resolve(entries, proofs):
     checks = []
     for entry in entries:
-        hit = lookup(proofs, dict(role='build', system='x86_64-linux', group='runtime',
-                                  check=entry['name'], artifact=entry['artifact']))
+        declaration = dict(role='build', system='x86_64-linux', group='runtime',
+                           check=entry['name'], artifact=entry['artifact'])
+        if failed_runtime(proofs, declaration):
+            # A signed substitute can predate an observed failure too.
+            entry.update(fresh=True, alternatives={})
+            continue
+        hit = lookup(proofs, declaration)
         if hit:
             entry.update(build=hit['build'], reusedFrom=hit['reusedFrom'])
         else:
@@ -82,7 +87,8 @@ def dispatch(entries):
     for entry in misses:
         name = entry['name']
         rows.append(dict(system='x86_64-linux', group='runtime', check=name, artifact=quote(name, safe=''),
-                         requirements=entry['requirements'], vendors=list(entry['alternatives'])))
+                         fresh=entry.get('fresh', False), requirements=entry['requirements'],
+                         vendors=list(entry['alternatives'])))
     return rows
 
 

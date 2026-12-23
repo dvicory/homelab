@@ -160,6 +160,12 @@ def account(plan, inventories, receipts, reports, artifacts, *, prior=None, reus
         require(isinstance(outputs, dict) and outputs and all(isinstance(path, str) and path.startswith("/nix/store/")
                 for path in outputs.values()), "missing/invalid successful build outputs")
         artifact = declared_artifacts[identity]
+        if identity[2] == "runtime" and identity[1] == "x86_64-linux" and preflight is not None:
+            from evidence import failed_runtime
+            item = runtime[identity[3]]
+            if failed_runtime(proofs, receipt | {"artifact": item["artifact"]}):
+                require("build" not in item and receipt.get("fresh") is True and not receipt.get("vendor")
+                        and not receipt.get("reusedFrom"), "failed runtime requires a fresh execution")
         require(result["drvPath"] == artifact["drvPath"] and outputs == artifact["outputs"],
                 "execution built an artifact other than its Nix declaration")
         if receipt.get("reusedFrom") is not None:
@@ -653,6 +659,21 @@ def self_test():
         except ValueError:
             continue
         raise AssertionError("invalid cache inventory accepted")
+
+    blocked = [{"run": "9", "builds": [], "failed": [artifacts[index]]}]
+    retry = dict(name=entry["name"], artifact=entry["artifact"], priority=0, requirements={})
+    resolve([retry], blocked)
+    assert dispatch([retry])[0]["fresh"] and "build" not in retry
+    try:
+        account(plan, inventories, receipts[:index] + receipts[index+1:], reports,
+                artifacts[:index] + artifacts[index+1:], preflight={"checks": [entry]}, proofs=blocked)
+    except ValueError as error:
+        assert "fresh execution" in str(error)
+    else:
+        raise AssertionError("a signed cache hit erased a newer runtime failure")
+    rerun = copy.deepcopy(receipts)
+    rerun[index]["fresh"] = True
+    assert account(plan, inventories, rerun, reports, artifacts, preflight={"checks": [retry]}, proofs=blocked) == proof
 
     rewind_receipts = copy.deepcopy(receipts)
     rewind_artifacts = copy.deepcopy(artifacts)

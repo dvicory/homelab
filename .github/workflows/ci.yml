@@ -292,7 +292,7 @@ jobs:
         if: >-
           failure() && github.run_attempt == '1' &&
           (github.event_name == 'push' || github.event_name == 'schedule') &&
-          steps.execute.outcome == 'failure'
+          (steps.execute.outcome == 'failure' || (github.job == 'native-applications' && steps.execute.outcome == 'success'))
         run: |
           if test -s "$RUNNER_TEMP/ci-artifact.json"; then
             jq -s . "$RUNNER_TEMP/ci-artifact.json" > "$RUNNER_TEMP/failed.json"
@@ -459,12 +459,13 @@ jobs:
           SYSTEM: ${{ matrix.system }}
           GROUP: ${{ matrix.group }}
           CHECK: ${{ matrix.check }}
+          FRESH_RUNTIME: ${{ matrix.fresh || false }}
           GRAPH_DIGEST: ${{ env.DARWIN_GRAPH }}
           RECORD_EVALUATION_PATHS: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.system == 'aarch64-darwin' && matrix.group == 'checks' && (vars.CACHIX_CACHE == 'dvicory-homelab' || needs.plan.outputs.publish-r2 == 'true') }}
         run: |
           set -euo pipefail
           # Restrict import-from-derivation as well as the final check build.
-          if [[ "$GITHUB_EVENT_NAME" == schedule && ( "$GROUP" == runtime || "$GROUP" == checks ) ]]; then
+          if [[ "$FRESH_RUNTIME" == true || ( "$GITHUB_EVENT_NAME" == schedule && ( "$GROUP" == runtime || "$GROUP" == checks ) ) ]]; then
             export NIX_CONFIG="${NIX_CONFIG:-}"$'\nsubstituters = https://cache.nixos.org'
           fi
           if [ -n "$GRAPH_DIGEST" ]; then
@@ -484,6 +485,9 @@ jobs:
           if [ "$GROUP" = runtime ]; then
             # One runtime suite on this runner, never competing test heaps.
             build_args+=(--max-jobs 1)
+            if [[ "$FRESH_RUNTIME" == true ]]; then
+              build_args+=(--option substituters https://cache.nixos.org)
+            fi
           fi
           # Release the evaluation heap before any build/VM starts (PR #64).
           if [ "$GROUP" = checks ] && [ -z "$CHECK" ]; then
@@ -546,6 +550,7 @@ jobs:
           SYSTEM: ${{ matrix.system }}
           GROUP: ${{ matrix.group }}
           CHECK: ${{ matrix.check }}
+          FRESH_RUNTIME: ${{ matrix.fresh || false }}
         run: |
           set -euo pipefail
           if [[ -s "$RUNNER_TEMP/ci-receipt.json" || -s "$RUNNER_TEMP/groups.json" ]]; then exit 0; fi
@@ -560,9 +565,10 @@ jobs:
           fi
           jq -n --arg system "$SYSTEM" --arg group "$GROUP" --arg check "$CHECK" \
             --argjson bindings "$bindings" --arg vendor "${REWIND_VENDOR:-}" \
+            --argjson fresh "$FRESH_RUNTIME" \
             --slurpfile build "$RUNNER_TEMP/build.json" --slurpfile checks "$RUNNER_TEMP/executed-checks.json" \
             '{role: "build", system: $system, group: $group, check: $check, build: $build[0],
-              checks: $checks[0], bindings: $bindings, vendor: $vendor}' \
+              checks: $checks[0], bindings: $bindings, vendor: $vendor, fresh: $fresh}' \
             > "$RUNNER_TEMP/ci-receipt.json"
 
       - name: Upload successful build receipt
@@ -631,6 +637,7 @@ jobs:
             check: ""
             artifact: ""
             vendors: []
+            fresh: false
             requirements: {kvm: false, uidRange: false, cgroups: false}
     runs-on: *hosted-runner
     steps: *build-steps
@@ -978,8 +985,6 @@ jobs:
             "$program" "${report_arguments[@]}"
             sha256sum "$report" | cut -d ' ' -f 1 > "$RUNNER_TEMP/native-report-sha256"
           fi
-      - *record-failure
-      - *upload-failure
       - name: Record independent owned cleanup
         if: always()
         run: |
@@ -1046,6 +1051,8 @@ jobs:
             # disposable runner owns final /nix mount, loop and image teardown.
           fi
           printf 'TMPDIR=%s\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - *record-failure
+      - *upload-failure
       - name: Upload native execution diagnostics
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -25,11 +25,11 @@ def _pages(endpoint, field):
     while True:
         response = json.loads(api(f'{endpoint}&per_page=100&page={page}'))
         rows = response[field]
+        if len(rows) < min(100, response['total_count'] - (page - 1) * 100):
+            raise ValueError('incomplete history')
         yield from rows
         if page * 100 >= response['total_count']:
             return
-        if not rows:
-            raise ValueError('incomplete history')
         page += 1
 
 
@@ -149,7 +149,14 @@ def _select(history, base, now):
         if not 0 <= age < HISTORY:
             continue
         if 'failed' in proof:
-            seen.update(_key(d, d['artifact']) for d in proof['failed'])
+            blocked = []
+            for d in proof['failed']:
+                key = _key(d, d['artifact'])
+                if key not in seen and d['role'] == 'build' and d['group'] == 'runtime':
+                    blocked.append(d)
+                seen.add(key)
+            if blocked:
+                matches.append(proof | dict(failed=blocked, plan={}, results={}, builds=[]))
             continue
         builds = []
         for receipt in proof['builds']:
@@ -168,7 +175,7 @@ def _select(history, base, now):
             need_plan = False
         if exact or builds or results:
             matches.append(proof | dict(builds=builds, results=results, plan=proof['plan'] if exact else {}))
-    matches.sort(key=lambda p: p['source'] != base)
+    matches.sort(key=lambda p: not p['plan'])
     return matches
 
 
@@ -176,6 +183,13 @@ class _Proofs(list):
     def __init__(self, proofs):
         super().__init__(proofs)
         self.index = {_key(r, r['build'][0]): (r, p['run']) for p in self for r in p['builds']}
+        self.blocked = {_key(d, d['artifact']) for p in self for d in p.get('failed', [])}
+
+
+def failed_runtime(proofs, declaration):
+    return bool(proofs) and _key(declaration, declaration['artifact']) in (
+        proofs if isinstance(proofs, _Proofs) else _Proofs(proofs)
+    ).blocked
 
 
 def load(root):
@@ -276,6 +290,11 @@ def _self_test():
     assert lookup(_select([failed | dict(failed=[native]), good], base, now), declaration)
     assert not _select([failed, good], base, now)
     assert lookup(_select([good, failed], base, now), declaration)
+    vm = declaration | dict(group='runtime')
+    passed = good | dict(builds=[identity | dict(group='runtime', build=[artifact])])
+    bad = failed | dict(failed=[vm])
+    assert failed_runtime(_select([bad, passed], base, now), vm)
+    assert not failed_runtime(_select([passed, bad], base, now), vm)
     print('Main proof origin, age limits, failure precedence and exact build identity controls passed.')
 
 
@@ -309,6 +328,8 @@ if __name__ == '__main__':
         with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
             print('digest=' + sha256(data).hexdigest(), file=output)
             print('archive=ci-base-' + os.environ['GITHUB_RUN_ATTEMPT'], file=output)
-            if proofs[0]['source'] == base:
+            if proofs[0]['plan']:
                 print('exact=true', file=output)
-            print('run=' + next((p['run'] for p in proofs if p['event'] == 'push'), proofs[0]['run']), file=output)
+            baseline = next((p['run'] for p in proofs if p['event'] == 'push' and 'failed' not in p), None)
+            if baseline:
+                print('run=' + baseline, file=output)

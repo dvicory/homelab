@@ -617,6 +617,10 @@ def main():
 
     args = parse_args()
     selected = set(SCENARIOS) if args.scenario is None else {args.scenario}
+    # Playback must still work on the same fixture after credential
+    # replacement, the historical restore and return to the current Seerr.
+    if args.scenario == "playback":
+        selected.add("recovery")
     require(args.docker_host.startswith("unix:///") and Path(args.docker_host[7:]).is_socket(), "only an existing explicit local Unix Docker socket is allowed")
     require(not os.environ.get("PYTHONOPTIMIZE"), "acceptance cannot run with Python optimization")
     for executable in ("docker", "openssl"):
@@ -1518,7 +1522,7 @@ import(process.argv[1]);
             require(verify_seerr() == seerr_baseline, "changed administrator declaration altered initialized Seerr state")
 
             seerr_write = lambda path, method, body: request(ports["seerr"], "/api/v1" + path, key=keys["seerr"], method=method, body=body)
-            if "authentication" in selected:
+            if selected.intersection(("authentication", "playback")):
                 # Existing-state rotation: fence the old writers BEFORE publication.
                 # Docker exercises the native processes/retained volumes, not Argo
                 # scheduling or Kubernetes foreground Job garbage collection.
