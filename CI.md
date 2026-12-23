@@ -248,8 +248,8 @@ verification for up to 90 days. If GitHub never assigns a Mac, CI can
 keep fully verified Linux results while the gate stays red. A successful
 retry qualifies only if every earlier attempt was blocked solely by
 unassigned Macs, not failed tests. The workflow tree, platform,
-derivation and outputs must match. CI checks each package, development
-tool and configuration separately, even when one runner builds several.
+derivation and outputs must match. CI tracks fast checks, packages,
+development tools and configurations individually, even in a batch.
 A newer recorded failure blocks the older result. Native acceptance
 also requires a result less than 24 hours old and matching arguments,
 image, kernel, Docker and checked reports. PRs and manual runs cannot
@@ -265,6 +265,10 @@ A heartbeat test can use a qualified Rewind driver on compatible hardware.
 Otherwise CI selects QEMU before execution. Failures are never retried
 with a different driver. To qualify without publishing, dispatch with
 `check=rewind-heartbeat` and `system=x86_64-linux`.
+
+The monitoring credential scan runs once on x86 Linux over the same
+manifests and documentation. The gate rejects different portable
+commands or inputs. Unmarked checks still run on their native platforms.
 
 Each platform renders and
 validates its own manifests and schemas. Hosted Kyverno scenarios run
@@ -305,7 +309,8 @@ for broader scope. `nix eval --json .#verification` shows how selected
 hosts and clusters contribute obligations. For independently registered
 checks, removing the last obligation does not remove the check.
 Use `perSystem.verificationRequirements` for independent fleet guarantees.
-The supported kinds are `fast`, `vm`, `container` and `native`.
+Use `portable` only for a `perSystem.portableChecks` script over common
+repository inputs. Use `fast`, `vm`, `container` or `native` otherwise.
 
 ## How the jobs fit together
 

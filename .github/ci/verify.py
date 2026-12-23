@@ -60,18 +60,12 @@ def shared_checks(inventory):
 
 
 def executed(inventory, system):
-    return [e for e in inventory["fast"] if system == "x86_64-linux" or not e.get("sharedPolicy")]
+    return [e for e in inventory["fast"] if system == "x86_64-linux"
+            or not (e.get("sharedPolicy") or e.get("portable"))]
 
 
-def record_checks(root, system):
-    inventory = json.loads((root / "check-inventory.json").read_bytes())
-    checks = [{"name": e["name"], "drvPath": e["drvPath"]} for e in executed(inventory, system)]
-    bindings = {}
-    for name in set(shared_checks(inventory).values()):
-        require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name), "invalid binding name")
-        bindings[name] = (root / "result" / name).read_text().strip()
-    (root / "executed-checks.json").write_text(json.dumps(checks))
-    (root / "bindings.json").write_text(json.dumps(bindings))
+def portable_checks(inventory):
+    return {e["name"]: e["portable"] for e in inventory["fast"] if e.get("portable")}
 
 
 def account(plan, inventories, receipts, reports, artifacts, *, prior=None, reuse=None, preflight=None, proofs=()):
@@ -92,7 +86,9 @@ def account(plan, inventories, receipts, reports, artifacts, *, prior=None, reus
         receipts, artifacts = receipts.copy(), artifacts.copy()
         runtime = runtime_receipts(preflight, inventories, receipts, artifacts)
     policies = shared_checks(inventories["x86_64-linux"])
-    digests = set()
+    portable = portable_checks(inventories["x86_64-linux"])
+    require(all(re.fullmatch("[0-9a-f]{64}", d) for d in portable.values()), "invalid portable identity")
+    digests = {}
     for system, platform in plan.items():
         inventory = inventories[system]
         lazy = {part: [{k: v for k, v in entry.items() if k != "drvPath"} for entry in entries]
@@ -106,7 +102,8 @@ def account(plan, inventories, receipts, reports, artifacts, *, prior=None, reus
                 "partition replaced a registered check derivation/capability")
         groups = platform["groups"]
         require(len(groups) == len(set(groups)) and "checks" in groups, "missing/duplicate standard output group")
-        expected[("build", system, "checks", "")] = executed(inventory, system)
+        for entry in executed(inventory, system):
+            expected[("build", system, "checks", entry["name"])] = [entry]
         for category, members in platform["outputMembers"].items():
             require(category not in ("checks", "runtime") and len(set(members)) == len(members),
                     "invalid or duplicate output registration")
@@ -114,6 +111,10 @@ def account(plan, inventories, receipts, reports, artifacts, *, prior=None, reus
                 expected[("build", system, category, name)] = []
         require(shared_checks(inventory) == policies,
                 "inconsistent shared policy identities")
+        require(portable_checks(inventory) == portable, "different portable check inputs or commands")
+        require(not portable.keys() & (policies.keys() | set(policies.values())), "ambiguous shared check")
+        require(set(policies.values()) <= {e["name"] for e in executed(inventory, system)},
+                "missing native policy binding")
         for entry in inventory["runtime"]:
             require(entry["hosted"] and entry["runtime"], "invalid hosted runtime classification")
             expected[("build", system, "runtime", entry["name"])] = [entry]
@@ -173,7 +174,7 @@ def account(plan, inventories, receipts, reports, artifacts, *, prior=None, reus
             source = [r for p in proofs if p["run"] == receipt["reusedFrom"]
                       for r in p["builds"] if key(r) == identity]
             require(len(source) == 1 and all(
-                source[0].get(k, {}) == receipt.get(k, {}) for k in ("build", "checks", "bindings")
+                source[0].get(k) == receipt.get(k) for k in ("build", "checks", "binding")
             ), "missing or replaced main build evidence")
         if identity[0] == "native":
             require(receipt["application"] == declared and receipt["checks"] == [], "omitted/replaced native execution")
@@ -197,11 +198,10 @@ def account(plan, inventories, receipts, reports, artifacts, *, prior=None, reus
             verified[identity[2]] = proof
         else:
             checks = [{"name": entry["name"], "drvPath": entry["drvPath"]} for entry in declared]
-            if identity[2] == "checks":
-                bindings = receipt.get("bindings", {})
-                require(set(bindings) == set(policies.values()), "missing or unexpected shared check binding")
-                require(all(re.fullmatch("[0-9a-f]{64}", v) for v in bindings.values()), "invalid policy input digest")
-                digests.add(tuple(sorted(bindings.items())))
+            if identity[2] == "checks" and identity[3] in policies.values():
+                digest = receipt.get("binding", "")
+                require(re.fullmatch("[0-9a-f]{64}", digest), "missing or invalid policy input digest")
+                require(digests.setdefault(identity[3], digest) == digest, "native policy inputs differ")
             if identity[2] == "runtime" and receipt.get("vendor"):
                 entry = runtime[identity[3]]
                 require(identity[1] == "x86_64-linux" and entry["rewind"] and
@@ -209,9 +209,8 @@ def account(plan, inventories, receipts, reports, artifacts, *, prior=None, reus
                         "unexpected Rewind execution")
                 checks = [{"name": identity[3], "drvPath": artifact["drvPath"]}]
             require(receipt["checks"] == checks, "omitted/replaced check derivation execution")
-            if identity[2] == "runtime":
-                require(result["drvPath"] == checks[0]["drvPath"], "runtime receipt built a replacement derivation")
-    require(len(digests) <= 1, "native policy inputs differ; x86 verification cannot cover other platforms")
+            if identity[2] in ("runtime", "checks"):
+                require(result["drvPath"] == checks[0]["drvPath"], "check receipt built a replacement derivation")
     require(set(reports) == expected_reports, "missing/unexpected approved native report")
     return verified
 
@@ -364,6 +363,7 @@ def coverage(plan, skip_members=()):
                 "features": sorted(check.get("requiredSystemFeatures", [])),
                 "requires": sorted(k for k, v in check.get("requirements", {}).items() if v),
                 "sharedPolicy": check.get("sharedPolicy"),
+                "portable": bool(check.get("portable")),
                 "obligation": obligations.get(check["name"]),
                 "owners": sorted(owners.get(check["name"], [])),
             }
@@ -477,8 +477,11 @@ def self_test():
                         "groups": ["checks", "packages", "darwinConfigurations", "futureOutputGroup"],
                         "priority": [], "nativeApplications": []}
         for group in plan[system]["groups"]:
-            execution("build", system, group, "" if group == "checks" else "default", build(f"{system}-{group}"),
-                      checks=[{"name": "contract", "drvPath": result["drvPath"]}] if group == "checks" else [])
+            if group == "checks":
+                execution("build", system, group, "contract", result,
+                          checks=[{"name": "contract", "drvPath": result["drvPath"]}])
+            else:
+                execution("build", system, group, "default", build(f"{system}-{group}"), checks=[])
         execution("build", system, "runtime", "runtime-proof", runtime_result,
                   checks=[{"name": "runtime-proof", "drvPath": runtime_result["drvPath"]}])
     application = {"name": "native-proof", "reportFile": "proof.json", "reportCheckArguments": ["--check-report", "proof.json"]}
@@ -644,6 +647,11 @@ def self_test():
     graph = {"inventory": inventories[mac]}
     _, rows, transfer = darwin_plan(combined, graph, builder, history)
     assert not rows and not transfer
+    changed_check = build("changed-check")
+    combined["checks"]["checks"]["added"] = changed_check
+    _, rows, transfer = darwin_plan(combined, graph, builder, history)
+    assert [r["group"] for r in rows] == ["checks"] and transfer["checks"]["paths"] == [changed_check["drvPath"]]
+    del combined["checks"]["checks"]["added"]
     combined["tools"]["packages"]["extra"] = build("changed")
     _, rows, transfer = darwin_plan(combined, graph, builder, history)
     assert [r["group"] for r in rows] == ["tools"] and transfer["tools"]["paths"] == [build("changed")["drvPath"]]
@@ -703,24 +711,38 @@ def self_test():
             continue
         raise AssertionError("unqualified alternative accepted")
 
-    shared_plan, shared_inventory, shared_receipts = copy.deepcopy((plan, inventories, receipts))
-    for system in plan:
-        for part in ("fast", "inventory"):
-            shared_plan[system]["inventory"][part][0]["sharedPolicy"] = "binding"
-            shared_inventory[system][part][0]["sharedPolicy"] = "binding"
-    for receipt in shared_receipts:
-        if receipt["group"] == "checks":
-            receipt["bindings"] = {"binding": "0" * 64}
-            if receipt["system"] != "x86_64-linux":
-                receipt["checks"] = []
-    assert account(shared_plan, shared_inventory, shared_receipts, reports, artifacts) == proof
-    shared_receipts[0]["bindings"]["binding"] = "1" * 64
-    try:
-        account(shared_plan, shared_inventory, shared_receipts, reports, artifacts)
-    except ValueError:
-        pass
-    else:
-        raise AssertionError("different native policy inputs accepted")
+    # A portable command runs once, while a shared Kubernetes policy still
+    # needs independently built input digests on every platform.
+    def with_extra(field, value):
+        p, inv, rs, ds = copy.deepcopy((plan, inventories, receipts, artifacts))
+        for system in p:
+            extra = inv[system]["fast"][0] | {"name": "extra", field: value}
+            for part in ("fast", "inventory"):
+                inv[system][part].append(extra)
+                p[system]["inventory"][part].append({k: v for k, v in extra.items() if k != "drvPath"})
+        for r in rs:
+            if r["group"] == "checks":
+                if field == "sharedPolicy":
+                    r["binding"] = "0" * 64
+                if r["system"] == x86:
+                    rs.append(r | {"check": "extra", "checks": [r["checks"][0] | {"name": "extra"}]})
+                    ds.append(next(a for a in ds if key(a) == key(r)) | {"check": "extra"})
+                    break
+        return p, inv, rs, ds
+
+    for field, value in (("sharedPolicy", "contract"), ("portable", "1" * 64)):
+        p, inv, rs, ds = with_extra(field, value)
+        assert account(p, inv, rs, reports, ds) == proof
+        if field == "sharedPolicy":
+            rs[0]["binding"] = "1" * 64
+        else:
+            for part in ("fast", "inventory"):
+                p[mac]["inventory"][part][-1][field] = inv[mac][part][-1][field] = "2" * 64
+        try:
+            account(p, inv, rs, reports, ds)
+        except ValueError:
+            continue
+        raise AssertionError("mismatched platform proof accepted")
 
     # A smaller configured fleet drops both the platform and its bootstrap.
     smaller = {s: p for s, p in plan.items() if s != "aarch64-darwin"}
@@ -791,8 +813,6 @@ if __name__ == "__main__":
     elif sys.argv[1] == "--compare":
         base, current = sys.argv[2:]
         print(coverage_summary(json.loads(Path(base).read_bytes()), json.loads(Path(current).read_bytes())))
-    elif sys.argv[1] == "--record-checks":
-        record_checks(Path(sys.argv[2]), sys.argv[3])
     elif sys.argv[1] == "--reuse-build":
         from evidence import load as load_proofs, lookup
         root = Path(sys.argv[2])

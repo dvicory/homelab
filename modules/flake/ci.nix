@@ -132,6 +132,8 @@ let
           drvPath = if hosted then check.drvPath else null;
           runtime = isRuntime check;
           sharedPolicy = check.hostedSharedPolicy or null;
+          portable =
+            if (obligations.${name} or null) == "portable" then check.hostedPortable or null else null;
           reason = lib.concatMapStringsSep "; " (
             feature:
             if feature == "kvm" then
@@ -155,6 +157,8 @@ let
         in
         if kind == "native" then
           lib.any (app: app.name == name && (app.requirements.docker or false)) native
+        else if kind == "portable" then
+          lib.any (entry: entry.name == name && entry.portable != null) fast
         else if kind == "fast" then
           lib.any (entry: entry.name == name) fast
         else
@@ -196,8 +200,9 @@ let
     system:
     let
       names = map (entry: entry.name) (
-        lib.filter (entry: entry.sharedPolicy == null || system == "x86_64-linux")
-          (checkInventory system).fast
+        lib.filter (
+          entry: system == "x86_64-linux" || (entry.sharedPolicy == null && entry.portable == null)
+        ) (checkInventory system).fast
       );
     in
     lib.filterAttrs (name: _: lib.elem name names) (checksFor system);
@@ -371,7 +376,7 @@ let
         inherit (self) narHash;
         revision = self.rev or self.dirtyRev or null;
       };
-      groups = lib.mapAttrs (_: artifactFor) self.hostedCiJobs.${system};
+      fast = lib.mapAttrs (_: artifactFor) (hostedChecksFor system);
       outputs = lib.mapAttrs (
         _: categories: lib.genAttrs categories (group: lib.mapAttrs (_: artifactFor) members.${group})
       ) (batchesFor system);
@@ -407,12 +412,33 @@ let
 in
 {
   perSystem =
-    { ... }:
+    { pkgs, config, ... }:
     {
+      # Only explicit, identical repository checks can share an executor.
+      # Keep each native package runnable for local diagnosis.
+      options.portableChecks = lib.mkOption {
+        type = lib.types.lazyAttrsOf (
+          lib.types.submodule {
+            options = {
+              tools = lib.mkOption { type = lib.types.listOf lib.types.str; };
+              script = lib.mkOption { type = lib.types.lines; };
+            };
+          }
+        );
+        default = { };
+      };
+      config.checks = lib.mapAttrs (
+        name: recipe:
+        pkgs.runCommand name {
+          nativeBuildInputs = map (tool: pkgs.${tool}) recipe.tools;
+          passthru.hostedPortable = builtins.hashString "sha256" (builtins.toJSON recipe);
+        } recipe.script
+      ) config.portableChecks;
       options.verificationRequirements = lib.mkOption {
         type = lib.types.attrsOf (
           lib.types.enum [
             "fast"
+            "portable"
             "vm"
             "container"
             "native"
@@ -455,7 +481,18 @@ in
           map (entry: entry.name) (inv.fast ++ inv.runtime)
         ) ciSystems;
         uncovered = lib.subtractLists executable registered;
+        portableFor =
+          s:
+          lib.listToAttrs (
+            map (e: lib.nameValuePair e.name e.portable) (
+              lib.filter (e: e.portable != null) (checkInventory s).fast
+            )
+          );
+        portable = portableFor "x86_64-linux";
       in
+      assert lib.assertMsg (lib.all (s: portableFor s == portable)
+        ciSystems
+      ) "Portable checks must use identical scripts, repository inputs and tool names on every platform";
       assert lib.assertMsg (
         lib.length nativeNames == lib.length (lib.unique nativeNames)
       ) "Native CI registration names must be unique across platforms";
