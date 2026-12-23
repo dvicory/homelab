@@ -10,7 +10,7 @@ let
   runners = {
     x86_64-linux = "ubuntu-24.04";
     aarch64-linux = "ubuntu-24.04-arm";
-    aarch64-darwin = "macos-15";
+    aarch64-darwin = "macos-26";
   };
   ciSystems = lib.unique config.systems;
   topology =
@@ -227,16 +227,45 @@ let
     )
   ) ciEntries;
 
-  # Configuration keys are already flat. Never inspect their toplevel or activation package.
-  outputMembers = lib.mapAttrs (
-    group: entries:
-    if lib.hasSuffix "Configurations" group then
-      builtins.attrNames entries
-    else
-      lib.collect builtins.isString (
-        lib.mapAttrsRecursiveCond (value: !lib.isDerivation value) (path: _: lib.showAttrPath path) entries
-      )
-  );
+  # Preserve the logical flake path as the identity even when several
+  # categories share a runner. Don't force configuration builds in the plan.
+  flatten =
+    prefix: entries:
+    lib.concatLists (
+      lib.mapAttrsToList (
+        name: value:
+        let
+          path = prefix ++ [ name ];
+        in
+        if lib.isDerivation value then
+          [ (lib.nameValuePair (lib.showAttrPath path) value) ]
+        else
+          flatten path value
+      ) entries
+    );
+  membersFor =
+    system:
+    lib.mapAttrs (
+      group: entries:
+      if lib.hasSuffix "Configurations" group then entries else lib.listToAttrs (flatten [ ] entries)
+    ) (builtins.removeAttrs ciEntries.${system} [ "checks" ]);
+
+  batchesFor =
+    system:
+    let
+      members = membersFor system;
+      dedicated =
+        if system == "aarch64-darwin" then
+          [ "darwinConfigurations" ]
+        else
+          [
+            "nixosConfigurations"
+            "packages"
+          ];
+    in
+    lib.groupBy (name: if lib.elem name dedicated then name else "development") (
+      builtins.attrNames (lib.filterAttrs (_: group: group != { }) members)
+    );
 
   nativeApplicationsFor =
     system:
@@ -309,8 +338,8 @@ let
       inventory = builtins.mapAttrs (_: map (entry: builtins.removeAttrs entry [ "drvPath" ])) (
         checkInventory system
       );
-      groups = builtins.attrNames self.hostedCiJobs.${system};
-      outputMembers = outputMembers (builtins.removeAttrs ciEntries.${system} [ "checks" ]);
+      groups = [ "checks" ] ++ builtins.attrNames (batchesFor system);
+      outputMembers = lib.mapAttrs (_: builtins.attrNames) (membersFor system);
       verificationRequirements = withSystem system ({ config, ... }: config.verificationRequirements);
       verificationOwners = withSystem system ({ config, ... }: config.verificationOwners);
       priority = lib.sort (a: b: priority a > priority b) (
@@ -321,7 +350,10 @@ let
 
   artifactFor = package: {
     inherit (package) drvPath;
-    outputs = lib.genAttrs package.outputs (output: package.${output}.outPath);
+    # Single-output derivations such as devshell expose only outputName.
+    outputs = lib.genAttrs (package.outputs or [ package.outputName ]) (
+      output: package.${output}.outPath
+    );
   };
 
   # Select one leaf on its executor, after platform/bootstrap preparation.
@@ -330,6 +362,7 @@ let
     system:
     let
       inventory = checkInventory system;
+      members = membersFor system;
     in
     {
       inherit inventory;
@@ -339,6 +372,9 @@ let
         revision = self.rev or self.dirtyRev or null;
       };
       groups = lib.mapAttrs (_: artifactFor) self.hostedCiJobs.${system};
+      outputs = lib.mapAttrs (
+        _: categories: lib.genAttrs categories (group: lib.mapAttrs (_: artifactFor) members.${group})
+      ) (batchesFor system);
       checks = lib.listToAttrs (
         map (entry: lib.nameValuePair entry.name (artifactFor (checksFor system).${entry.name})) (
           inventory.fast ++ inventory.runtime
@@ -440,12 +476,12 @@ in
         entries = lib.imap0 (index: inventory: {
           inherit index inventory;
           inherit (inventory) name requirements;
+          priority = (checksFor system).${inventory.name}.meta.schedulingPriority or 0;
           rewind = (checksFor system).${inventory.name}.rewindEligible or false;
           artifact = p.checks.${inventory.name};
         }) p.inventory.runtime;
       in
       {
-        inherit (self.hostedCiPlan.${system}) priority;
         batches = builtins.groupBy (entry: toString (builtins.div entry.index 6)) entries;
         rewind = map (e: e.name) (lib.filter (e: e.rewind) entries);
       };
@@ -484,20 +520,7 @@ in
       system:
       withSystem system (
         { pkgs, ... }:
-        let
-          jobs = ciJobs.${system};
-          # Keep native system closures on dedicated runners. The opposite
-          # platform's (normally empty) group still participates in the build.
-          small = [
-            "devShells"
-            "formatters"
-            "homeConfigurations"
-            (if system == "aarch64-darwin" then "nixosConfigurations" else "darwinConfigurations")
-          ];
-        in
-        builtins.removeAttrs jobs small
-        // {
-          development = pkgs.linkFarm "ci-development" (lib.genAttrs small (name: jobs.${name}));
+        {
           checks = pkgs.linkFarm "ci-checks-hosted" (project system "checks" (hostedChecksFor system));
         }
       )

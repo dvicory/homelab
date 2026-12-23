@@ -1,4 +1,5 @@
-"""Select fresh, independent main executions, never evidence from another PR."""
+"""Index independent main builds and short-lived native executions for PRs."""
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from hashlib import sha256
 from io import BytesIO
@@ -11,64 +12,184 @@ import sys
 from zipfile import BadZipFile, ZipFile
 
 REPO = 'dvicory/homelab'
-MAX_RUNS = 8
+DAY = 86400
+HISTORY = 90 * DAY
 
 
 def api(endpoint):
     return subprocess.check_output(['gh', 'api', f'repos/{REPO}/actions/{endpoint}'])
 
 
-def eligible(run, base, now):
+def _pages(endpoint, field):
+    page = 1
+    while True:
+        response = json.loads(api(f'{endpoint}&per_page=100&page={page}'))
+        rows = response[field]
+        if len(rows) < min(100, response['total_count'] - (page - 1) * 100):
+            raise ValueError('incomplete history')
+        yield from rows
+        if page * 100 >= response['total_count']:
+            return
+        page += 1
+
+
+def _timestamp(value):
+    date = datetime.fromisoformat(value.replace('Z', '+00:00'))
+    if date.tzinfo is None:
+        raise ValueError('missing timezone')
+    return date.timestamp()
+
+
+def _trusted(run, now):
     try:
-        created = datetime.fromisoformat(run['created_at'].replace('Z', '+00:00'))
-        return (run['event'] in ('push', 'schedule') and run['head_branch'] == 'main'
-                and run['head_sha'] == base and run['path'] == '.github/workflows/ci.yml'
+        return (type(run['id']) is int and re.fullmatch('[0-9a-f]{40}', run['head_sha'])
+                and run['event'] in ('push', 'schedule') and run['head_branch'] == 'main'
+                and run['path'] == '.github/workflows/ci.yml'
                 and run['repository']['full_name'] == REPO and run['head_repository']['full_name'] == REPO
                 and type(run['run_attempt']) is int and run['run_attempt'] == 1
-                and run['status'] == 'completed' and run['conclusion'] == 'success'
-                and created.tzinfo is not None and 0 <= now - created.timestamp() < 86400)
+                and run['status'] == 'completed' and run['conclusion'] in ('success', 'failure')
+                and 0 <= now - _timestamp(run['created_at']) < HISTORY)
     except (AttributeError, KeyError, TypeError, ValueError):
         return False
 
 
-def _candidates(runs, base, now):
-    # GitHub returns newest first. Keep both scheduled and push runner environments.
-    candidates = [run for run in runs if isinstance(run, dict) and type(run.get('id')) is int
-                  and isinstance(run.get('head_sha'), str) and re.fullmatch('[0-9a-f]{40}', run['head_sha'])
-                  and eligible(run, run['head_sha'], now)]
-    candidates.sort(key=lambda run: run['head_sha'] != base)
-    return candidates[:MAX_RUNS]
+def _artifacts(name):
+    by_run = {}
+    for item in _pages(f'artifacts?name={name}', 'artifacts'):
+        if item['name'] == name and not item['expired'] and item.get('workflow_run'):
+            rid = item['workflow_run']['id']
+            if rid in by_run:
+                raise ValueError('ambiguous history artifact')
+            by_run[rid] = item
+    return by_run
+
+
+def _archive(item):
+    return api(f"artifacts/{item['id']}/zip")
+
+
+def _checked(item, data):
+    if 'sha256:' + sha256(data).hexdigest() != item['digest']:
+        raise ValueError('changed main proof archive')
+    return ZipFile(BytesIO(data))
 
 
 def _proof(run, item, data):
-    if 'sha256:' + sha256(data).hexdigest() != item['digest']:
-        raise ValueError('changed main proof archive')
-    with ZipFile(BytesIO(data)) as archive:
+    with _checked(item, data) as archive:
         proof = json.loads(archive.read('proof.json'))
     if (proof['run'], proof['source'], proof['event']) != (str(run['id']), run['head_sha'], run['event']):
         raise ValueError('wrong main proof origin')
-    if not (isinstance(proof['plan'], dict) and proof['plan'] and isinstance(proof['results'], dict)
-            and isinstance(proof['builds'], list) and all(r['role'] in ('build', 'bootstrap')
-                                                         and r.get('reusedFrom') is None for r in proof['builds'])):
+    if run['conclusion'] == 'failure':
+        # Release or qualification can fail after Required CI wrote a
+        # success. That run supplies neither a pass nor a failed recipe.
+        if 'failed' not in proof:
+            return None
+        if not isinstance(proof['failed'], list) or not proof['failed']:
+            raise ValueError('missing failed declarations')
+    elif ('failed' in proof or not isinstance(proof['plan'], dict) or not proof['plan']
+          or not isinstance(proof['results'], dict) or not isinstance(proof['builds'], list)
+          or any(r['role'] not in ('build', 'bootstrap') or r.get('reusedFrom') is not None
+                 or len(r['build']) != 1 for r in proof['builds'])):
         raise ValueError('invalid independent proof')
+    proof['created'] = _timestamp(run['created_at'])
     return proof
 
 
-def select(base):
-    if not re.fullmatch('[0-9a-f]{40}', base or ''):
-        return []
-    tree = subprocess.check_output(['git', 'rev-parse', 'HEAD:.github'], text=True).strip()
-    name = f'ci-proof-{tree}'
-    now = datetime.now(timezone.utc).timestamp()
-    matches = []
-    runs = json.loads(api('workflows/ci.yml/runs?branch=main&status=success&per_page=100'))
-    for run in _candidates(runs['workflow_runs'], base, now):
-        items = json.loads(api(f"runs/{run['id']}/artifacts?name={name}"))['artifacts']
-        if len(items) != 1 or items[0]['expired'] or items[0]['name'] != name:
+def _history(tree, now, pack=None):
+    # Join two paginated GitHub inventories, never a request per historical run.
+    # A main-only pack saves round trips, not trust: recheck each original zip
+    # against its own live artifact digest, run, attempt and source every time.
+    since = datetime.fromtimestamp(now - HISTORY, timezone.utc).date()
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        originals = pool.submit(_artifacts, f'ci-proof-{tree}')
+        packs = pool.submit(_artifacts, f'ci-pack-{tree}')
+        runs = _pages(f'workflows/ci.yml/runs?branch=main&created=%3E%3D{since}', 'workflow_runs')
+        runs = {r['id']: r for r in runs}
+        items = originals.result()
+        for rid in items.keys() & runs.keys():
+            if runs[rid]['run_attempt'] != 1:
+                # Rerunning must neither qualify a success nor erase a failure.
+                first = json.loads(api(f'runs/{rid}/attempts/1'))
+                if first['id'] == rid and first['conclusion'] == 'failure':
+                    runs[rid] = first
+        trusted = {rid: r for rid, r in runs.items() if _trusted(r, now)}
+        caches = [item for rid, item in packs.result().items()
+                  if rid in trusted and trusted[rid]['conclusion'] == 'success']
+        cached = {}
+        if caches:
+            latest = max(caches, key=lambda item: item['id'])
+            with _checked(latest, _archive(latest)) as archive:
+                for rid in items.keys() & trusted.keys():
+                    filename = f"{items[rid]['id']}.zip"
+                    if filename in archive.NameToInfo:
+                        cached[rid] = archive.read(filename)
+        pending = {rid: pool.submit(_archive, items[rid]) for rid in (items.keys() & trusted.keys()) - cached.keys()}
+        # Publication order, not base preference, resolves conflicting observations.
+        for rid in sorted(items.keys() & trusted.keys(), key=lambda i: items[i]['id'], reverse=True):
+            item = items[rid]
+            data = cached.pop(rid) if rid in cached else pending.pop(rid).result()
+            proof = _proof(trusted[rid], item, data)
+            if proof is None:
+                continue
+            if pack is not None:
+                (pack / f"{item['id']}.zip").write_bytes(data)
+            yield proof
+
+
+def _key(identity, artifact):
+    return (identity['system'], identity['role'], identity['group'], identity['check'],
+            artifact['drvPath'], tuple(sorted(artifact['outputs'].items())))
+
+
+def _select(history, base, now):
+    seen, matches = set(), []
+    need_plan = True
+    for proof in history:
+        age = now - proof['created']
+        if not 0 <= age < HISTORY:
             continue
-        item = items[0]
-        matches.append(_proof(run, item, api(f"artifacts/{item['id']}/zip")))
+        if 'failed' in proof:
+            blocked = []
+            for d in proof['failed']:
+                key = _key(d, d['artifact'])
+                if key not in seen and d['role'] == 'build' and d['group'] == 'runtime':
+                    blocked.append(d)
+                seen.add(key)
+            if blocked:
+                matches.append(proof | dict(failed=blocked, plan={}, results={}, builds=[]))
+            continue
+        builds = []
+        for receipt in proof['builds']:
+            key = _key(receipt, receipt['build'][0])
+            if key not in seen:
+                seen.add(key)
+                builds.append(receipt)
+        results = {}
+        if age < DAY:
+            for name, prior in proof['results'].items():
+                identity = dict(system=prior['application']['system'], role='native', group=name, check='')
+                if _key(identity, prior['artifact']) not in seen:
+                    results[name] = prior
+        exact = need_plan and proof['source'] == base
+        if exact:
+            need_plan = False
+        if exact or builds or results:
+            matches.append(proof | dict(builds=builds, results=results, plan=proof['plan'] if exact else {}))
+    matches.sort(key=lambda p: not p['plan'])
     return matches
+
+
+class _Proofs(list):
+    def __init__(self, proofs):
+        super().__init__(proofs)
+        self.index = {_key(r, r['build'][0]): (r, p['run']) for p in self for r in p['builds']}
+        self.blocked = {_key(d, d['artifact']) for p in self for d in p.get('failed', [])}
+
+
+def failed_runtime(proofs, declaration):
+    return bool(proofs) and _key(declaration, declaration['artifact']) in (
+        proofs if isinstance(proofs, _Proofs) else _Proofs(proofs)
+    ).blocked
 
 
 def load(root):
@@ -78,17 +199,36 @@ def load(root):
     data = (root / 'baseline' / 'evidence.json').read_bytes()
     if os.environ['GITHUB_EVENT_NAME'] != 'pull_request' or sha256(data).hexdigest() != digest:
         raise ValueError('unbound main proof')
-    return json.loads(data)
+    # Keep the planner's age decision immutable across all consumers of an
+    # attempt. Never silently change its inputs during a partial rerun.
+    proofs = json.loads(data)
+    if os.environ['PROOF_ARCHIVE'] != 'ci-base-' + os.environ['GITHUB_RUN_ATTEMPT']:
+        now = datetime.now(timezone.utc).timestamp()
+        if any(now - p['created'] >= (DAY if p['results'] else HISTORY) for p in proofs):
+            raise ValueError('expired main evidence; rerun all jobs to refresh the plan')
+    return _Proofs(proofs)
 
 
 def lookup(proofs, declaration):
-    for proof in proofs:
-        for receipt in proof['builds']:
-            if all(receipt[k] == declaration[k] for k in ('role', 'system', 'group', 'check')):
-                build, = receipt['build']
-                if declaration['artifact'] == {k: build[k] for k in ('drvPath', 'outputs')}:
-                    return receipt | {'reusedFrom': proof['run']}
+    if not proofs:
+        return None
+    if not isinstance(proofs, _Proofs):
+        proofs = _Proofs(proofs)
+    hit = proofs.index.get(_key(declaration, declaration['artifact']))
+    if hit:
+        receipt, run = hit
+        return receipt | {'reusedFrom': run}
     return None
+
+
+def _failures(root):
+    failed = []
+    for path in (root / 'failures').glob('*/failed.json'):
+        failed.extend(json.loads(path.read_bytes()))
+    if failed:
+        proof = dict(run=os.environ['GITHUB_RUN_ID'], source=os.environ['GITHUB_SHA'],
+                     event=os.environ['GITHUB_EVENT_NAME'], failed=failed)
+        (root / 'failure.json').write_text(json.dumps(proof))
 
 
 def _self_test():
@@ -98,27 +238,36 @@ def _self_test():
                repository=repo, head_repository=repo, run_attempt=1, status='completed', conclusion='success',
                created_at='2026-01-01T23:00:00Z')
     base = 'b' * 40
-    exact = run | dict(id=124, event='schedule', head_sha=base)
-    assert _candidates([run, exact], base, now) == [exact, run]
-    assert _candidates([run, exact], 'c' * 40, now) == [run, exact]
-    recent = [run | dict(id=i, head_sha=f'{i:040x}') for i in range(1, MAX_RUNS + 1)]
-    assert _candidates(recent + [exact], base, now) == [exact, *recent[:-1]]
+    assert _trusted(run, now) and _trusted(run | dict(event='schedule'), now)
     for change in (dict(event='pull_request'), dict(head_branch='topic'), dict(run_attempt=2),
-                   dict(head_repository=None), dict(conclusion='failure'), dict(path='other.yml'),
-                   dict(created_at='2026-01-01T00:00:00Z'), dict(created_at='2026-01-02T00:00:01Z')):
-        assert not _candidates([run | change], base, now)
-
-    identity = dict(role='build', system='x86_64-linux', group='runtime', check='vm')
+                   dict(head_repository=None), dict(conclusion='cancelled'), dict(path='other.yml'),
+                   dict(status='queued'), dict(created_at='2026-01-02T00:00:01Z')):
+        assert not _trusted(run | change, now)
+    assert not _trusted(run, now + HISTORY)
+    identity = dict(role='build', system='x86_64-linux', group='packages', check='vm')
     artifact = dict(drvPath='/nix/store/a-vm.drv', outputs={'out': '/nix/store/b-vm'})
     declaration = identity | dict(artifact=artifact)
+    native = declaration | dict(role='native', group='app', check='')
+    prior = dict(artifact=artifact, application={'system': identity['system']})
     proof = dict(run='123', source=run['head_sha'], event='push', plan={'x86_64-linux': {}},
-                 results={}, builds=[identity | dict(build=[artifact])])
-    buf = BytesIO()
-    with ZipFile(buf, 'w') as archive:
-        archive.writestr('proof.json', json.dumps(proof))
-    data = buf.getvalue()
-    item = dict(digest='sha256:' + sha256(data).hexdigest())
-    proofs = [_proof(run, item, data)]
+                 results={'app': prior}, builds=[identity | dict(build=[artifact])])
+
+    def packed(value):
+        buf = BytesIO()
+        with ZipFile(buf, 'w') as archive:
+            archive.writestr('proof.json', json.dumps(value))
+        data = buf.getvalue()
+        return dict(digest='sha256:' + sha256(data).hexdigest()), data
+
+    item, data = packed(proof)
+    good = _proof(run, item, data)
+    inherited = proof | dict(builds=[proof['builds'][0] | dict(reusedFrom='99')])
+    try:
+        _proof(run, *packed(inherited))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('inherited success accepted as independent')
     for origin, payload in ((run | dict(id=124), data), (run | dict(head_sha=base), data),
                             (run | dict(event='schedule'), data), (run, data + b'changed')):
         try:
@@ -126,30 +275,61 @@ def _self_test():
         except ValueError:
             continue
         raise AssertionError('accepted mismatched origin or digest')
+    stale = good | dict(created=now - DAY, source=base)
+    recent = [good | dict(run=str(i), builds=[]) for i in range(10)]
+    proofs = _select([*recent, stale], base, now)
+    assert proofs[0]['source'] == base and not proofs[0]['results'] and proofs[1]['results']
     assert lookup(proofs, declaration)['reusedFrom'] == '123'
-    assert not lookup(proofs, declaration | dict(role='bootstrap'))
-    assert not lookup(proofs, declaration | dict(artifact=artifact | dict(drvPath='/nix/store/c-vm.drv')))
-    print('Main proof origin, freshness, base preference and build identity controls passed.')
+    for change in (dict(role='bootstrap'), dict(check='other'), dict(artifact=artifact | dict(outputs={})),
+                   dict(artifact=artifact | dict(drvPath='/nix/store/c-vm.drv'))):
+        assert not lookup(proofs, declaration | change)
+    assert not _select([good | dict(created=now - HISTORY)], base, now)
+    assert _proof(run | dict(conclusion='failure'), item, data) is None
+    failure = dict(run='123', event='push', source=run['head_sha'], failed=[declaration, native])
+    failed = _proof(run | dict(conclusion='failure'), *packed(failure))
+    assert lookup(_select([failed | dict(failed=[native]), good], base, now), declaration)
+    assert not _select([failed, good], base, now)
+    assert lookup(_select([good, failed], base, now), declaration)
+    vm = declaration | dict(group='runtime')
+    passed = good | dict(builds=[identity | dict(group='runtime', build=[artifact])])
+    bad = failed | dict(failed=[vm])
+    assert failed_runtime(_select([bad, passed], base, now), vm)
+    assert not failed_runtime(_select([passed, bad], base, now), vm)
+    print('Main proof origin, age limits, failure precedence and exact build identity controls passed.')
 
 
 if __name__ == '__main__':
     if sys.argv[1:] == ['--self-test']:
         _self_test()
         sys.exit()
+    root = Path(os.environ['RUNNER_TEMP'])
+    if sys.argv[1:] == ['--failures']:
+        _failures(root)
+        sys.exit()
     base = os.getenv('BASE')
     try:
-        proofs = select(base)
+        tree = subprocess.check_output(['git', 'rev-parse', 'HEAD:.github'], text=True).strip()
+        now = datetime.now(timezone.utc).timestamp()
+        if sys.argv[1:] == ['--pack']:
+            directory = root / 'history'
+            directory.mkdir()
+            for _ in _history(tree, now, directory):
+                pass
+            sys.exit()
+        proofs = _select(_history(tree, now), base, now) if re.fullmatch('[0-9a-f]{40}', base or '') else []
     except (subprocess.CalledProcessError, KeyError, TypeError, ValueError, BadZipFile):
         print('Baseline unavailable; run all current checks.')
         proofs = []
     if proofs:
         data = json.dumps(proofs).encode()
-        directory = Path(os.environ['RUNNER_TEMP']) / 'baseline'
+        directory = root / 'baseline'
         directory.mkdir(exist_ok=True)
         (directory / 'evidence.json').write_bytes(data)
         with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
             print('digest=' + sha256(data).hexdigest(), file=output)
             print('archive=ci-base-' + os.environ['GITHUB_RUN_ATTEMPT'], file=output)
-            if proofs[0]['source'] == base:
+            if proofs[0]['plan']:
                 print('exact=true', file=output)
-            print('run=' + next((p['run'] for p in proofs if p['event'] == 'push'), proofs[0]['run']), file=output)
+            baseline = next((p['run'] for p in proofs if p['event'] == 'push' and 'failed' not in p), None)
+            if baseline:
+                print('run=' + baseline, file=output)

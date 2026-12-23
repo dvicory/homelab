@@ -13,14 +13,18 @@ fixture source-line numbers and HTTP status, without exception arguments.
 """
 import argparse
 import base64
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from copy import deepcopy
 from functools import partial
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -32,6 +36,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 MANIFESTS = ROOT / "generated/manifests/prod-home"
+SCENARIOS = ("configuration", "authentication", "playback", "recovery")
 
 
 def require(condition, label):
@@ -151,7 +156,9 @@ def command(*args, timeout=60, env=None, stdin=None):
 
 
 def ensure_image(docker_prefix, env, image, platform):
-    require("@sha256:" in image, "native scenario requires digest-pinned images")
+    require(re.fullmatch(r"[A-Za-z0-9./_:-]+@sha256:[a-f0-9]{64}", image),
+            "native scenario requires digest-pinned images")
+    label = "sha256:" + image[-64:-52]
     local = subprocess.run([*docker_prefix, "image", "inspect", "--format", "{{.Os}}/{{.Architecture}}", image],
                            capture_output=True, text=True, timeout=30, env=env)
     if local.returncode == 0 and local.stdout.strip() == platform:
@@ -159,14 +166,32 @@ def ensure_image(docker_prefix, env, image, platform):
     # Only acquisition is idempotent. Never repeat a container or an acceptance assertion.
     for delay in (0, 2, 8, 20):
         if delay:
-            print(f"Registry throttled image pull; waiting {delay}s", file=sys.stderr)
+            print(f"Registry throttled image pull ({label}); waiting {delay}s", file=sys.stderr)
             time.sleep(delay)
         result = subprocess.run([*docker_prefix, "pull", "--quiet", "--platform", platform, image],
                                 capture_output=True, text=True, timeout=900, env=env)
         if result.returncode == 0:
             return
-        require("toomanyrequests:" in result.stderr.lower(), f"image pull failed (exit {result.returncode})")
-    raise AssertionError("registry still throttling image pull after four attempts")
+        require("toomanyrequests:" in result.stderr.lower(), f"image pull failed ({label}, exit {result.returncode})")
+    raise AssertionError(f"registry still throttling image pull after four attempts ({label})")
+
+
+def prefetch_images(docker_prefix, env, images, platform):
+    # Overlap registries, not requests to a throttled registry. Repeated helper
+    # images (including a throttled digest) have exactly one acquisition owner.
+    registries = {}
+    unique = dict.fromkeys(images)
+    for image in unique:
+        registries.setdefault(image.partition("/")[0], []).append(image)
+
+    def acquire(group):
+        for image in group:
+            ensure_image(docker_prefix, env, image, platform)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        for pending in [pool.submit(acquire, group) for group in registries.values()]:
+            pending.result()
+    return unique
 
 
 def manifest(group, name):
@@ -177,7 +202,49 @@ def pod(group, name):
     return manifest(group, name)["spec"]["template"]["spec"]
 
 
-def request_from_container(docker, client, endpoint, path, *, key=None, method="GET", body=None,
+# Hundreds of native policy probes share one isolated interpreter, not HTTP
+# state. Every request still opens a new connection and carries its own auth.
+HTTP_WORKER = '''
+import base64, json, sys
+from urllib.error import HTTPError, URLError
+from urllib.request import ProxyHandler, Request, build_opener
+for line in sys.stdin:
+    value = json.loads(line)
+    payload = json.dumps(value["body"]).encode() if value["body"] is not None else None
+    try:
+        try:
+            response = build_opener(ProxyHandler({})).open(
+                Request(value["url"], payload, value["headers"], method=value["method"]), timeout=15)
+        except HTTPError as error:
+            response = error
+        with response:
+            print(json.dumps({"status": response.status, "cookie": response.headers.get("Set-Cookie"),
+                              "body": base64.b64encode(response.read()).decode()}))
+    except (URLError, OSError):
+        print(json.dumps({"transportError": True}))
+'''
+
+
+def api_transport(stack, argv, env):
+    host, child = socket.socketpair()
+    stack.enter_context(host)
+    host.settimeout(60)
+    with child:
+        process = stack.enter_context(subprocess.Popen(
+            argv, stdin=child, stdout=child, stderr=subprocess.DEVNULL, env=env))
+    stack.callback(process.kill)
+    responses = stack.enter_context(host.makefile("rb"))
+
+    def exchange(payload):
+        host.sendall(payload.encode() + b"\n")
+        line = responses.readline()
+        require(line, "isolated native API worker exited")
+        return json.loads(line)
+
+    return exchange
+
+
+def request_from_container(exchange, endpoint, path, *, key=None, method="GET", body=None,
                            jellyfin=False, binary=False, session=None, device="fixture"):
     headers = {"Content-Type": "application/json"}
     if session and "cookie" in session:
@@ -190,25 +257,7 @@ def request_from_container(docker, client, endpoint, path, *, key=None, method="
             + (f', Token="{key}"' if key else "")
         )
         headers.pop("X-Api-Key", None)
-    # Keep the application network internal: Docker does not publish its ports.
-    result = json.loads(docker("exec", "-i", client, "/lsiopy/bin/python", "-c", '''
-import base64, json, sys
-from urllib.error import HTTPError, URLError
-from urllib.request import ProxyHandler, Request, build_opener
-value = json.load(sys.stdin)
-payload = json.dumps(value["body"]).encode() if value["body"] is not None else None
-try:
-    try:
-        response = build_opener(ProxyHandler({})).open(
-            Request(value["url"], payload, value["headers"], method=value["method"]), timeout=15)
-    except HTTPError as error:
-        response = error
-    with response:
-        print(json.dumps({"status": response.status, "cookie": response.headers.get("Set-Cookie"),
-                          "body": base64.b64encode(response.read()).decode()}))
-except (URLError, OSError):
-    print(json.dumps({"transportError": True}))
-''', stdin=json.dumps({"url": f"http://{endpoint}{path}", "headers": headers, "method": method, "body": body})))
+    result = exchange(json.dumps({"url": f"http://{endpoint}{path}", "headers": headers, "method": method, "body": body}))
     if result.get("transportError"):
         raise OSError("isolated native API transport unavailable")
     if result["status"] >= 400:
@@ -553,15 +602,25 @@ def daemon_identity(docker, container, marker, expected):
     require(set(expected[2]) <= groups, f"{marker} daemon loses declared supplemental groups: actual={sorted(groups)}, required={expected[2]}")
 
 
-def main():
-    from media_request import request_media, start_catalog
-
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--docker-host", required=True, help="explicit local unix:// Docker socket")
     parser.add_argument("--platform", default="linux/amd64", choices=("linux/amd64", "linux/arm64"))
     parser.add_argument("--fixture", required=True, type=Path, help="Nix-rendered Jellyfin administrator and Seerr phase fixture")
     parser.add_argument("--seerr-baseline", required=True, type=Path, help="frozen 90920 source tree supplied by Nix")
-    args = parser.parse_args()
+    parser.add_argument("--scenario", choices=SCENARIOS, help="run one scenario on fresh state (default: all in sequence)")
+    return parser.parse_args(argv)
+
+
+def main():
+    from media_request import request_media, start_catalog
+
+    args = parse_args()
+    selected = set(SCENARIOS) if args.scenario is None else {args.scenario}
+    # Playback must still work on the same fixture after credential
+    # replacement, the historical restore and return to the current Seerr.
+    if args.scenario == "playback":
+        selected.add("recovery")
     require(args.docker_host.startswith("unix:///") and Path(args.docker_host[7:]).is_socket(), "only an existing explicit local Unix Docker socket is allowed")
     require(not os.environ.get("PYTHONOPTIMIZE"), "acceptance cannot run with Python optimization")
     for executable in ("docker", "openssl"):
@@ -595,13 +654,18 @@ def main():
     provisioner = one(pods["jellyfin"]["initContainers"], "name", "provision")
     jellarr_pod = fixture["jellarrPod"]
     jellarr_bootstrap = one(jellarr_pod["initContainers"], "name", "bootstrap")
-    baseline_root = args.seerr_baseline
-    old_seerr = one(yaml.safe_load((baseline_root / "generated/manifests/prod-home/seerr/StatefulSet-seerr.yaml").read_text())["spec"]["template"]["spec"]["containers"], "name", "main")
-    old_helper = (baseline_root / "modules/den/aspects/kubernetes/services/seerr.mjs").read_text()
-    require("@sha256:" in old_seerr["image"] and old_seerr["image"] != apps["seerr"]["image"],
-            "Seerr upgrade requires a distinct immutable historical image")
-    for container in (*apps.values(), configarr, initial_configure, configure, periodic_configure, provisioner, jellarr_bootstrap):
-        require("@sha256:" in container["image"], "native scenario requires digest-pinned images")
+    jellarr = one(jellarr_pod["containers"], "name", "jellarr")
+    required = [apps[app] for app in apps if app != "seerr" or selected != {"configuration"}]
+    required.extend((configarr, periodic_configarr, configure, provisioner, jellarr_bootstrap))
+    if selected != {"configuration"}:
+        required.extend((initial_configure, periodic_configure, jellarr))
+    if "recovery" in selected:
+        baseline_root = args.seerr_baseline
+        old_seerr = one(yaml.safe_load((baseline_root / "generated/manifests/prod-home/seerr/StatefulSet-seerr.yaml").read_text())["spec"]["template"]["spec"]["containers"], "name", "main")
+        old_helper = (baseline_root / "modules/den/aspects/kubernetes/services/seerr.mjs").read_text()
+        require("@sha256:" in old_seerr["image"] and old_seerr["image"] != apps["seerr"]["image"],
+                "Seerr upgrade requires a distinct immutable historical image")
+        required.append(old_seerr)
     identities = {}
     for app, container in apps.items():
         declared = {item["name"]: item["value"] for item in container.get("env", []) if "value" in item}
@@ -634,12 +698,13 @@ def main():
         gateway_hosts[app] = route["hostnames"][0]
     for item in sab_init["env"]:
         runtime.setdefault(item["valueFrom"]["secretKeyRef"]["key"], "synthetic-provider-credential")
+    prepared = prefetch_images(docker_prefix, docker_env, (c["image"] for c in required), args.platform)
     network = "homelab-media-live-" + secrets.token_hex(6)
     volume = network + "-fixture"
     source_network = network + "-sources"
     owned_containers = []
     network_created = source_network_created = volume_created = False
-    with tempfile.TemporaryDirectory(prefix=network + "-", dir=Path.home()) as directory:
+    with tempfile.TemporaryDirectory(prefix=network + "-", dir=Path.home()) as directory, ExitStack() as stack:
         root = Path(directory)
         try:
             network_created = True
@@ -670,13 +735,9 @@ def main():
                 # Kubernetes volumes do not copy image-directory contents or ownership.
                 return ("--mount", f"type=volume,src={volume},dst={target},volume-subpath={subpath},volume-nocopy" + (",readonly" if readonly else ""))
 
-            prepared = set()
-
             def run(name, image, *options, argv=(), environment=None, detached=False, failure=False,
                     timeout=900, diagnostic_secrets=None, stdin=None):
-                if image not in prepared:
-                    ensure_image(docker_prefix, docker_env, image, args.platform)
-                    prepared.add(image)
+                require(image in prepared, "native image missing from prefetch inventory")
                 container = network + "-" + name
                 owned_containers.append(container)  # Register before run: timeouts must not orphan containers.
                 parameters = [*docker_prefix, "run", "--pull=never", "--name", container,
@@ -699,7 +760,8 @@ def main():
             # The setup helper owns only this new Linux volume; application
             # daemons retain production entrypoints, IDs and supplemental groups.
             keeper = run("fixture", apps["sabnzbd"]["image"], "-v", volume + ":/fixture", "--entrypoint", "/lsiopy/bin/python", argv=("-c", "import time; time.sleep(86400)"), detached=True)
-            request = partial(request_from_container, docker, keeper)
+            exchange = api_transport(stack, [*docker_prefix, "exec", "-i", keeper, "/lsiopy/bin/python", "-u", "-c", HTTP_WORKER], docker_env)
+            request = partial(request_from_container, exchange)
             page = partial(page_from_container, docker, keeper)
 
             def gateway_headers(app):
@@ -1046,7 +1108,8 @@ for index in range(int(sys.argv[2])):
             def verify_preserved():
                 require(hashlib.sha256(jellyfin(stream_path, key=owner_token, binary=True)).digest() == preserved_digest, "Jellyfin daemon cannot serve preserved unmanaged media")
 
-            reconcile_configarr(failure=True, overrides={"CONFIG_LOCATION": "/app/config/invalid.yml"})
+            if "configuration" in selected:
+                reconcile_configarr(failure=True, overrides={"CONFIG_LOCATION": "/app/config/invalid.yml"})
             # Read native Git state and upstream inputs, not the policy Configarr
             # happened to persist in Arr. Both repositories must be the pinned SHAs.
             def cache_state(repository_root=cache_root):
@@ -1058,11 +1121,12 @@ print(json.dumps({name: {'head': (root / name / '.git/HEAD').read_text().strip()
                          'locked': any((root / name / '.git').glob('*.lock'))}
                   for name in ['trash-guides', 'recyclarr-config']}))
 ''', repository_root))
-            # A genuine shallow A-only upstream cache must lack B, even though
-            # a full clone made today would already contain both commits.
-            run("previous-policy-cache", configarr["image"], *security_options(configarr_pod, configarr),
-                *mount("coordination", "/coordination"), "--network", source_network,
-                "--entrypoint", "/bin/sh", argv=("-ec", '''
+            if "configuration" in selected:
+                # A genuine shallow A-only upstream cache must lack B, even though
+                # a full clone made today would already contain both commits.
+                run("previous-policy-cache", configarr["image"], *security_options(configarr_pod, configarr),
+                    *mount("coordination", "/coordination"), "--network", source_network,
+                    "--entrypoint", "/bin/sh", argv=("-ec", '''
 set -eu
 repo="$1/recyclarr-config"
 git init -q "$repo"
@@ -1073,31 +1137,33 @@ test "$(git -C "$repo" rev-parse HEAD)" = "$3"
 test "$(git -C "$repo" rev-parse --is-shallow-repository)" = true
 test "$(printf '%s\\n' "$4" | GIT_NO_LAZY_FETCH=1 git -C "$repo" cat-file --batch-check)" = "$4 missing"
 ''', "previous-policy-cache", previous_cache_root, policy_source["templateRepository"],
-                previous_template_revision, policy_source["templateRevision"]))
-            # Populate a real older pin pair first. Switching to the production
-            # pair must succeed natively without deleting or rewriting that cache.
-            reconcile_configarr(overrides={
-                "CONFIG_LOCATION": "/app/config/previous-pin.yml",
-                "CUSTOM_REPO_ROOT": previous_cache_root,
-            })
-            previous_cache = cache_state(previous_cache_root)
-            require(previous_cache["trash-guides"]["head"] == policy_source["revision"], "previous native guide pin differs")
-            require(previous_cache["recyclarr-config"]["head"] == previous_template_revision, "previous native template pin differs")
-            run("previous-pin-missing", configarr["image"], *security_options(configarr_pod, configarr),
-                *mount("coordination", "/coordination", True), "--entrypoint", "/bin/sh",
-                argv=("-ec", '''
+                    previous_template_revision, policy_source["templateRevision"]))
+                # Populate a real older pin pair first. Switching to the production
+                # pair must succeed natively without deleting or rewriting that cache.
+                reconcile_configarr(overrides={
+                    "CONFIG_LOCATION": "/app/config/previous-pin.yml",
+                    "CUSTOM_REPO_ROOT": previous_cache_root,
+                })
+                previous_cache = cache_state(previous_cache_root)
+                require(previous_cache["trash-guides"]["head"] == policy_source["revision"], "previous native guide pin differs")
+                require(previous_cache["recyclarr-config"]["head"] == previous_template_revision, "previous native template pin differs")
+                run("previous-pin-missing", configarr["image"], *security_options(configarr_pod, configarr),
+                    *mount("coordination", "/coordination", True), "--entrypoint", "/bin/sh",
+                    argv=("-ec", '''
 set -eu
 repo="$1/recyclarr-config"
 test "$(git -C "$repo" rev-parse --is-shallow-repository)" = true
 test "$(printf '%s\\n' "$2" | GIT_NO_LAZY_FETCH=1 git -C "$repo" cat-file --batch-check)" = "$2 missing"
 ''', "previous-pin-missing", previous_cache_root, policy_source["templateRevision"]))
-            previous_policy = arr_snapshot()
-            reconcile_configarr()
-            require(cache_state(previous_cache_root) == previous_cache, "pin change altered the older native cache")
-            current_policy = arr_snapshot()
-            if current_policy != previous_policy:
-                raise AssertionError("native pin change altered application identities or data: " +
-                                     json.dumps(state_difference(previous_policy, current_policy), ensure_ascii=True))
+                previous_policy = arr_snapshot()
+                reconcile_configarr()
+                require(cache_state(previous_cache_root) == previous_cache, "pin change altered the older native cache")
+                current_policy = arr_snapshot()
+                if current_policy != previous_policy:
+                    raise AssertionError("native pin change altered application identities or data: " +
+                                         json.dumps(state_difference(previous_policy, current_policy), ensure_ascii=True))
+            else:
+                reconcile_configarr()
             cold_cache = cache_state()
             require(cold_cache["trash-guides"]["head"] == policy_source["revision"], "native TRaSH checkout is not pinned")
             require(cold_cache["recyclarr-config"]["head"] == policy_source["templateRevision"], "native template checkout is not pinned")
@@ -1150,33 +1216,34 @@ print(json.dumps(result))
             verify_prowlarr()
             require({item["name"]: item["id"] for item in api("prowlarr", "/applications")} == prowlarr_ids, "second reconcile changed Prowlarr identities")
 
-            # Exercise both producer entry points, including release after a
-            # failed API write. Observe genuine score drift while the contender
-            # is queued on the same kernel inode, then prove reconciliation.
-            for failed_holder in (False, True):
-                for app in ("radarr", "sonarr", "prowlarr"):
-                    docker("pause", containers[app])
-                holder = reconcile_configarr(periodic=failed_holder, detached=True,
-                                             overrides={"SONARR_API_KEY": keys["radarr"]} if failed_holder else None)
-                deadline = time.monotonic() + 10
-                while not lock_held("configarr"):
-                    require(time.monotonic() < deadline, "Configarr producer did not acquire its shared lock")
-                    time.sleep(0.05)
-                docker("pause", holder)
-                for app in ("radarr", "sonarr", "prowlarr"):
-                    docker("unpause", containers[app])
-                desired_profile = expected_profiles["radarr"][policy["arr"]["radarr"]["standard"]["profile"]]
-                profile = one(api("radarr", "/qualityprofile"), "name", desired_profile["name"])
-                wrong = deepcopy(profile)
-                owned_id = verify_profile(lambda path: api("radarr", path), desired_profile, expected_formats["radarr"])[1][next(iter(desired_profile["formatScores"]))]
-                one(wrong["formatItems"], "format", owned_id)["score"] += 1
-                api("radarr", "/qualityprofile/" + str(profile["id"]), "PUT", wrong)
-                waiter = reconcile_configarr(periodic=not failed_holder, detached=True)
-                waiter_pid = docker("inspect", "--format", "{{.State.Pid}}", waiter)
-                require(waiter_pid.isdigit() and int(waiter_pid) > 0, "Configarr contender has no daemon-host PID")
-                deadline = time.monotonic() + 10
-                while True:
-                    waiting = docker("exec", lock_observer, "node", "-e", '''const fs = require('node:fs');
+            if "configuration" in selected:
+                # Exercise both producer entry points, including release after a
+                # failed API write. Observe genuine score drift while the contender
+                # is queued on the same kernel inode, then prove reconciliation.
+                for failed_holder in (False, True):
+                    for app in ("radarr", "sonarr", "prowlarr"):
+                        docker("pause", containers[app])
+                    holder = reconcile_configarr(periodic=failed_holder, detached=True,
+                                                 overrides={"SONARR_API_KEY": keys["radarr"]} if failed_holder else None)
+                    deadline = time.monotonic() + 10
+                    while not lock_held("configarr"):
+                        require(time.monotonic() < deadline, "Configarr producer did not acquire its shared lock")
+                        time.sleep(0.05)
+                    docker("pause", holder)
+                    for app in ("radarr", "sonarr", "prowlarr"):
+                        docker("unpause", containers[app])
+                    desired_profile = expected_profiles["radarr"][policy["arr"]["radarr"]["standard"]["profile"]]
+                    profile = one(api("radarr", "/qualityprofile"), "name", desired_profile["name"])
+                    wrong = deepcopy(profile)
+                    owned_id = verify_profile(lambda path: api("radarr", path), desired_profile, expected_formats["radarr"])[1][next(iter(desired_profile["formatScores"]))]
+                    one(wrong["formatItems"], "format", owned_id)["score"] += 1
+                    api("radarr", "/qualityprofile/" + str(profile["id"]), "PUT", wrong)
+                    waiter = reconcile_configarr(periodic=not failed_holder, detached=True)
+                    waiter_pid = docker("inspect", "--format", "{{.State.Pid}}", waiter)
+                    require(waiter_pid.isdigit() and int(waiter_pid) > 0, "Configarr contender has no daemon-host PID")
+                    deadline = time.monotonic() + 10
+                    while True:
+                        waiting = docker("exec", lock_observer, "node", "-e", '''const fs = require('node:fs');
 const pid = process.argv[1];
 const inode = String(fs.statSync('/coordination/configarr.lock', {bigint: true}).ino);
 const queued = fs.readFileSync('/proc/locks', 'utf8').split('\\n').some(line => {
@@ -1185,80 +1252,82 @@ const queued = fs.readFileSync('/proc/locks', 'utf8').split('\\n').some(line => 
   return fs.readFileSync('/proc/' + row[5] + '/status', 'utf8').match(/^PPid:\\s+(\\d+)$/m)?.[1] === pid;
 });
 console.log(queued);''', waiter_pid)
-                    if waiting == "true":
-                        break
-                    require(time.monotonic() < deadline, "Configarr contender did not block on the shared inode")
-                    time.sleep(0.05)
-                for _ in range(3):
-                    actual_score = one(api("radarr", "/qualityprofile/" + str(profile["id"]))["formatItems"], "format", owned_id)["score"]
-                    require(actual_score == one(wrong["formatItems"], "format", owned_id)["score"],
-                            "waiting Configarr entry point changed native policy while lock held")
-                    require(lock_held("configarr"), "paused Configarr producer lost its lock")
-                    time.sleep(0.1)
-                docker("unpause", holder)
-                for helper, failure in ((holder, failed_holder), (waiter, False)):
-                    status = int(docker("wait", helper, timeout=900))
-                    require_application_exit(status, failure, "serialized Configarr producer")
-                require(not lock_held("configarr"), "Configarr producer exit retained its lock")
+                        if waiting == "true":
+                            break
+                        require(time.monotonic() < deadline, "Configarr contender did not block on the shared inode")
+                        time.sleep(0.05)
+                    for _ in range(3):
+                        actual_score = one(api("radarr", "/qualityprofile/" + str(profile["id"]))["formatItems"], "format", owned_id)["score"]
+                        require(actual_score == one(wrong["formatItems"], "format", owned_id)["score"],
+                                "waiting Configarr entry point changed native policy while lock held")
+                        require(lock_held("configarr"), "paused Configarr producer lost its lock")
+                        time.sleep(0.1)
+                    docker("unpause", holder)
+                    for helper, failure in ((holder, failed_holder), (waiter, False)):
+                        status = int(docker("wait", helper, timeout=900))
+                        require_application_exit(status, failure, "serialized Configarr producer")
+                    require(not lock_held("configarr"), "Configarr producer exit retained its lock")
+                    for app in ("radarr", "sonarr"):
+                        verify_arr(app)
+                    verify_prowlarr()
+                    require(arr_snapshot() == baseline, "serialized Configarr repair changed native identities/unmanaged state")
+                reconcile_configarr(failure=True, overrides={"SONARR_API_KEY": keys["radarr"]})
+                require(arr_snapshot() == baseline, "wrong native credential changed Arr state")
+                # Drift each selected profile in turn, including formats shared by
+                # all profiles. Repair must not copy scores between profiles or
+                # replace any sibling/UI-owned record.
+                for app in ("radarr", "sonarr"):
+                    owned_id = one(api(app, "/customformat"), "name", "WEB Tier 01")["id"]
+                    for desired_profile in expected_profiles[app].values():
+                        profile = one(api(app, "/qualityprofile"), "name", desired_profile["name"])
+                        wrong = deepcopy(profile)
+                        one(wrong["formatItems"], "format", owned_id)["score"] += 1
+                        quality = ("Bluray-720p" if desired_profile["name"] == "HD Preferred" else
+                                   "Bluray-2160p" if desired_profile["name"].startswith("Remux") else "Bluray-1080p")
+                        item = next(item for item in wrong["items"] if item.get("quality", {}).get("name") == quality)
+                        original_allowed = item["allowed"]
+                        quality_id = item["quality"]["id"]
+                        item["allowed"] = not original_allowed
+                        api(app, "/qualityprofile/" + str(profile["id"]), "PUT", wrong)
+                        rejected(lambda: verify_format_policy(lambda path: api(app, path), app, expected_profiles[app]),
+                                 "wrong native custom format score")
+                        rejected(lambda: verify_hd_menu(lambda path: api(app, path), app), "wrong native quality gate")
+                        # Clean up only the quality probe; Configarr must still
+                        # repair the independent score drift below.
+                        current = api(app, "/qualityprofile/" + str(profile["id"]))
+                        next(item for item in current["items"] if item.get("quality", {}).get("id") == quality_id)["allowed"] = original_allowed
+                        api(app, "/qualityprofile/" + str(profile["id"]), "PUT", current)
+                        verify_hd_menu(lambda path: api(app, path), app)
+                        rejected(lambda: verify_format_policy(lambda path: api(app, path), app, expected_profiles[app]),
+                                 "quality probe cleanup restored native score drift")
+                        for sibling in expected_profiles[app].values():
+                            if sibling["name"] != desired_profile["name"]:
+                                verify_profile(lambda path: api(app, path), sibling, expected_formats[app])
+                        reconcile_configarr()
+                        verify_arr(app)
+                        require(arr_snapshot() == baseline, "per-profile score repair replaced native identities or sibling/unmanaged state")
+                # Radarr's required AMZN marker has an explicit guide score zero,
+                # not an upstream default. Sonarr's same-named marker scores 75.
+                # Drift every native profile, then repair them in one ordinary run.
+                for app in ("radarr", "sonarr"):
+                    format_id = one(api(app, "/customformat"), "name", "AMZN")["id"]
+                    for name in expected_profiles[app]:
+                        profile = one(api(app, "/qualityprofile"), "name", name)
+                        one(profile["formatItems"], "format", format_id)["score"] = 49
+                        api(app, "/qualityprofile/" + str(profile["id"]), "PUT", profile)
+                        rejected(lambda: verify_format_policy(lambda path: api(app, path), app, [name]),
+                                 "wrong native AMZN zero/default score")
+                reconcile_configarr()
                 for app in ("radarr", "sonarr"):
                     verify_arr(app)
-                verify_prowlarr()
-                require(arr_snapshot() == baseline, "serialized Configarr repair changed native identities/unmanaged state")
-            reconcile_configarr(failure=True, overrides={"SONARR_API_KEY": keys["radarr"]})
-            require(arr_snapshot() == baseline, "wrong native credential changed Arr state")
-            # Drift each selected profile in turn, including formats shared by
-            # all profiles. Repair must not copy scores between profiles or
-            # replace any sibling/UI-owned record.
-            for app in ("radarr", "sonarr"):
-                owned_id = one(api(app, "/customformat"), "name", "WEB Tier 01")["id"]
-                for desired_profile in expected_profiles[app].values():
-                    profile = one(api(app, "/qualityprofile"), "name", desired_profile["name"])
-                    wrong = deepcopy(profile)
-                    one(wrong["formatItems"], "format", owned_id)["score"] += 1
-                    quality = ("Bluray-720p" if desired_profile["name"] == "HD Preferred" else
-                               "Bluray-2160p" if desired_profile["name"].startswith("Remux") else "Bluray-1080p")
-                    item = next(item for item in wrong["items"] if item.get("quality", {}).get("name") == quality)
-                    original_allowed = item["allowed"]
-                    quality_id = item["quality"]["id"]
-                    item["allowed"] = not original_allowed
-                    api(app, "/qualityprofile/" + str(profile["id"]), "PUT", wrong)
-                    rejected(lambda: verify_format_policy(lambda path: api(app, path), app, expected_profiles[app]),
-                             "wrong native custom format score")
-                    rejected(lambda: verify_hd_menu(lambda path: api(app, path), app), "wrong native quality gate")
-                    # Clean up only the quality probe; Configarr must still
-                    # repair the independent score drift below.
-                    current = api(app, "/qualityprofile/" + str(profile["id"]))
-                    next(item for item in current["items"] if item.get("quality", {}).get("id") == quality_id)["allowed"] = original_allowed
-                    api(app, "/qualityprofile/" + str(profile["id"]), "PUT", current)
-                    verify_hd_menu(lambda path: api(app, path), app)
-                    rejected(lambda: verify_format_policy(lambda path: api(app, path), app, expected_profiles[app]),
-                             "quality probe cleanup restored native score drift")
-                    for sibling in expected_profiles[app].values():
-                        if sibling["name"] != desired_profile["name"]:
-                            verify_profile(lambda path: api(app, path), sibling, expected_formats[app])
-                    reconcile_configarr()
-                    verify_arr(app)
-                    require(arr_snapshot() == baseline, "per-profile score repair replaced native identities or sibling/unmanaged state")
-            # Radarr's required AMZN marker has an explicit guide score zero,
-            # not an upstream default. Sonarr's same-named marker scores 75.
-            # Drift every native profile, then repair them in one ordinary run.
-            for app in ("radarr", "sonarr"):
-                format_id = one(api(app, "/customformat"), "name", "AMZN")["id"]
-                for name in expected_profiles[app]:
-                    profile = one(api(app, "/qualityprofile"), "name", name)
-                    one(profile["formatItems"], "format", format_id)["score"] = 49
-                    api(app, "/qualityprofile/" + str(profile["id"]), "PUT", profile)
-                    rejected(lambda: verify_format_policy(lambda path: api(app, path), app, [name]),
-                             "wrong native AMZN zero/default score")
-            reconcile_configarr()
-            for app in ("radarr", "sonarr"):
-                verify_arr(app)
-            require(arr_snapshot() == baseline, "AMZN score repair lost native identities or UI-owned scores")
-            root_record = api("sonarr", "/rootfolder")[0]
-            api("sonarr", "/rootfolder/" + str(root_record["id"]), "DELETE")
-            rejected(lambda: verify_arr("sonarr"), "missing native root folder")
-            reconcile_configarr()
-            verify_arr("sonarr")
+                require(arr_snapshot() == baseline, "AMZN score repair lost native identities or UI-owned scores")
+                root_record = api("sonarr", "/rootfolder")[0]
+                api("sonarr", "/rootfolder/" + str(root_record["id"]), "DELETE")
+                rejected(lambda: verify_arr("sonarr"), "missing native root folder")
+                reconcile_configarr()
+                verify_arr("sonarr")
+                if args.scenario:
+                    return
 
             def verify_libraries():
                 folders = jellyfin("/Library/VirtualFolders", key=owner_token)
@@ -1365,7 +1434,6 @@ server.serve_forever()
             config.pop("plugins")
             copy_text("jellarr-inputs/config.yml", json.dumps(config))
             copy_text("jellarr-inputs/jellarr.mjs", fixture["jellarrData"]["jellarr.mjs"])
-            jellarr = one(jellarr_pod["containers"], "name", "jellarr")
             def configure_libraries(label):
                 run("jellarr-" + label, jellarr["image"], *security_options(jellarr_pod, jellarr),
                     *mount("jellarr-inputs", "/config", True), "-i",
@@ -1453,219 +1521,225 @@ import(process.argv[1]);
             reconcile_seerr(initial=True, inputs_name="seerr-owner-change-inputs")
             require(verify_seerr() == seerr_baseline, "changed administrator declaration altered initialized Seerr state")
 
-            # Existing-state rotation: fence the old writers BEFORE publication.
-            # Docker exercises the native processes/retained volumes, not Argo
-            # scheduling or Kubernetes foreground Job garbage collection.
-            rotation_state = arr_snapshot()
-            rotation_tag = api("radarr", "/tag", "POST", {"label": "rotation-preserved"})
-            old_radarr_key, old_sab_key = keys["radarr"], runtime["SABNZBD_API_KEY"]
-            old_ids = {app: docker("inspect", "--format", "{{.Id}}", containers[app])
-                       for app in ("radarr", "sabnzbd")}
-            # Empty SAB provider inventories have no registered servers section.
-            # Seed a genuine retained UI-owned provider so preservation is
-            # non-vacuous. Disabled providers never start NNTP connections.
-            request(ports["sabnzbd"], "/api?" + urlencode({
-                "mode": "set_config", "section": "servers", "output": "json",
-                "apikey": old_sab_key, "keyword": "rotation-preserved",
-                "host": "rotation-preserved.invalid", "port": 119,
-                "connections": 1, "enable": 0, "notes": "UI-owned rotation fixture",
-            }))
-            def sab_retained():
-                return {section: request(ports["sabnzbd"], "/api?" + urlencode({
-                    "mode": "get_config", "section": section, "output": "json",
-                    "apikey": runtime["SABNZBD_API_KEY"],
-                }))["config"][section] for section in ("categories", "servers")}
-            sab_before = sab_retained()
-            provider = one(sab_before["servers"], "name", "rotation-preserved")
-            require(provider["host"] == "rotation-preserved.invalid" and provider["enable"] == 0
-                    and provider["notes"] == "UI-owned rotation fixture",
-                    "native retained provider fixture differs or is enabled")
-            # Hold actual old-generation helpers inside native API requests.
-            # Process-held locks serialize writes but do not fence generations.
-            for app in ("radarr", "seerr"):
-                docker("pause", containers[app])
-            old_writers = (reconcile_configarr(detached=True, fetch=False),
-                           reconcile_seerr(detached=True))
-            # The writer takes its flock *before* updating the pinned Git cache.
-            # Killing it then can strand an index.lock. Wait for the paused API.
-            for writer, lock, target in zip(old_writers, ("configarr", "seerr"), ("radarr", "seerr"), strict=True):
-                deadline = time.monotonic() + 15
-                while not connected_to_api(docker("exec", writer, "sh", "-ec", "cat /proc/net/tcp*"), ports[target]):
-                    require(time.monotonic() < deadline, f"{lock} did not reach the paused {target} API")
-                    time.sleep(0.05)
-                require(lock_held(lock), f"{lock} reached the paused API without its writer lock")
-            for writer in old_writers:
-                docker("rm", "-f", "-v", writer)
-                inspected = subprocess.run([*docker_prefix, "container", "inspect", writer],
-                                           capture_output=True, timeout=30, env=docker_env)
-                require(inspected.returncode == 1, "old-generation writer survived removal")
-            for app in ("radarr", "seerr"):
-                docker("unpause", containers[app])
-            require(not lock_held("configarr") and not lock_held("seerr"),
-                    "retired generation retained a writer lock")
-            require(cache_state() == cold_cache, "retiring Configarr changed or locked its pinned Git cache")
-
-            keys["radarr"] = runtime["RADARR_API_KEY"] = secrets.token_hex(32)
-            runtime["SABNZBD_API_KEY"] = secrets.token_hex(32)
-            copy_text("secrets/RADARR_API_KEY", runtime["RADARR_API_KEY"] + "\n")
-            # Publication alone cannot change a running Arr environment or
-            # SAB's retained INI. Both replacement keys are still refused.
-            denied(lambda: api("radarr", "/system/status"))
-            denied(lambda: request(ports["sabnzbd"], "/api?" + urlencode({
-                "mode": "get_config", "output": "json", "apikey": runtime["SABNZBD_API_KEY"]})),
-                   statuses=(403,))
-            api("radarr", "/system/status", key=old_radarr_key)
-            request(ports["sabnzbd"], "/api?" + urlencode({
-                "mode": "get_config", "output": "json", "apikey": old_sab_key}))
-            for app in ("radarr", "sabnzbd"):
-                docker("stop", "--time", "30", containers[app])
-                docker("rm", "-v", containers[app])
-            initialize_sab("sab-init-rotated")  # A main-container restart omits this.
-            start("radarr", 7878, restart=True)
-            start("sabnzbd", 8080, restart=True)
-            ready(request, ports["radarr"], "/api/v3/system/status", key=keys["radarr"])
-            ready(request, ports["sabnzbd"], "/api?" + urlencode({
-                "mode": "get_config", "output": "json", "apikey": runtime["SABNZBD_API_KEY"]}))
-            for app in ("radarr", "sabnzbd"):
-                require(docker("inspect", "--format", "{{.Id}}", containers[app]) != old_ids[app],
-                        "rotation did not replace an affected application")
-            denied(lambda: api("radarr", "/system/status", key=old_radarr_key))
-            denied(lambda: request(ports["sabnzbd"], "/api?" + urlencode({
-                "mode": "get_config", "output": "json", "apikey": old_sab_key})), statuses=(403,))
-            # Persisted dependent connections still carry the old generation.
-            stale_errors = {}
-            for app in ("radarr", "sonarr"):
-                stale_client = one(api(app, "/downloadclient"), "name", "SABnzbd (Homelab)")
-                before = {app: sab_errors(api, app)}
-                denied(lambda: api(app, "/downloadclient/test", "POST", stale_client), statuses=(400,))
-                stale_errors[app] = wait_for_sab_error(api, before)
-            stale_application = one(api("prowlarr", "/applications"), "name",
-                                    "homelab-" + policy["arr"]["radarr"]["standard"]["name"])
-            denied(lambda: api("prowlarr", "/applications/test", "POST", stale_application), statuses=(400,))
-            stale_server = one(seerr_api("/settings/radarr"), "name", "Radarr (Homelab)")
-            denied(lambda: request(ports["seerr"], "/api/v1/settings/radarr/test",
-                                   key=keys["seerr"], method="POST", body=stale_server),
-                   statuses=(500,))
-            # An unchanged enabled provider PUT is a native no-op, not a
-            # handshake. Disable the retained clients so the declared enabled
-            # state requires a real transition, tested against SAB on update.
-            for app in ("radarr", "sonarr"):
-                stale_client = one(api(app, "/downloadclient"), "name", "SABnzbd (Homelab)")
-                stale_client["enable"] = False
-                api(app, "/downloadclient/" + str(stale_client["id"]), "PUT", stale_client)
-            refused_state = arr_snapshot()
-            require(all(one(refused_state[app]["/downloadclient"], "name", "SABnzbd (Homelab)")["enable"] is False
-                        for app in ("radarr", "sonarr")), "native clients were not disabled before adoption probe")
-            before = {app: sab_errors(api, app) for app in stale_errors}
-            reconcile_configarr(failure=True, overrides={"SABNZBD_API_KEY": old_sab_key}, fetch=False)
-            wait_for_sab_error(api, before, stale_errors)
-            require(arr_snapshot() == refused_state, "retired SAB credential enabled or changed retained clients")
-            for app in ("radarr", "sonarr"):
-                refused_client = one(api(app, "/downloadclient"), "name", "SABnzbd (Homelab)")
-                denied(lambda: api(app, "/downloadclient/test", "POST", refused_client), statuses=(400,))
-            reconcile_configarr(fetch=False)
-            require(cache_state() == cold_cache, "rotation changed retained policy repository revisions")
-            # Configarr 1.32 treats a masked Prowlarr API key as unchanged.
-            # Key-only rotation needs a native credential PUT, not a no-op
-            # reconcile or an unrelated sync-level change to force a diff.
-            application = one(api("prowlarr", "/applications"), "name", stale_application["name"])
-            next(item for item in application["fields"] if item["name"] == "apiKey")["value"] = keys["radarr"]
-            api("prowlarr", "/applications/" + str(application["id"]), "PUT", application)
-            api("prowlarr", "/applications/test", "POST",
-                api("prowlarr", "/applications/" + str(application["id"])))
-            reconcile_seerr()
-            adopted_state = arr_snapshot()
-            for app in ("radarr", "sonarr"):
-                verify_arr(app)  # Includes native SAB connection tests.
-                for path in ("/rootfolder", "/qualityprofile", "/customformat"):
-                    require(adopted_state[app][path] == rotation_state[app][path],
-                            "rotation changed retained Arr catalogue/policy records")
-                require(one(api(app, "/downloadclient"), "name", "SABnzbd (Homelab)")["id"] ==
-                        one(rotation_state[app]["/downloadclient"], "name", "SABnzbd (Homelab)")["id"],
-                        "rotation replaced the native download-client identity")
-            verify_prowlarr()  # Native Arr connection tests, not Secret equality.
-            require({item["name"]: item["id"] for item in api("prowlarr", "/applications")} == prowlarr_ids,
-                    "rotation replaced Prowlarr connection identities")
-            require(api("radarr", "/tag/" + str(rotation_tag["id"])) == rotation_tag,
-                    "rotation lost retained Arr application data")
-            sab_after = sab_retained()
-            require(sab_after == sab_before,
-                    "rotation changed retained SAB categories/providers")
-            for app, downloaded in completed_downloads.items():
-                require(docker("exec", containers[app], "/command/s6-setuidgid", "abc",
-                               "/bin/cat", downloaded) == "shared download payload",
-                        "rotation lost SAB's completed " + app + " download")
-            rotated_seerr = verify_seerr()  # Native Arr-backed request selector too.
-            require(all(rotated_seerr[app]["id"] == seerr_baseline[app]["id"] for app in rotated_seerr),
-                    "rotation replaced Seerr connection identities")
-            seerr_baseline = rotated_seerr
-            # Unmarked connections, including the generic names and a 4K tier
-            # with no declared role, are UI-owned. A marked 4K connection left
-            # by an earlier declared role is managed and must be removed.
             seerr_write = lambda path, method, body: request(ports["seerr"], "/api/v1" + path, key=keys["seerr"], method=method, body=body)
-            unmanaged_connections = {}
-            for app in ("radarr", "sonarr"):
-                label = "Radarr" if app == "radarr" else "Sonarr"
-                template = {key: value for key, value in seerr_baseline[app].items() if key != "id"}
-                created = [seerr_write("/settings/" + app, "POST", {**template, **overrides})["id"] for overrides in (
-                    {"name": label, "isDefault": False},
-                    {"name": label + " 4K", "is4k": True, "isDefault": True},
-                )]
-                seerr_write("/settings/" + app, "POST", {**template, "name": label + " 4K (Homelab)", "is4k": True, "isDefault": False})
-                unmanaged_connections[app] = [item for item in seerr_api("/settings/" + app) if item["id"] in created]
-                require(len(unmanaged_connections[app]) == 2, "fixture Seerr did not retain unmanaged connections")
-            reconcile_seerr()
-            require(verify_seerr() == seerr_baseline, "unmanaged Seerr connections changed managed identities/state")
-            seerr_connections = {}
-            for app in ("radarr", "sonarr"):
-                seerr_connections[app] = seerr_api("/settings/" + app)
-                require([item for item in seerr_connections[app] if item["id"] != seerr_baseline[app]["id"]] == unmanaged_connections[app],
-                        "reconciliation changed, deleted or kept stale unmarked/marked Seerr connections")
-            copy_text("secrets/RADARR_API_KEY", keys["sonarr"] + "\n")
-            reconcile_seerr(failure=True, periodic=True)
-            require({app: seerr_api("/settings/" + app) for app in ("radarr", "sonarr")} == seerr_connections, "wrong Arr credential changed native Seerr connections")
-            copy_text("secrets/RADARR_API_KEY", keys["radarr"] + "\n")
-            reconcile_seerr(periodic=True)  # No bootstrap Secret mount or authority.
-            require(verify_seerr() == seerr_baseline, "second reconcile changed native Seerr connection identities/state")
+            if selected.intersection(("authentication", "playback")):
+                # Existing-state rotation: fence the old writers BEFORE publication.
+                # Docker exercises the native processes/retained volumes, not Argo
+                # scheduling or Kubernetes foreground Job garbage collection.
+                rotation_state = arr_snapshot()
+                rotation_tag = api("radarr", "/tag", "POST", {"label": "rotation-preserved"})
+                old_radarr_key, old_sab_key = keys["radarr"], runtime["SABNZBD_API_KEY"]
+                old_ids = {app: docker("inspect", "--format", "{{.Id}}", containers[app])
+                           for app in ("radarr", "sabnzbd")}
+                # Empty SAB provider inventories have no registered servers section.
+                # Seed a genuine retained UI-owned provider so preservation is
+                # non-vacuous. Disabled providers never start NNTP connections.
+                request(ports["sabnzbd"], "/api?" + urlencode({
+                    "mode": "set_config", "section": "servers", "output": "json",
+                    "apikey": old_sab_key, "keyword": "rotation-preserved",
+                    "host": "rotation-preserved.invalid", "port": 119,
+                    "connections": 1, "enable": 0, "notes": "UI-owned rotation fixture",
+                }))
+                def sab_retained():
+                    return {section: request(ports["sabnzbd"], "/api?" + urlencode({
+                        "mode": "get_config", "section": section, "output": "json",
+                        "apikey": runtime["SABNZBD_API_KEY"],
+                    }))["config"][section] for section in ("categories", "servers")}
+                sab_before = sab_retained()
+                provider = one(sab_before["servers"], "name", "rotation-preserved")
+                require(provider["host"] == "rotation-preserved.invalid" and provider["enable"] == 0
+                        and provider["notes"] == "UI-owned rotation fixture",
+                        "native retained provider fixture differs or is enabled")
+                # Hold actual old-generation helpers inside native API requests.
+                # Process-held locks serialize writes but do not fence generations.
+                for app in ("radarr", "seerr"):
+                    docker("pause", containers[app])
+                old_writers = (reconcile_configarr(detached=True, fetch=False),
+                               reconcile_seerr(detached=True))
+                # The writer takes its flock *before* updating the pinned Git cache.
+                # Killing it then can strand an index.lock. Wait for the paused API.
+                for writer, lock, target in zip(old_writers, ("configarr", "seerr"), ("radarr", "seerr"), strict=True):
+                    deadline = time.monotonic() + 15
+                    while not connected_to_api(docker("exec", writer, "sh", "-ec", "cat /proc/net/tcp*"), ports[target]):
+                        require(time.monotonic() < deadline, f"{lock} did not reach the paused {target} API")
+                        time.sleep(0.05)
+                    require(lock_held(lock), f"{lock} reached the paused API without its writer lock")
+                for writer in old_writers:
+                    docker("rm", "-f", "-v", writer)
+                    inspected = subprocess.run([*docker_prefix, "container", "inspect", writer],
+                                               capture_output=True, timeout=30, env=docker_env)
+                    require(inspected.returncode == 1, "old-generation writer survived removal")
+                for app in ("radarr", "seerr"):
+                    docker("unpause", containers[app])
+                require(not lock_held("configarr") and not lock_held("seerr"),
+                        "retired generation retained a writer lock")
+                require(cache_state() == cold_cache, "retiring Configarr changed or locked its pinned Git cache")
 
-            # Pause the real Seerr API only long enough for a producer-derived
-            # holder to acquire its kernel lock, then freeze that helper. The
-            # native API runs normally while the other entry point is waiting:
-            # it must not repair genuine settings drift until the holder exits.
-            drift_policy = deepcopy(policy)
-            drift_policy["seerr"]["applicationUrl"] = "https://serialized.fixture.invalid"
-            copy_text("seerr-drift-inputs/seerr.json", json.dumps(drift_policy))
-            copy_text("seerr-drift-inputs/seerr.mjs", cm["seerr.mjs"])
-            for name in ("SEERR_API_KEY", "RADARR_API_KEY", "SONARR_API_KEY"):
-                copy_text("seerr-failure-secrets/" + name, (keys["sonarr"] if name == "RADARR_API_KEY" else runtime[name]) + "\n")
+                keys["radarr"] = runtime["RADARR_API_KEY"] = secrets.token_hex(32)
+                runtime["SABNZBD_API_KEY"] = secrets.token_hex(32)
+                copy_text("secrets/RADARR_API_KEY", runtime["RADARR_API_KEY"] + "\n")
+                # Publication alone cannot change a running Arr environment or
+                # SAB's retained INI. Both replacement keys are still refused.
+                denied(lambda: api("radarr", "/system/status"))
+                denied(lambda: request(ports["sabnzbd"], "/api?" + urlencode({
+                    "mode": "get_config", "output": "json", "apikey": runtime["SABNZBD_API_KEY"]})),
+                       statuses=(403,))
+                api("radarr", "/system/status", key=old_radarr_key)
+                request(ports["sabnzbd"], "/api?" + urlencode({
+                    "mode": "get_config", "output": "json", "apikey": old_sab_key}))
+                for app in ("radarr", "sabnzbd"):
+                    docker("stop", "--time", "30", containers[app])
+                    docker("rm", "-v", containers[app])
+                initialize_sab("sab-init-rotated")  # A main-container restart omits this.
+                start("radarr", 7878, restart=True)
+                start("sabnzbd", 8080, restart=True)
+                ready(request, ports["radarr"], "/api/v3/system/status", key=keys["radarr"])
+                ready(request, ports["sabnzbd"], "/api?" + urlencode({
+                    "mode": "get_config", "output": "json", "apikey": runtime["SABNZBD_API_KEY"]}))
+                for app in ("radarr", "sabnzbd"):
+                    require(docker("inspect", "--format", "{{.Id}}", containers[app]) != old_ids[app],
+                            "rotation did not replace an affected application")
+                denied(lambda: api("radarr", "/system/status", key=old_radarr_key))
+                denied(lambda: request(ports["sabnzbd"], "/api?" + urlencode({
+                    "mode": "get_config", "output": "json", "apikey": old_sab_key})), statuses=(403,))
+                # Persisted dependent connections still carry the old generation.
+                stale_errors = {}
+                for app in ("radarr", "sonarr"):
+                    stale_client = one(api(app, "/downloadclient"), "name", "SABnzbd (Homelab)")
+                    before = {app: sab_errors(api, app)}
+                    denied(lambda: api(app, "/downloadclient/test", "POST", stale_client), statuses=(400,))
+                    stale_errors[app] = wait_for_sab_error(api, before)
+                stale_application = one(api("prowlarr", "/applications"), "name",
+                                        "homelab-" + policy["arr"]["radarr"]["standard"]["name"])
+                denied(lambda: api("prowlarr", "/applications/test", "POST", stale_application), statuses=(400,))
+                stale_server = one(seerr_api("/settings/radarr"), "name", "Radarr (Homelab)")
+                denied(lambda: request(ports["seerr"], "/api/v1/settings/radarr/test",
+                                       key=keys["seerr"], method="POST", body=stale_server),
+                       statuses=(500,))
+                # An unchanged enabled provider PUT is a native no-op, not a
+                # handshake. Disable the retained clients so the declared enabled
+                # state requires a real transition, tested against SAB on update.
+                for app in ("radarr", "sonarr"):
+                    stale_client = one(api(app, "/downloadclient"), "name", "SABnzbd (Homelab)")
+                    stale_client["enable"] = False
+                    api(app, "/downloadclient/" + str(stale_client["id"]), "PUT", stale_client)
+                refused_state = arr_snapshot()
+                require(all(one(refused_state[app]["/downloadclient"], "name", "SABnzbd (Homelab)")["enable"] is False
+                            for app in ("radarr", "sonarr")), "native clients were not disabled before adoption probe")
+                before = {app: sab_errors(api, app) for app in stale_errors}
+                reconcile_configarr(failure=True, overrides={"SABNZBD_API_KEY": old_sab_key}, fetch=False)
+                wait_for_sab_error(api, before, stale_errors)
+                require(arr_snapshot() == refused_state, "retired SAB credential enabled or changed retained clients")
+                for app in ("radarr", "sonarr"):
+                    refused_client = one(api(app, "/downloadclient"), "name", "SABnzbd (Homelab)")
+                    denied(lambda: api(app, "/downloadclient/test", "POST", refused_client), statuses=(400,))
+                reconcile_configarr(fetch=False)
+                require(cache_state() == cold_cache, "rotation changed retained policy repository revisions")
+                # Configarr 1.32 treats a masked Prowlarr API key as unchanged.
+                # Key-only rotation needs a native credential PUT, not a no-op
+                # reconcile or an unrelated sync-level change to force a diff.
+                application = one(api("prowlarr", "/applications"), "name", stale_application["name"])
+                next(item for item in application["fields"] if item["name"] == "apiKey")["value"] = keys["radarr"]
+                api("prowlarr", "/applications/" + str(application["id"]), "PUT", application)
+                api("prowlarr", "/applications/test", "POST",
+                    api("prowlarr", "/applications/" + str(application["id"])))
+                reconcile_seerr()
+                adopted_state = arr_snapshot()
+                for app in ("radarr", "sonarr"):
+                    verify_arr(app)  # Includes native SAB connection tests.
+                    for path in ("/rootfolder", "/qualityprofile", "/customformat"):
+                        require(adopted_state[app][path] == rotation_state[app][path],
+                                "rotation changed retained Arr catalogue/policy records")
+                    require(one(api(app, "/downloadclient"), "name", "SABnzbd (Homelab)")["id"] ==
+                            one(rotation_state[app]["/downloadclient"], "name", "SABnzbd (Homelab)")["id"],
+                            "rotation replaced the native download-client identity")
+                verify_prowlarr()  # Native Arr connection tests, not Secret equality.
+                require({item["name"]: item["id"] for item in api("prowlarr", "/applications")} == prowlarr_ids,
+                        "rotation replaced Prowlarr connection identities")
+                require(api("radarr", "/tag/" + str(rotation_tag["id"])) == rotation_tag,
+                        "rotation lost retained Arr application data")
+                sab_after = sab_retained()
+                require(sab_after == sab_before,
+                        "rotation changed retained SAB categories/providers")
+                for app, downloaded in completed_downloads.items():
+                    require(docker("exec", containers[app], "/command/s6-setuidgid", "abc",
+                                   "/bin/cat", downloaded) == "shared download payload",
+                            "rotation lost SAB's completed " + app + " download")
+                rotated_seerr = verify_seerr()  # Native Arr-backed request selector too.
+                require(all(rotated_seerr[app]["id"] == seerr_baseline[app]["id"] for app in rotated_seerr),
+                        "rotation replaced Seerr connection identities")
+                seerr_baseline = rotated_seerr
+
+            # Household requests must select the managed targets even with UI-owned alternatives.
+            if selected.intersection(("authentication", "playback")):
+                # Unmarked connections, including the generic names and a 4K tier
+                # with no declared role, are UI-owned. A marked 4K connection left
+                # by an earlier declared role is managed and must be removed.
+                unmanaged_connections = {}
+                for app in ("radarr", "sonarr"):
+                    label = "Radarr" if app == "radarr" else "Sonarr"
+                    template = {key: value for key, value in seerr_baseline[app].items() if key != "id"}
+                    created = [seerr_write("/settings/" + app, "POST", {**template, **overrides})["id"] for overrides in (
+                        {"name": label, "isDefault": False},
+                        {"name": label + " 4K", "is4k": True, "isDefault": True},
+                    )]
+                    seerr_write("/settings/" + app, "POST", {**template, "name": label + " 4K (Homelab)", "is4k": True, "isDefault": False})
+                    unmanaged_connections[app] = [item for item in seerr_api("/settings/" + app) if item["id"] in created]
+                    require(len(unmanaged_connections[app]) == 2, "fixture Seerr did not retain unmanaged connections")
+                reconcile_seerr()
+                require(verify_seerr() == seerr_baseline, "unmanaged Seerr connections changed managed identities/state")
+                seerr_connections = {}
+                for app in ("radarr", "sonarr"):
+                    seerr_connections[app] = seerr_api("/settings/" + app)
+                    require([item for item in seerr_connections[app] if item["id"] != seerr_baseline[app]["id"]] == unmanaged_connections[app],
+                            "reconciliation changed, deleted or kept stale unmarked/marked Seerr connections")
+
+            if "authentication" in selected:
+                copy_text("secrets/RADARR_API_KEY", keys["sonarr"] + "\n")
+                reconcile_seerr(failure=True, periodic=True)
+                require({app: seerr_api("/settings/" + app) for app in ("radarr", "sonarr")} == seerr_connections, "wrong Arr credential changed native Seerr connections")
+                copy_text("secrets/RADARR_API_KEY", keys["radarr"] + "\n")
+                reconcile_seerr(periodic=True)  # No bootstrap Secret mount or authority.
+                require(verify_seerr() == seerr_baseline, "second reconcile changed native Seerr connection identities/state")
+
+                # Pause the real Seerr API only long enough for a producer-derived
+                # holder to acquire its kernel lock, then freeze that helper. The
+                # native API runs normally while the other entry point is waiting:
+                # it must not repair genuine settings drift until the holder exits.
+                drift_policy = deepcopy(policy)
+                drift_policy["seerr"]["applicationUrl"] = "https://serialized.fixture.invalid"
+                copy_text("seerr-drift-inputs/seerr.json", json.dumps(drift_policy))
+                copy_text("seerr-drift-inputs/seerr.mjs", cm["seerr.mjs"])
+                for name in ("SEERR_API_KEY", "RADARR_API_KEY", "SONARR_API_KEY"):
+                    copy_text("seerr-failure-secrets/" + name, (keys["sonarr"] if name == "RADARR_API_KEY" else runtime[name]) + "\n")
 
 
 
-            def wait_helper(container, failure=False, periodic=False):
-                status = int(docker("wait", container, timeout=(periodic_job if periodic else seerr_job)["activeDeadlineSeconds"]))
-                require_application_exit(status, failure, "serialized native helper")
+                def wait_helper(container, failure=False, periodic=False):
+                    status = int(docker("wait", container, timeout=(periodic_job if periodic else seerr_job)["activeDeadlineSeconds"]))
+                    require_application_exit(status, failure, "serialized native helper")
 
-            for failed_holder in (False, True):
-                before = seerr_api("/settings/main")
-                connections_before = {app: seerr_api("/settings/" + app) for app in ("radarr", "sonarr")}
-                require(before["applicationUrl"] != drift_policy["seerr"]["applicationUrl"], "serialized fixture requires genuine settings drift")
-                docker("pause", containers["seerr"])
-                holder = reconcile_seerr(periodic=failed_holder, detached=True,
-                                         secrets_name="seerr-failure-secrets" if failed_holder else "secrets")
-                deadline = time.monotonic() + 10
-                while not lock_held():
-                    require(time.monotonic() < deadline, "native helper did not acquire the shared coordination lock")
-                    time.sleep(0.05)
-                docker("pause", holder)
-                docker("unpause", containers["seerr"])
-                waiter = reconcile_seerr(periodic=not failed_holder, detached=True, inputs_name="seerr-drift-inputs")
-                waiter_pid = docker("inspect", "--format", "{{.State.Pid}}", waiter)
-                require(waiter_pid.isdigit() and int(waiter_pid) > 0, "native contender has no daemon-host PID")
-                # Establish that the contender has opened the actual lock
-                # inode before observing native state, not merely been launched.
-                deadline = time.monotonic() + 10
-                while True:
-                    waiting = docker("exec", lock_observer, "node", "-e", '''const fs = require('node:fs');
+                for failed_holder in (False, True):
+                    before = seerr_api("/settings/main")
+                    connections_before = {app: seerr_api("/settings/" + app) for app in ("radarr", "sonarr")}
+                    require(before["applicationUrl"] != drift_policy["seerr"]["applicationUrl"], "serialized fixture requires genuine settings drift")
+                    docker("pause", containers["seerr"])
+                    holder = reconcile_seerr(periodic=failed_holder, detached=True,
+                                             secrets_name="seerr-failure-secrets" if failed_holder else "secrets")
+                    deadline = time.monotonic() + 10
+                    while not lock_held():
+                        require(time.monotonic() < deadline, "native helper did not acquire the shared coordination lock")
+                        time.sleep(0.05)
+                    docker("pause", holder)
+                    docker("unpause", containers["seerr"])
+                    waiter = reconcile_seerr(periodic=not failed_holder, detached=True, inputs_name="seerr-drift-inputs")
+                    waiter_pid = docker("inspect", "--format", "{{.State.Pid}}", waiter)
+                    require(waiter_pid.isdigit() and int(waiter_pid) > 0, "native contender has no daemon-host PID")
+                    # Establish that the contender has opened the actual lock
+                    # inode before observing native state, not merely been launched.
+                    deadline = time.monotonic() + 10
+                    while True:
+                        waiting = docker("exec", lock_observer, "node", "-e", '''const fs = require('node:fs');
 const pid = process.argv[1];
 const inode = String(fs.statSync('/coordination/seerr.lock', {bigint: true}).ino);
 const queued = fs.readFileSync('/proc/locks', 'utf8').split('\\n').some(line => {
@@ -1674,83 +1748,84 @@ const queued = fs.readFileSync('/proc/locks', 'utf8').split('\\n').some(line => 
     row[6].split(':').at(-1) === inode;
 });
 console.log(queued);''', waiter_pid)
-                    if waiting == "true":
-                        break
-                    require(time.monotonic() < deadline, "native contender did not block on the shared coordination inode")
-                    time.sleep(0.05)
-                for _ in range(3):
-                    require(seerr_api("/settings/main") == before, "waiting entry point changed native Seerr settings while lock held")
-                    require({app: seerr_api("/settings/" + app) for app in ("radarr", "sonarr")} == connections_before, "waiting entry point changed native Seerr connections while lock held")
-                    require(lock_held(), "paused native helper lost its process-owned lock")
-                    time.sleep(0.1)
-                docker("unpause", holder)
-                wait_helper(holder, failure=failed_holder, periodic=failed_holder)
-                wait_helper(waiter, periodic=not failed_holder)
-                require(not lock_held(), "helper exit left the shared coordination lock held")
-                require(seerr_api("/settings/main")["applicationUrl"] == drift_policy["seerr"]["applicationUrl"], "waiting native entry point did not reconcile drift after holder exit")
-                require(verify_seerr() == seerr_baseline, "serialized reconciliation replaced native connection identities/state")
-                reconcile_seerr(periodic=True)
-                require(seerr_api("/settings/main")["applicationUrl"] == policy["seerr"]["applicationUrl"], "ordinary periodic reconciliation did not restore declared settings")
-                require(verify_seerr() == seerr_baseline, "post-contention reconciliation lost native idempotence")
+                        if waiting == "true":
+                            break
+                        require(time.monotonic() < deadline, "native contender did not block on the shared coordination inode")
+                        time.sleep(0.05)
+                    for _ in range(3):
+                        require(seerr_api("/settings/main") == before, "waiting entry point changed native Seerr settings while lock held")
+                        require({app: seerr_api("/settings/" + app) for app in ("radarr", "sonarr")} == connections_before, "waiting entry point changed native Seerr connections while lock held")
+                        require(lock_held(), "paused native helper lost its process-owned lock")
+                        time.sleep(0.1)
+                    docker("unpause", holder)
+                    wait_helper(holder, failure=failed_holder, periodic=failed_holder)
+                    wait_helper(waiter, periodic=not failed_holder)
+                    require(not lock_held(), "helper exit left the shared coordination lock held")
+                    require(seerr_api("/settings/main")["applicationUrl"] == drift_policy["seerr"]["applicationUrl"], "waiting native entry point did not reconcile drift after holder exit")
+                    require(verify_seerr() == seerr_baseline, "serialized reconciliation replaced native connection identities/state")
+                    reconcile_seerr(periodic=True)
+                    require(seerr_api("/settings/main")["applicationUrl"] == policy["seerr"]["applicationUrl"], "ordinary periodic reconciliation did not restore declared settings")
+                    require(verify_seerr() == seerr_baseline, "post-contention reconciliation lost native idempotence")
 
-            # The fresh-state and security-negative cases above remain on the
-            # selected image. Use a separate owned directory for the historical
-            # real application, with its own frozen GET-write helper.
-            def stop_seerr():
-                docker("stop", "--time", "60", containers["seerr"], timeout=90)
-                stopped = json.loads(docker("inspect", containers["seerr"]))[0]["State"]
-                require(stopped["Status"] == "exited" and not stopped["OOMKilled"] and stopped["ExitCode"] != 137,
-                        "Seerr did not stop without forced kill before cold state capture/restore")
-                docker("rm", "-v", containers["seerr"])
+            if "recovery" in selected:
+                # The fresh-state and security-negative cases above remain on the
+                # selected image. Use a separate owned directory for the historical
+                # real application, with its own frozen GET-write helper.
+                def stop_seerr():
+                    docker("stop", "--time", "60", containers["seerr"], timeout=90)
+                    stopped = json.loads(docker("inspect", containers["seerr"]))[0]["State"]
+                    require(stopped["Status"] == "exited" and not stopped["OOMKilled"] and stopped["ExitCode"] != 137,
+                            "Seerr did not stop without forced kill before cold state capture/restore")
+                    docker("rm", "-v", containers["seerr"])
 
-            stop_seerr()
-            docker("exec", keeper, "/lsiopy/bin/python", "-c", '''import os
+                stop_seerr()
+                docker("exec", keeper, "/lsiopy/bin/python", "-c", '''import os
 os.mkdir('/fixture/seerr-upgrade', 0o700)
 os.chown('/fixture/seerr-upgrade', 1000, 1000)''')
-            copy_text("seerr-upgrade/anime-list.xml", '<anime-list><anime anidbid="1"/></anime-list>\n')
-            start("seerr", 5055, image=old_seerr["image"], state="seerr-upgrade")
-            old_public = ready(request, ports["seerr"], "/api/v1/settings/public")
-            require(old_public["initialized"] is False and old_public["mediaServerType"] == 4,
-                    "historical Seerr fixture was not pristine")
-            copy_text("seerr-inputs/seerr.mjs", old_helper)
-            # The historical helper reads retained settings during first-owner
-            # delivery; mount the historical directory, not the fresh fixture.
-            secret_server = start_secret_server()
-            secret_ready()
-            reconcile_seerr(initial=True, state_name="seerr-upgrade")
-            docker("rm", "-f", "-v", secret_server)
-            claimed_owner = seerr_api("/auth/me")
-            require(claimed_owner["id"] == 1 and claimed_owner["jellyfinUsername"] == administrator,
-                    "historical initial delivery did not claim the provisioned Jellyfin owner")
-            old_managed = verify_seerr()
-            for app in ("radarr", "sonarr"):
-                template = {key: value for key, value in old_managed[app].items() if key != "id"}
-                seerr_write("/settings/" + app, "POST", {**template, "name": "UI-owned recovery " + app, "isDefault": False})
+                copy_text("seerr-upgrade/anime-list.xml", '<anime-list><anime anidbid="1"/></anime-list>\n')
+                start("seerr", 5055, image=old_seerr["image"], state="seerr-upgrade")
+                old_public = ready(request, ports["seerr"], "/api/v1/settings/public")
+                require(old_public["initialized"] is False and old_public["mediaServerType"] == 4,
+                        "historical Seerr fixture was not pristine")
+                copy_text("seerr-inputs/seerr.mjs", old_helper)
+                # The historical helper reads retained settings during first-owner
+                # delivery; mount the historical directory, not the fresh fixture.
+                secret_server = start_secret_server()
+                secret_ready()
+                reconcile_seerr(initial=True, state_name="seerr-upgrade")
+                docker("rm", "-f", "-v", secret_server)
+                claimed_owner = seerr_api("/auth/me")
+                require(claimed_owner["id"] == 1 and claimed_owner["jellyfinUsername"] == administrator,
+                        "historical initial delivery did not claim the provisioned Jellyfin owner")
+                old_managed = verify_seerr()
+                for app in ("radarr", "sonarr"):
+                    template = {key: value for key, value in old_managed[app].items() if key != "id"}
+                    seerr_write("/settings/" + app, "POST", {**template, "name": "UI-owned recovery " + app, "isDefault": False})
 
-            def recovery_snapshot():
-                denied(lambda: request(ports["seerr"], "/api/v1/auth/me"))
-                denied(lambda: seerr_native_login(docker, keeper, ports["seerr"],
-                                                  administrator, "wrong-" + owner_password))
-                return {
-                    "owner": seerr_native_login(docker, keeper, ports["seerr"], administrator, owner_password),
-                    "managed": verify_seerr(),
-                    "connections": {app: seerr_api("/settings/" + app) for app in ("radarr", "sonarr")},
-                    "libraries": sorted(
-                        ({key: item[key] for key in ("id", "name", "type", "enabled")}
-                         for item in seerr_api("/settings/jellyfin")["libraries"]), key=lambda item: item["id"]),
-                    "applicationUrl": seerr_api("/settings/main")["applicationUrl"],
-                    "media": {item["tmdbId"]: item["jellyfinMediaId"]
-                              for item in seerr_api("/media?take=" + str(movie_batch))["results"]},
-                }
+                def recovery_snapshot():
+                    denied(lambda: request(ports["seerr"], "/api/v1/auth/me"))
+                    denied(lambda: seerr_native_login(docker, keeper, ports["seerr"],
+                                                      administrator, "wrong-" + owner_password))
+                    return {
+                        "owner": seerr_native_login(docker, keeper, ports["seerr"], administrator, owner_password),
+                        "managed": verify_seerr(),
+                        "connections": {app: seerr_api("/settings/" + app) for app in ("radarr", "sonarr")},
+                        "libraries": sorted(
+                            ({key: item[key] for key in ("id", "name", "type", "enabled")}
+                             for item in seerr_api("/settings/jellyfin")["libraries"]), key=lambda item: item["id"]),
+                        "applicationUrl": seerr_api("/settings/main")["applicationUrl"],
+                        "media": {item["tmdbId"]: item["jellyfinMediaId"]
+                                  for item in seerr_api("/media?take=" + str(movie_batch))["results"]},
+                    }
 
-            old_state = recovery_snapshot()
-            require(old_state["media"] == movie_ids, "historical Seerr did not persist every native Jellyfin fixture movie")
-            reconcile_seerr(periodic=True, state_name="seerr-upgrade")
-            require(recovery_snapshot() == old_state, "historical helper was not idempotent before upgrade")
-            stop_seerr()
-            # tar records original ownership/modes as well as SQLite, settings,
-            # sessions and sidecars. No writer is running during either copy.
-            backup_digest = docker("exec", keeper, "/lsiopy/bin/python", "-c", '''import hashlib, tarfile
+                old_state = recovery_snapshot()
+                require(old_state["media"] == movie_ids, "historical Seerr did not persist every native Jellyfin fixture movie")
+                reconcile_seerr(periodic=True, state_name="seerr-upgrade")
+                require(recovery_snapshot() == old_state, "historical helper was not idempotent before upgrade")
+                stop_seerr()
+                # tar records original ownership/modes as well as SQLite, settings,
+                # sessions and sidecars. No writer is running during either copy.
+                backup_digest = docker("exec", keeper, "/lsiopy/bin/python", "-c", '''import hashlib, tarfile
 from pathlib import Path
 backup = Path('/fixture/seerr-upgrade-backup.tar')
 with tarfile.open(backup, 'w') as archive:
@@ -1758,23 +1833,23 @@ with tarfile.open(backup, 'w') as archive:
 backup.chmod(0o600)
 with backup.open('rb') as stream:
     print(hashlib.file_digest(stream, 'sha256').hexdigest())''')
-            copy_text("seerr-inputs/seerr.mjs", cm["seerr.mjs"])
-            start("seerr", 5055, image=apps["seerr"]["image"], state="seerr-upgrade")
-            ready(request, ports["seerr"], "/api/v1/settings/public")
-            require(recovery_snapshot() == old_state, "selected Seerr lost retained state or native login before reconciliation")
-            reconcile_seerr(state_name="seerr-upgrade")
-            require(recovery_snapshot() == old_state, "paired new helper changed retained native state")
-            library_state = seerr_api("/settings/jellyfin")["libraries"]
-            for _ in range(2):
-                seerr_api("/settings/jellyfin/library")
-                require(seerr_api("/settings/jellyfin")["libraries"] == library_state,
-                        "new Seerr library GET changed retained selection")
-            reconcile_seerr(periodic=True, state_name="seerr-upgrade")
-            require(recovery_snapshot() == old_state, "paired new helper lost retained-state idempotence")
-            stop_seerr()
-            # Never run the old image against the new-touched database. Replace
-            # the entire stopped directory from the untouched cold archive first.
-            docker("exec", keeper, "/lsiopy/bin/python", "-c", '''import hashlib, shutil, sys, tarfile
+                copy_text("seerr-inputs/seerr.mjs", cm["seerr.mjs"])
+                start("seerr", 5055, image=apps["seerr"]["image"], state="seerr-upgrade")
+                ready(request, ports["seerr"], "/api/v1/settings/public")
+                require(recovery_snapshot() == old_state, "selected Seerr lost retained state or native login before reconciliation")
+                reconcile_seerr(state_name="seerr-upgrade")
+                require(recovery_snapshot() == old_state, "paired new helper changed retained native state")
+                library_state = seerr_api("/settings/jellyfin")["libraries"]
+                for _ in range(2):
+                    seerr_api("/settings/jellyfin/library")
+                    require(seerr_api("/settings/jellyfin")["libraries"] == library_state,
+                            "new Seerr library GET changed retained selection")
+                reconcile_seerr(periodic=True, state_name="seerr-upgrade")
+                require(recovery_snapshot() == old_state, "paired new helper lost retained-state idempotence")
+                stop_seerr()
+                # Never run the old image against the new-touched database. Replace
+                # the entire stopped directory from the untouched cold archive first.
+                docker("exec", keeper, "/lsiopy/bin/python", "-c", '''import hashlib, shutil, sys, tarfile
 from pathlib import Path
 backup = Path('/fixture/seerr-upgrade-backup.tar')
 with backup.open('rb') as stream:
@@ -1784,23 +1859,26 @@ shutil.rmtree('/fixture/seerr-upgrade')
 with tarfile.open(backup) as archive:
     archive.extractall('/fixture', filter='fully_trusted')
 ''', backup_digest)
-            copy_text("seerr-inputs/seerr.mjs", old_helper)
-            start("seerr", 5055, image=old_seerr["image"], state="seerr-upgrade")
-            ready(request, ports["seerr"], "/api/v1/settings/public")
-            require(recovery_snapshot() == old_state, "old image plus cold backup did not recover native state/login")
-            reconcile_seerr(periodic=True, state_name="seerr-upgrade")
-            require(recovery_snapshot() == old_state, "restored historical helper changed recovered native state")
-            print("media-live-acceptance: Seerr retained-state upgrade and cold-backup restore passed " +
-                  json.dumps({"baseline": "90920bac376c6640478c1c45feaf6afa2c1c3900",
-                              "oldImage": old_seerr["image"], "newImage": apps["seerr"]["image"]}, sort_keys=True))
+                copy_text("seerr-inputs/seerr.mjs", old_helper)
+                start("seerr", 5055, image=old_seerr["image"], state="seerr-upgrade")
+                ready(request, ports["seerr"], "/api/v1/settings/public")
+                require(recovery_snapshot() == old_state, "old image plus cold backup did not recover native state/login")
+                reconcile_seerr(periodic=True, state_name="seerr-upgrade")
+                require(recovery_snapshot() == old_state, "restored historical helper changed recovered native state")
+                print("media-live-acceptance: Seerr retained-state upgrade and cold-backup restore passed " +
+                      json.dumps({"baseline": "90920bac376c6640478c1c45feaf6afa2c1c3900",
+                                  "oldImage": old_seerr["image"], "newImage": apps["seerr"]["image"]}, sort_keys=True))
 
-            # Household imports change the library used by the recovery proof.
-            # Return to the original selected instance before adding them.
-            stop_seerr()
-            copy_text("seerr-inputs/seerr.mjs", cm["seerr.mjs"])
-            start("seerr", 5055)
-            ready(request, ports["seerr"], "/api/v1/settings/public")
-            require(verify_seerr() == seerr_baseline, "household requests lost the original Seerr targets")
+                # Household imports change the library used by the recovery proof.
+                # Return to the original selected instance before adding them.
+                stop_seerr()
+                copy_text("seerr-inputs/seerr.mjs", cm["seerr.mjs"])
+                start("seerr", 5055)
+                ready(request, ports["seerr"], "/api/v1/settings/public")
+                require(verify_seerr() == seerr_baseline, "household requests lost the original Seerr targets")
+
+            if "playback" not in selected:
+                return
 
             # The explicit household requests below may trigger searches. Keep
             # them after the checks that reconciliation alone never does so.
@@ -1961,7 +2039,8 @@ os.chmod(episode, 0o660)
             if errors:
                 first = failure_label(first_error) + "; " if first_error else ""
                 raise AssertionError(first + "; ".join(errors))
-        print("media-live-acceptance: native media APIs, permission refusals, serialized entry points/exit release, policy mutations, reconcile identities and owned cleanup passed (" + args.platform + ")")
+            if first_error is None:
+                print(f"media-live-acceptance: {args.scenario or 'all scenarios'} and owned cleanup passed ({args.platform})")
 
 
 if __name__ == "__main__":

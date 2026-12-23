@@ -92,19 +92,64 @@ Kubernetes acceptance requires all three families on separate fixtures.
 A family report alone is diagnostic. Omit `--family` from both local
 commands to run and check the entire suite on one disposable cluster.
 
-### `media-live-acceptance` on `x86_64-linux`
+### `media-live-acceptance-configuration` on `x86_64-linux`
 
 Executor requirements: `docker`.
 
 
 ```sh
-nix run .#media-live-acceptance -- --docker-host unix:///var/run/docker.sock --platform linux/amd64
+nix run .#media-live-acceptance -- --docker-host unix:///var/run/docker.sock --platform linux/amd64 --scenario configuration
 ```
 
 To use the hosted executor for a reviewed ref instead:
 
 ```sh
-gh workflow run ci.yml --ref "$REF" -f system=x86_64-linux -f check=media-live-acceptance
+gh workflow run ci.yml --ref "$REF" -f system=x86_64-linux -f check=media-live-acceptance-configuration
+```
+
+### `media-live-acceptance-authentication` on `x86_64-linux`
+
+Executor requirements: `docker`.
+
+
+```sh
+nix run .#media-live-acceptance -- --docker-host unix:///var/run/docker.sock --platform linux/amd64 --scenario authentication
+```
+
+To use the hosted executor for a reviewed ref instead:
+
+```sh
+gh workflow run ci.yml --ref "$REF" -f system=x86_64-linux -f check=media-live-acceptance-authentication
+```
+
+### `media-live-acceptance-playback` on `x86_64-linux`
+
+Executor requirements: `docker`.
+
+
+```sh
+nix run .#media-live-acceptance -- --docker-host unix:///var/run/docker.sock --platform linux/amd64 --scenario playback
+```
+
+To use the hosted executor for a reviewed ref instead:
+
+```sh
+gh workflow run ci.yml --ref "$REF" -f system=x86_64-linux -f check=media-live-acceptance-playback
+```
+
+### `media-live-acceptance-recovery` on `x86_64-linux`
+
+Executor requirements: `docker`.
+
+
+```sh
+nix run .#media-live-acceptance -- --docker-host unix:///var/run/docker.sock --platform linux/amd64 --scenario recovery
+```
+
+To use the hosted executor for a reviewed ref instead:
+
+```sh
+gh workflow run ci.yml --ref "$REF" -f system=x86_64-linux -f check=media-live-acceptance-recovery
 ```
 
 ### `household-sign-in-runtime` on `x86_64-linux`
@@ -198,17 +243,21 @@ Set `check` and `system` only to diagnose a selected registration. Manual
 runs are diagnostic: they do not replace a PR's final required status or
 publish helpers, even when every selected job passes.
 
-A PR can reuse matching results from up to eight successful first-attempt
-main pushes or nightly runs within 24 hours, preferring the exact base.
-The workflow tree, derivation and outputs must match. Native acceptance
-also requires matching arguments, image, kernel, Docker and checked reports.
-A PR or manual run never establishes evidence for another PR.
+A PR can reuse an exact Nix build from a successful first-attempt main
+push or nightly run for up to 90 days. The workflow tree, platform,
+derivation and outputs must match. CI checks each package, development
+tool and configuration separately, even when one runner builds several.
+A newer recorded failure blocks the older result. Native acceptance
+also requires a result less than 24 hours old and matching arguments,
+image, kernel, Docker and checked reports. PRs and manual runs cannot
+establish evidence for another PR. A receipt does not store binaries
+or establish that upstream sources are still available.
 Nightly checks and VMs use only cache.nixos.org and never publish.
 
 On PRs, Linux checks, outputs, VM resolution, Darwin preparation and
-native application selection proceed independently. The runtime worker
-evaluates bounded batches. Signed VM hits need no new runner; a single
-ordinary KVM miss can execute there. Remaining misses run separately.
+native application selection proceed independently. Each runtime worker
+schedules its own misses as soon as it has checked its batch. The final
+gate still requires every registered check, including signed cache hits.
 A heartbeat test can use a qualified Rewind driver on compatible hardware.
 Otherwise CI selects QEMU before execution. Failures are never retried
 with a different driver. To qualify without publishing, dispatch with
@@ -263,10 +312,12 @@ reconciles build receipts, cross-platform input digests and the combined
 Kubernetes report against the declared image and server version.
 
 In `.github/ci`, `evidence.py` selects independent runs. `plan_outputs.py`
-resolves platform groups and applications, `plan_runtime.py` resolves VM
-checks and `rewind.sh` selects or qualifies a driver. `nix_timing.py`
+resolves individual outputs and applications. `plan_runtime.py` schedules
+runtime checks and compares the combined batches with the independent
+inventory. `rewind.sh` selects or qualifies a driver. `nix_timing.py`
 records build times and import-from-derivation inputs. `evaluation_inputs.sh`
-can prepare the Darwin graph on ARM Linux; unresolved work runs on macOS.
+transfers unresolved Darwin recipes and sources from ARM Linux. A Mac
+evaluates them itself if the graph cannot be prepared, and builds misses.
 
 The final gate runs without Nix. A separate [release check](.github/release/verify_source.py)
 authorizes helper publication only for the exact trusted main run.
