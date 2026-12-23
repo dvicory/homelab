@@ -371,20 +371,23 @@ def coverage_summary(base, current):
                   if "outputMembers" not in base[s] and "outputMembers" in current[s]}
     before, after = coverage(base), coverage(current, transition)
     changed = {k for k in before.keys() & after.keys() if before[k] != after[k]}
-    losses = set()
-    for key in changed:
-        old, new = before[key], after[key]
-        if (set(old["owners"]) - set(new["owners"])
-                or (old["obligation"] and not new["obligation"])
-                or (old.get("class") == "runtime" and new.get("class") == "fast")
-                or (old.get("status") == "hosted" and new.get("status") == "unsupported")
-                or set(old.get("requires", [])) - set(new.get("requires", []))
-                or set(old.get("features", [])) - set(new.get("features", []))):
-            losses.add(key)
+
+    # Only collapse changes we know are additive. A different report,
+    # checker or invocation deserves review even if its name stayed put.
+    def additive(old, new):
+        for field, value in old.items():
+            if value == new.get(field) or (field == "obligation" and value is None):
+                continue
+            if field in ("owners", "requires", "features") and set(value) <= set(new.get(field, [])):
+                continue
+            return False
+        return old.keys() == new.keys()
+
+    additions = {k for k in changed if additive(before[k], after[k])}
     changes = {
         "Removed": before.keys() - after.keys(),
-        "Lost owners or reduced requirements": losses,
-        "Reclassified": changed - losses,
+        "Lost owners or changed verification": changed - additions,
+        "Extended": additions,
         "Added": after.keys() - before.keys(),
     }
     lines = ["## Hosted CI coverage"]
@@ -396,7 +399,7 @@ def coverage_summary(base, current):
         if not keys:
             continue
         heading = f"{title} ({len(keys)})"
-        collapsed = title in ("Added", "Reclassified")
+        collapsed = title in ("Added", "Extended")
         lines.append(f"\n<details><summary>{heading}</summary>\n" if collapsed else f"\n### {heading}\n")
         # A platform change can bring hundreds of checks; show the platform and groups first.
         kinds = ("platform", "output group", "native", "output", "check")
@@ -485,7 +488,7 @@ def self_test():
     retained = copy.deepcopy(changed)
     retained["x86_64-linux"]["verificationOwners"]["contract"].pop()
     summary = coverage_summary(changed, retained)
-    assert "Lost owners or reduced requirements (1)" in summary and "hosts.builder" in summary
+    assert "Lost owners or changed verification (1)" in summary and "hosts.builder" in summary
     assert "<details>" not in summary and "clusters.home / media-ingress" in summary
     assert "<details>" in coverage_summary(retained, changed)
     retained["x86_64-linux"]["nativeApplications"][0]["requirements"] = {"docker": True, "ownedStorage": True}
@@ -493,15 +496,20 @@ def self_test():
         reduced = copy.deepcopy(retained)
         reduced["x86_64-linux"]["nativeApplications"][0]["requirements"] = remaining
         summary = coverage_summary(retained, reduced)
-        assert "Lost owners or reduced requirements (1)" in summary and "ownedStorage" in summary
+        assert "Lost owners or changed verification (1)" in summary and "ownedStorage" in summary
         assert "<details>" not in summary
+    for field in ("reportFile", "reportCheckArguments"):
+        reduced = copy.deepcopy(retained)
+        del reduced["x86_64-linux"]["nativeApplications"][0][field]
+        summary = coverage_summary(retained, reduced)
+        assert field in summary and "native-proof" in summary and "<details>" not in summary
     checks[0]["name"] = "renamed`\n::error::<img>"
     checks[1]["runtime"] = False
     target["groups"].remove("packages")
     target["nativeApplications"].clear()
     summary = coverage_summary(plan, changed)
     assert 'Removed (3)' in summary and '"contract"' in summary and '"native-proof"' in summary
-    assert 'Lost owners or reduced requirements (1)' in summary and 'class: `"runtime"` → `"fast"`' in summary
+    assert 'Lost owners or changed verification (1)' in summary and 'class: `"runtime"` → `"fast"`' in summary
     assert summary.index("Removed (3)") < summary.index("Lost owners") < summary.index("<details>")
     assert 'Added (1)' in summary and 'renamed\\u0060\\n' in summary
     assert "::error::" not in summary and "<img>" not in summary
