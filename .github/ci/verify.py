@@ -350,9 +350,11 @@ def coverage(plan, skip_members=()):
             }
         for app in platform["nativeApplications"]:
             rows["native", system, app["name"]] = {
-                field: app[field] for field in ("requirements", "package", "app", "family", "reportFile",
+                field: app[field] for field in ("package", "app", "family", "reportFile",
                                                 "arguments", "reportCheckArguments") if field in app
             }
+            rows["native", system, app["name"]]["requires"] = sorted(
+                k for k, enabled in app.get("requirements", {}).items() if enabled)
             rows["native", system, app["name"]]["obligation"] = obligations.get(app["name"])
             rows["native", system, app["name"]]["owners"] = sorted(owners.get(app["name"], []))
     return rows
@@ -486,6 +488,13 @@ def self_test():
     assert "Lost owners or reduced requirements (1)" in summary and "hosts.builder" in summary
     assert "<details>" not in summary and "clusters.home / media-ingress" in summary
     assert "<details>" in coverage_summary(retained, changed)
+    retained["x86_64-linux"]["nativeApplications"][0]["requirements"] = {"docker": True, "ownedStorage": True}
+    for remaining in ({"docker": True}, {"docker": True, "ownedStorage": False}):
+        reduced = copy.deepcopy(retained)
+        reduced["x86_64-linux"]["nativeApplications"][0]["requirements"] = remaining
+        summary = coverage_summary(retained, reduced)
+        assert "Lost owners or reduced requirements (1)" in summary and "ownedStorage" in summary
+        assert "<details>" not in summary
     checks[0]["name"] = "renamed`\n::error::<img>"
     checks[1]["runtime"] = False
     target["groups"].remove("packages")

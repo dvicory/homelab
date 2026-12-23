@@ -108,7 +108,9 @@ in
             first = builtins.head group;
           in
           {
-            name = first.name + lib.optionalString (builtins.length groups > 1) "-${first.cluster}";
+            name =
+              lib.escapeURL first.name
+              + lib.optionalString (builtins.length groups > 1) "@${lib.escapeURL first.cluster}";
             inherit (first) check;
             labels = map (e: e.label) group;
           }
