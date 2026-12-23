@@ -37,7 +37,7 @@
           import runpy
           from pathlib import Path
 
-          fixture = runpy.run_path("${./prod-home-replacement.py}")
+          fixture = runpy.run_path("${./compute_fixture.py}")
           descriptor = json.loads(Path("${pkgs.writeText "compute.json" descriptor}").read_text())
           sources = Path("/run/agenix")
           sources.mkdir(mode=0o700)

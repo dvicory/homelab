@@ -121,7 +121,6 @@ in
         # The contract is enforcement at the kernel's default send buffer, so
         # the fixture runs there even if the host ever raises it.
         kernelDefaultWmem = 212992;
-        library = ./prod-home-replacement.py;
         test =
           (pkgs.testers.runNixOSTest {
             name = "compute-network-policy-runtime";
@@ -242,11 +241,10 @@ in
               fixture_host.succeed(f"echo 'Network policy serial output ready' > {console}")
               fixture_host.wait_for_console_text("Network policy serial output ready", timeout=10)
               fixture_host.copy_from_host("${scenario}", "/tmp/compute-network-policy-runtime.py")
-              fixture_host.copy_from_host("${library}", "/tmp/prod_home_replacement.py")
+              fixture_host.copy_from_host("${./compute_fixture.py}", "/tmp/compute_fixture.py")
               fixture_host.copy_from_host("${cleanup}", "/tmp/kube-router-cleanup.sh")
               (status, _) = fixture_host.execute(
                   "python3 -u /tmp/compute-network-policy-runtime.py"
-                  " --library /tmp/prod_home_replacement.py"
                   " --bundle ${guestBundle}"
                   " --helper ${computeGuest}/bin/compute-guest"
                   " --image ${standInImage}"
