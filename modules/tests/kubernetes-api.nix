@@ -106,9 +106,7 @@
           path = ./_kubernetes-api/run.py;
         }
       ];
-      helperPaths = lib.concatMap (fixture: fixture.settings.paths or [ ]) fixtureList;
-      # Keep the complete package, but load only the selected family's images
-      # and clients. CEL admission precedes the ordered controller suites.
+      # Share the API and report contract, not unrelated images or setup scripts.
       plan =
         selected:
         let
@@ -140,7 +138,12 @@
           ++ lib.concatMap (fixture: fixture.settings.registryManifestDirectories or [ ]) members;
           setup = lib.mapAttrs (_: fixture: fixture.setup) selected;
         };
-      settings =
+      settingsFor =
+        family:
+        let
+          selected = if family == null then fixtures else { ${family} = fixtures.${family}; };
+          helperPaths = lib.concatMap (fixture: fixture.settings.paths or [ ]) (builtins.attrValues selected);
+        in
         assert lib.assertMsg (
           lib.versions.majorMinor nativeKubectl.version == lib.versions.majorMinor k3sPackage.version
         ) "The native Kubernetes fixture requires a host kubectl from the selected K3s minor.";
@@ -167,31 +170,45 @@
               image = imageReference serverImage;
               imageArchive = serverImage;
               serverVersion = expectedServerVersion;
-              crd = ../../generated/manifests/prod-home/gateway-crds/CustomResourceDefinition-gateways-gateway-networking-k8s-io.yaml;
+              crd =
+                if selected ? gateway then
+                  ../../generated/manifests/prod-home/gateway-crds/CustomResourceDefinition-gateways-gateway-networking-k8s-io.yaml
+                else
+                  null;
               networkPolicy = ../../generated/manifests/prod-home/network-policy;
-              scenarios = ./_kubernetes-api;
+              inherit family;
+              scenarios = if family == null then ./_kubernetes-api else ./_kubernetes-api + "/${family}";
               requiredScenarios = [
                 "gateway-cel-admission"
               ]
               ++ lib.concatMap (fixture: fixture.scenarios) fixtureList;
-              familyPlans = lib.mapAttrs (name: fixture: plan { ${name} = fixture; }) fixtures;
+              familyPlans = lib.mapAttrs (name: fixture: plan { ${name} = fixture; }) selected;
             }
-            // plan fixtures
-            // lib.mapAttrs (_: fixture: fixture.settings) fixtures
+            // plan selected
+            // lib.mapAttrs (_: fixture: fixture.settings) selected
           )
         );
-      # Only the required Linux wrapper carries the complete fixture closure.
-      # Other package jobs build a portable CLI with an explicit input boundary.
-      defaultFixture = lib.optionalString (
-        pkgs.stdenv.hostPlatform.system == "x86_64-linux"
-      ) "--fixture-settings ${settings}";
-      runner = pkgs.writeShellScriptBin "verify-kubernetes-api" ''
-        if [ "''${1-}" = "--check-report" ]; then
-          exec ${python}/bin/python3 ${reporter} "$@"
-        fi
-        export PYTHONPATH=${apiHelpers}
-        exec ${python}/bin/python3 -P -m run ${defaultFixture} "$@"
-      '';
+      settings = settingsFor null;
+      runnerFor =
+        fixture:
+        let
+          defaultFixture = lib.optionalString (system == "x86_64-linux") "--fixture-settings ${fixture}";
+        in
+        pkgs.writeShellScriptBin "verify-kubernetes-api" ''
+          if [ "''${1-}" = "--check-report" ]; then
+            exec ${python}/bin/python3 ${reporter} "$@"
+          fi
+          export PYTHONPATH=${apiHelpers}
+          exec ${python}/bin/python3 -P -m run ${defaultFixture} "$@"
+        '';
+      runners = {
+        verify-kubernetes-api = runnerFor settings;
+      }
+      // lib.optionalAttrs (system == "x86_64-linux") (
+        lib.mapAttrs' (
+          family: _: lib.nameValuePair "verify-kubernetes-api-${family}" (runnerFor (settingsFor family))
+        ) fixtures
+      );
     in
     {
       checks.verification-reports = pkgs.runCommand "verification-reports" { } ''
@@ -209,7 +226,6 @@
           map (family: {
             inherit family expectedImage expectedServerVersion;
             name = "verify-kubernetes-api-${family}";
-            app = "verify-kubernetes-api";
             arguments = [
               "--docker-context"
               "default"
@@ -231,16 +247,14 @@
           }) (builtins.attrNames fixtures)
         )
       );
-      apps.verify-kubernetes-api = {
+      apps = lib.mapAttrs (_: runner: {
         type = "app";
         program = lib.getExe runner;
-      };
+      }) runners;
       packages =
-        lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "x86_64-linux") {
+        runners
+        // lib.optionalAttrs (system == "x86_64-linux") {
           verify-kubernetes-api-fixture = settings;
-        }
-        // {
-          verify-kubernetes-api = runner;
         };
       legacyPackages.verify-kubernetes-api-fixture = settings;
     };
