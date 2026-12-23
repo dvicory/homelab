@@ -330,10 +330,13 @@ jobs:
           jq -n --slurpfile build "$RUNNER_TEMP/build.json" \
             '{role: "bootstrap", system: "aarch64-linux", group: "darwinLinuxBuilder", check: "", build: $build[0], checks: []}' \
             > "$RUNNER_TEMP/ci-receipt.json"
+      # One temporary slot per worker, including partial reruns. Archived
+      # failures and independent proofs stay immutable and attempt-specific.
       - name: Save Darwin decisions and bootstrap receipt
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ci-receipt-bootstrap-${{ github.run_id }}
+          overwrite: true
           path: |
             ${{ runner.temp }}/groups.json
             ${{ runner.temp }}/ci-receipt.json
@@ -536,6 +539,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: check-inventory-${{ matrix.system }}-${{ matrix.artifact || matrix.group }}-${{ github.run_id }}
+          overwrite: true
           path: |
             ${{ runner.temp }}/check-inventory.json
             ${{ runner.temp }}/evaluation-paths
@@ -562,6 +566,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ci-receipt-${{ matrix.system }}-${{ matrix.group }}-${{ matrix.artifact || 'group' }}-${{ github.run_id }}
+          overwrite: true
           path: |
             ${{ runner.temp }}/ci-receipt.json
             ${{ runner.temp }}/ci-artifact.json
@@ -655,6 +660,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: ci-receipt-${{ github.job }}-${{ runner.arch }}-${{ github.run_id }}
+          overwrite: true
           path: ${{ runner.temp }}/groups.json
           if-no-files-found: error
 
@@ -1045,6 +1051,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-${{ matrix.system }}-${{ matrix.name }}-${{ github.run_id }}
+          overwrite: true
           path: ${{ runner.temp }}/native-evidence
           if-no-files-found: error
 
@@ -1067,6 +1074,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ci-receipt-native-${{ matrix.system }}-${{ matrix.name }}-${{ github.run_id }}
+          overwrite: true
           path: |
             ${{ runner.temp }}/ci-receipt.json
             ${{ runner.temp }}/ci-artifact.json

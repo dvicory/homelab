@@ -172,6 +172,8 @@ def _history(tree, now, pack=None):
                     run = json.loads(api(f'runs/{rid}/attempts/{attempt}'))
                     if run['id'] != rid or run['head_sha'] != runs[rid]['head_sha']:
                         raise ValueError('wrong attempt origin')
+                    # The attempts API dates the retry, not the original run.
+                    run['created_at'] = runs[rid]['created_at']
                 if run['run_attempt'] == attempt and _trusted(run, now):
                     items[rid, attempt] = item
                     trusted[rid, attempt] = run
