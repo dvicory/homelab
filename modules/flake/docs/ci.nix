@@ -131,8 +131,9 @@ in
         an exclusive disposable Docker daemon. Cleanup failure is a failure;
         scoped, skipped or mutated runs are not full acceptance.
         Kubernetes acceptance requires all three families on separate fixtures.
-        A family report alone is diagnostic. Omit `--family` from both local
-        commands to run and check the entire suite on one disposable cluster.
+        A family report alone is diagnostic. To run and check the entire suite
+        on one disposable cluster, use `.#verify-kubernetes-api` instead of the
+        family app and omit `--family` and its value from both local commands.
 
         ${nativeSections}
 

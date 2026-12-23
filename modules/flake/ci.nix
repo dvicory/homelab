@@ -71,6 +71,14 @@ let
         target == system
       ) (self.${output} or { })
     );
+
+  # Share each lazy projection within one evaluation. Looking up a single
+  # check must not revalidate the whole platform for every lookup.
+  platformChecks = lib.genAttrs ciSystems checksFor;
+  inventories = lib.genAttrs ciSystems checkInventory;
+  applications = lib.genAttrs ciSystems nativeApplicationsFor;
+  outputMembers = lib.genAttrs ciSystems membersFor;
+
   checksFor =
     system:
     let
@@ -98,9 +106,9 @@ let
   checkInventory =
     system:
     let
-      checks = checksFor system;
+      checks = platformChecks.${system};
       obligations = withSystem system ({ config, ... }: config.verificationRequirements);
-      native = nativeApplicationsFor system;
+      native = applications.${system};
       inventory = lib.mapAttrsToList (
         name: check:
         let
@@ -202,14 +210,14 @@ let
       names = map (entry: entry.name) (
         lib.filter (
           entry: system == "x86_64-linux" || (entry.sharedPolicy == null && entry.portable == null)
-        ) (checkInventory system).fast
+        ) inventories.${system}.fast
       );
     in
-    lib.filterAttrs (name: _: lib.elem name names) (checksFor system);
+    lib.getAttrs names platformChecks.${system};
 
   ciEntries = lib.genAttrs ciSystems (system: {
     packages = project system "packages" ((self.packages or { }).${system} or { });
-    checks = project system "checks" (checksFor system);
+    checks = project system "checks" platformChecks.${system};
     devShells = project system "development" ((self.devShells or { }).${system} or { });
     formatters = project system "development" {
       default = (self.formatter or { }).${system} or null;
@@ -258,7 +266,7 @@ let
   batchesFor =
     system:
     let
-      members = membersFor system;
+      members = outputMembers.${system};
       dedicated =
         if system == "aarch64-darwin" then
           [ "darwinConfigurations" ]
@@ -332,23 +340,23 @@ let
   hostedPlanFor =
     system:
     let
-      nativeApplications = nativeApplicationsFor system;
-      priority = name: (checksFor system).${name}.meta.schedulingPriority or 0;
-      names = builtins.attrNames (checksFor system) ++ map (app: app.name) nativeApplications;
+      nativeApplications = applications.${system};
+      priority = name: platformChecks.${system}.${name}.meta.schedulingPriority or 0;
+      names = builtins.attrNames platformChecks.${system} ++ map (app: app.name) nativeApplications;
     in
     assert lib.assertMsg (
       builtins.length names == builtins.length (lib.unique names)
     ) "Hosted CI checks and native applications must be uniquely registered on ${system}";
     {
       inventory = builtins.mapAttrs (_: map (entry: builtins.removeAttrs entry [ "drvPath" ])) (
-        checkInventory system
+        inventories.${system}
       );
       groups = [ "checks" ] ++ builtins.attrNames (batchesFor system);
-      outputMembers = lib.mapAttrs (_: builtins.attrNames) (membersFor system);
+      outputMembers = lib.mapAttrs (_: builtins.attrNames) outputMembers.${system};
       verificationRequirements = withSystem system ({ config, ... }: config.verificationRequirements);
       verificationOwners = withSystem system ({ config, ... }: config.verificationOwners);
       priority = lib.sort (a: b: priority a > priority b) (
-        lib.filter (name: priority name > 0) (map (e: e.name) (checkInventory system).runtime)
+        lib.filter (name: priority name > 0) (map (e: e.name) inventories.${system}.runtime)
       );
       inherit nativeApplications;
     };
@@ -366,8 +374,8 @@ let
   hostedArtifactsFor =
     system:
     let
-      inventory = checkInventory system;
-      members = membersFor system;
+      inventory = inventories.${system};
+      members = outputMembers.${system};
     in
     {
       inherit inventory;
@@ -381,7 +389,7 @@ let
         _: categories: lib.genAttrs categories (group: lib.mapAttrs (_: artifactFor) members.${group})
       ) (batchesFor system);
       checks = lib.listToAttrs (
-        map (entry: lib.nameValuePair entry.name (artifactFor (checksFor system).${entry.name})) (
+        map (entry: lib.nameValuePair entry.name (artifactFor platformChecks.${system}.${entry.name})) (
           inventory.fast ++ inventory.runtime
         )
       );
@@ -394,7 +402,7 @@ let
               program = self.apps.${system}.${application.app or application.name}.program;
             }
           )
-        ) (nativeApplicationsFor system)
+        ) applications.${system}
       );
       bootstrap = lib.optionalAttrs (topology.darwin && system == "aarch64-linux") {
         darwinLinuxBuilder = withSystem system (
@@ -458,10 +466,10 @@ in
     # Pick up standard flake outputs without duplicating their inventory in CI.
     inherit ciJobs;
     hostedCiTopology = topology;
-    hostedCiInventory = lib.genAttrs ciSystems checkInventory;
+    hostedCiInventory = inventories;
     hostedCiPlan =
       let
-        nativeNames = lib.concatMap (s: map (app: app.name) (nativeApplicationsFor s)) ciSystems;
+        nativeNames = lib.concatMap (s: map (app: app.name) applications.${s}) ciSystems;
         unplanned = lib.subtractLists ciSystems (
           lib.unique (
             lib.concatMap (name: builtins.attrNames (self.${name} or { })) [
@@ -472,11 +480,11 @@ in
             ]
           )
         );
-        registered = lib.unique (lib.concatMap (s: builtins.attrNames (checksFor s)) ciSystems);
+        registered = lib.unique (lib.concatMap (s: builtins.attrNames platformChecks.${s}) ciSystems);
         executable = lib.concatMap (
           s:
           let
-            inv = checkInventory s;
+            inv = inventories.${s};
           in
           map (entry: entry.name) (inv.fast ++ inv.runtime)
         ) ciSystems;
@@ -485,7 +493,7 @@ in
           s:
           lib.listToAttrs (
             map (e: lib.nameValuePair e.name e.portable) (
-              lib.filter (e: e.portable != null) (checkInventory s).fast
+              lib.filter (e: e.portable != null) inventories.${s}.fast
             )
           );
         portable = portableFor "x86_64-linux";
@@ -513,8 +521,8 @@ in
         entries = lib.imap0 (index: inventory: {
           inherit index inventory;
           inherit (inventory) name requirements;
-          priority = (checksFor system).${inventory.name}.meta.schedulingPriority or 0;
-          rewind = (checksFor system).${inventory.name}.rewindEligible or false;
+          priority = platformChecks.${system}.${inventory.name}.meta.schedulingPriority or 0;
+          rewind = platformChecks.${system}.${inventory.name}.rewindEligible or false;
           artifact = p.checks.${inventory.name};
         }) p.inventory.runtime;
       in
