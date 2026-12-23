@@ -51,10 +51,10 @@ done < "$work/paths"
 # Substituted inputs can be signed rather than content-addressed. Verify
 # the signatures in the exported store, not just on the source runner.
 nix path-info --recursive --json --json-format 1 --stdin < "$work/paths" |
-  jq -r 'to_entries[] | select(.value.ca == null) | .key' > "$work/require-signature"
+  jq -r 'to_entries[] | select(.value.ca == null) | .key' > "$work/require-signature" || native
 nix copy --to "file://$work/graph?compression=zstd" --stdin < "$work/paths" || native
 if [[ -s $work/require-signature ]]; then
   nix store verify --store "file://$work/graph" --no-contents --sigs-needed 1 --stdin < "$work/require-signature" || native
 fi
-tar -C "$work" -cf "$RUNNER_TEMP/darwin.tar" projection.json graph
+tar -C "$work" -cf "$RUNNER_TEMP/darwin.tar" projection.json graph || native
 echo "digest=$(sha256sum "$RUNNER_TEMP/darwin.tar" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
