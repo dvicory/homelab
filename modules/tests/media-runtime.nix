@@ -1,9 +1,21 @@
 # Real pinned media services and producer jobs, on an owned Docker Linux volume.
 # No live data/secrets; Kubernetes RBAC and Incus/MergerFS remain separate gates.
 { config, lib, ... }:
+let
+  scenarios = [
+    "configuration"
+    "authentication"
+    "playback"
+    "recovery"
+  ];
+  scenarioName = scenario: "media-live-acceptance-${scenario}";
+in
 {
+  den.aspects.tests.media-live.verification.x86_64-linux = lib.genAttrs (map scenarioName scenarios) (
+    _: "native"
+  );
   perSystem =
-    { pkgs, system, ... }:
+    perSystem@{ pkgs, ... }:
     let
       python = pkgs.python3.withPackages (ps: [ ps.pyyaml ]);
       # Freeze both sides of the old API/image pair independently of this checkout.
@@ -106,6 +118,20 @@
             python - ${./media-live-acceptance.py} <<'PY'
             import contextlib, io, re, runpy, subprocess, sys
             acceptance = runpy.run_path(sys.argv[1])
+            parse = acceptance["parse_args"]
+            args = ["--docker-host", "unix:///fixture", "--fixture", "fixture", "--seerr-baseline", "baseline"]
+            assert parse(args).scenario is None
+            assert list(acceptance["SCENARIOS"]) == ${builtins.toJSON scenarios}
+            for scenario in acceptance["SCENARIOS"]:
+                assert parse([*args, "--scenario", scenario]).scenario == scenario
+            for extra in (["--scenario"], ["--scenario", "unknown"]):
+                with contextlib.redirect_stderr(io.StringIO()):
+                    try:
+                        parse([*args, *extra])
+                    except SystemExit as error:
+                        assert error.code == 2
+                    else:
+                        raise AssertionError("invalid scenario fell back to full acceptance")
             difference = acceptance["state_difference"]
             assert difference({"id": 1}, {"id": 1}) == []
             assert difference({"id": 1}, {"id": 2}) == [
@@ -157,6 +183,29 @@
             pull_case([throttled, ""], None, [2])
             pull_case(["unauthorized"], "image pull failed", [])
             pull_case([throttled] * 4, "still throttling", [2, 8, 20])
+            from threading import Barrier
+            other = image.replace("example.invalid", "another.invalid")
+            sibling = image.replace("/app", "/sibling")
+            started = Barrier(2, timeout=5)
+            def inspect(command, **kwargs):
+                assert command[1:3] == ["image", "inspect"]
+                if command[-1] != sibling:
+                    started.wait()
+                return subprocess.CompletedProcess(command, 0, stdout="linux/amd64")
+            with patch("subprocess.run", side_effect=inspect) as run:
+                prepared = acceptance["prefetch_images"](
+                    ("docker",), {}, [image, image, sibling, other], "linux/amd64")
+                assert set(prepared) == {image, sibling, other}
+                assert sorted(call.args[0][-1] for call in run.call_args_list) == sorted(prepared)
+            with patch("subprocess.run") as run:
+                for invalid in ("registry/app:latest", "registry/app@sha256:deadbeef"):
+                    try:
+                        acceptance["prefetch_images"](("docker",), {}, [invalid], "linux/amd64")
+                    except AssertionError as error:
+                        assert "digest-pinned" in str(error)
+                    else:
+                        raise AssertionError("invalid image was accepted")
+                run.assert_not_called()
             connected = acceptance["connected_to_api"]
             endpoint = "radarr.media.svc:7878"
             assert connected("sl local_address rem_address st\n0: 0100007F:C002 0200007F:1EC6 01", endpoint)
@@ -262,14 +311,26 @@
                     assert not captured.getvalue(), "expected helper outcome emitted private output"
             failure_label = acceptance["failure_label"]
             secret = "synthetic-credential-must-not-appear"
-            def refused(*args, stdin):
-                assert all(secret not in arg for arg in args), "credential passed on Docker command line"
+            # Run the real worker without networking. Exercise multiple requests
+            # including a response larger than a socket buffer, then a refusal.
+            import base64, json
+            with contextlib.ExitStack() as stack, patch("subprocess.Popen", wraps=subprocess.Popen) as started:
+                exchange = acceptance["api_transport"](
+                    stack, [sys.executable, "-u", "-c", acceptance["HTTP_WORKER"]], None)
+                for size in (1, 500000, 2):
+                    result = exchange(json.dumps({
+                        "url": "data:text/plain," + "a" * size, "method": "GET",
+                        "body": None, "headers": {"X-Api-Key": secret},
+                    }))
+                    assert base64.b64decode(result["body"]) == b"a" * size
+                assert all(secret not in arg for arg in started.call_args.args[0]), "credential passed on command line"
+            def refused(stdin):
                 assert secret in stdin
-                return '{"status": 403, "body": "untrusted-response-body"}'
+                return {"status": 403, "body": "untrusted-response-body"}
             try:
                 acceptance["request_from_container"](
                     refused,
-                    "fixture", "credential-bearing-host.invalid",
+                    "credential-bearing-host.invalid",
                     "/api?apikey=" + secret, key=secret, body={"password": secret},
                 )
             except acceptance["HTTPError"] as error:
@@ -303,18 +364,23 @@
             touch "$out"
           '';
       hostedNativeApplications = lib.mkBefore (
-        lib.optional (system == "x86_64-linux") {
-          name = "media-live-acceptance";
+        map (scenario: {
+          name = scenarioName scenario;
+          app = "media-live-acceptance";
           arguments = [
             "--docker-host"
             "unix:///var/run/docker.sock"
             "--platform"
             "linux/amd64"
+            "--scenario"
+            scenario
           ];
           timeoutSeconds = 2700;
           requirements.docker = true;
           cleanupPrefix = "homelab-media-live-";
-        }
+        }) (builtins.filter (
+          scenario: perSystem.config.verificationRequirements ? ${scenarioName scenario}
+        ) scenarios)
       );
       packages.media-live-acceptance = runner;
       apps.media-live-acceptance = {
