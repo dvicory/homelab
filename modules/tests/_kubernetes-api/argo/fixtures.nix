@@ -57,7 +57,14 @@ in
 {
   settings = {
     bootstrap = self.packages.${pkgs.stdenv.hostPlatform.system}.household-bootstrap-manifests;
-    manifests = ../../../../generated/manifests/prod-home;
+    manifests = lib.fileset.toSource {
+      root = ../../../../generated/manifests/prod-home;
+      fileset = lib.fileset.unions [
+        ../../../../generated/manifests/prod-home/apps
+        ../../../../generated/manifests/prod-home/retained-storage
+        ../../../../generated/manifests/prod-home/identity-retained
+      ];
+    };
     crdReadiness = ./crd-established.yaml;
     captureRetained = pkgs.writeShellScript "native-argo-retained-witness" ''
       exec ${pkgs.python3}/bin/python3 ${../report.py} --capture-retained
