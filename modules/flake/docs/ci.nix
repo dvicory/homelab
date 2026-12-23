@@ -149,8 +149,11 @@ in
         runs are diagnostic: they do not replace a PR's final required status or
         publish helpers, even when every selected job passes.
 
-        A PR can reuse an exact Nix build from a successful first-attempt main
-        push or nightly run for up to 90 days. The workflow tree, platform,
+        A PR can reuse an exact Nix build from independent main or nightly
+        verification for up to 90 days. If GitHub never assigns a Mac, CI can
+        keep fully verified Linux results while the gate stays red. A successful
+        retry qualifies only if every earlier attempt was blocked solely by
+        unassigned Macs, not failed tests. The workflow tree, platform,
         derivation and outputs must match. CI checks each package, development
         tool and configuration separately, even when one runner builds several.
         A newer recorded failure blocks the older result. Native acceptance

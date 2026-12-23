@@ -290,7 +290,7 @@ jobs:
         id: failed-inputs
         name: Record failed declarations, never setup or queue failures
         if: >-
-          failure() && github.run_attempt == '1' &&
+          failure() &&
           (github.event_name == 'push' || github.event_name == 'schedule') &&
           (steps.execute.outcome == 'failure' || (github.job == 'native-applications' && steps.execute.outcome == 'success'))
         run: |
@@ -1086,6 +1086,10 @@ jobs:
           if-no-files-found: error
 
   required-ci:
+    permissions:
+      actions: read
+      checks: read
+      contents: read
     # Even a skipped manual job must never satisfy branch protection.
     name: ${{ github.event_name == 'workflow_dispatch' && 'Manual CI (diagnostic only)' || github.event_name == 'schedule' && 'Nightly independent CI' || 'Required CI' }}
     needs:
@@ -1180,7 +1184,7 @@ jobs:
           PYTHONPATH: modules/tests/_kubernetes-api
         run: python3 .github/ci/verify.py "$RUNNER_TEMP"
       - name: Check out verifier after independent executor failure
-        if: &failed-main failure() && !cancelled() && github.repository == 'dvicory/homelab' && (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && github.sha == github.workflow_sha && github.run_attempt == '1'
+        if: &failed-main failure() && !cancelled() && github.repository == 'dvicory/homelab' && (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && github.sha == github.workflow_sha
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -1193,18 +1197,48 @@ jobs:
       - name: Record failed recipes without granting successful receipts
         if: *failed-main
         run: python3 .github/ci/evidence.py --failures
-      - name: Bind independent observations to the main verifier
-        id: verified
-        if: ${{ !cancelled() && github.repository == 'dvicory/homelab' && (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && github.sha == github.workflow_sha && github.run_attempt == '1' }}
+      - name: Confirm only unassigned Macs prevented independent verification
+        id: capacity
+        if: >-
+          !cancelled() && (failure() || github.run_attempt != '1') &&
+          github.repository == 'dvicory/homelab' && (github.event_name == 'push' || github.event_name == 'schedule') &&
+          github.ref == 'refs/heads/main' && github.sha == github.workflow_sha
+        continue-on-error: true
         env:
-          FAILED: ${{ job.status == 'failure' }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/ci/evidence.py --capacity
+      - name: Account for independent Linux work without passing the gate
+        id: linux
+        if: failure() && github.run_attempt == '1' && steps.capacity.outputs.eligible == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+          TOPOLOGY: ${{ needs.plan.outputs.topology }}
+          PYTHONPATH: modules/tests/_kubernetes-api
         run: |
           set -euo pipefail
-          if [[ "$FAILED" == true ]]; then
+          test ! -e "$RUNNER_TEMP/failure.json"
+          gh run download "$RUN_ID" -n "required-check-inventory-$RUN_ID" -D "$RUNNER_TEMP/required-plan"
+          gh run download "$RUN_ID" -p "check-inventory-*-checks-$RUN_ID" -D "$RUNNER_TEMP/required-inventories"
+          gh run download "$RUN_ID" -p "ci-receipt-*-$RUN_ID" -D "$RUNNER_TEMP/required-receipts"
+          gh run download "$RUN_ID" -p "native-*-$RUN_ID" -D "$RUNNER_TEMP/required-native"
+          python3 .github/ci/verify.py "$RUNNER_TEMP" --linux-only
+      - name: Bind independent observations to the main verifier
+        id: verified
+        if: ${{ !cancelled() && github.repository == 'dvicory/homelab' && (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && github.sha == github.workflow_sha && (github.run_attempt == '1' || steps.capacity.outputs.eligible == 'true') }}
+        env:
+          FAILED: ${{ job.status == 'failure' }}
+          LINUX_ONLY: ${{ steps.linux.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          tree=$(git rev-parse HEAD:.github)
+          if [[ "$LINUX_ONLY" == true ]]; then
+            echo "name=ci-linux-$tree" >> "$GITHUB_OUTPUT"
+            exit 0
+          elif [[ "$FAILED" == true ]]; then
             test -s "$RUNNER_TEMP/failure.json" || exit 0
             mv "$RUNNER_TEMP/failure.json" "$RUNNER_TEMP/proof.json"
           fi
-          tree=$(git rev-parse HEAD:.github)
           echo "name=ci-proof-$tree" >> "$GITHUB_OUTPUT"
           echo "pack=ci-pack-$tree" >> "$GITHUB_OUTPUT"
       - name: Save independent observations for matching future PR inputs

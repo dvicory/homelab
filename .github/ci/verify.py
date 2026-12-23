@@ -216,6 +216,16 @@ def account(plan, inventories, receipts, reports, artifacts, *, prior=None, reus
     return verified
 
 
+def linux_only(plan, inventories, receipts, reports, artifacts):
+    systems = {s: p for s, p in plan.items() if s.endswith("-linux")}
+
+    def keep(rows):
+        return [r for r in rows if r["system"] in systems and r["role"] != "bootstrap"]
+
+    return (systems, {s: inventories[s] for s in systems}, keep(receipts),
+            {key: data for key, data in reports.items() if key[0] in systems}, keep(artifacts))
+
+
 def load(root, run_id):
     root = root.resolve()
 
@@ -717,6 +727,14 @@ def self_test():
     def keep(rows):
         return [r for r in rows if r["system"] in smaller and r["role"] != "bootstrap"]
     assert account(smaller, {s: inventories[s] for s in smaller}, keep(receipts), reports, keep(artifacts)) == proof
+    partial = linux_only(plan, inventories, receipts, reports, artifacts)
+    assert account(*partial) == proof and partial[0] == smaller and partial[2] == keep(receipts)
+    try:
+        account(*linux_only(plan, inventories, keep(receipts)[1:], reports, artifacts))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("incomplete Linux receipts accepted")
 
     def refuses(p=plan, i=inventories, r=receipts, b=reports, a=artifacts):
         try:
@@ -796,6 +814,11 @@ if __name__ == "__main__":
         plan, inventories, receipts, reports, artifacts = load(root, os.environ["RUN_ID"])
         require(set(plan) == set(json.loads(os.environ["TOPOLOGY"])["runners"]),
                 "plan differs from the configured flake platforms")
+        linux = sys.argv[2:] == ["--linux-only"]
+        full_plan = plan
+        if linux:
+            require(os.environ["GITHUB_EVENT_NAME"] in ("push", "schedule"), "not independent CI")
+            plan, inventories, receipts, reports, artifacts = linux_only(plan, inventories, receipts, reports, artifacts)
         verified = account(plan, inventories, receipts, reports, artifacts, proofs=proofs,
                            prior=selected_prior(proofs, reuse, runners(root)), reuse=reuse, preflight=preflight)
         families = {}
@@ -814,7 +837,8 @@ if __name__ == "__main__":
             (root / "proof.json").write_text(json.dumps({
                 "run": os.environ["RUN_ID"], "source": os.environ["GITHUB_SHA"],
                 "event": os.environ["GITHUB_EVENT_NAME"], "results": verified,
-                "plan": plan,
+                "plan": full_plan, "linuxOnly": linux, "attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
                 "builds": [r for r in receipts if r["role"] in ("build", "bootstrap")],
             }))
-        print("all required platforms, output groups, runtime/native executions, bootstrap and checked report bytes accounted for")
+        print("Independent Linux receipts verified; Darwin is still required." if linux else
+              "all required platforms, output groups, runtime/native executions, bootstrap and checked report bytes accounted for")
