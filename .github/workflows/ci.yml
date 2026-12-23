@@ -151,7 +151,7 @@ jobs:
         if: *sample-condition
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: executor-${{ github.job }}-${{ github.run_attempt }}
+          name: executor-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/runner.json
           retention-days: *rerun-days
           if-no-files-found: error
@@ -364,8 +364,7 @@ jobs:
           witness-carnage: true
       - *build-scratch
 
-      - &install-linux
-        name: Install Nix on Linux
+      - name: Install Nix on Linux
         if: runner.os == 'Linux'
         uses: cachix/install-nix-action@448cde739abec1eaf0646249e3d25bb8d9bc7702 # v31.11.2
         with:
@@ -637,10 +636,40 @@ jobs:
           path: ${{ runner.temp }}/groups.json
           if-no-files-found: error
 
-  runtime-plan:
+  runtime-resolve:
     needs: plan
-    name: Resolve signed runtime results
+    name: Resolve runtime lane ${{ matrix.lane }}
     env: *evidence
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    # A parallelism budget, not a test list. Extra Nix batches wrap around.
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [0, 1, 2, 3, 4]
+    steps:
+      - *checkout
+      - *download-proof
+      - *sample-runner
+      - *share-runner
+      - *install-nix
+      - *shared-public-caches
+      - name: Verify main receipts and signed substitutes
+        env:
+          LANE: ${{ matrix.lane }}
+          WORKERS: ${{ strategy.job-total }}
+        run: python3 .github/ci/plan_runtime.py --resolve "$LANE" "$WORKERS"
+      - name: Save evaluated runtime batch
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: runtime-batch-${{ github.run_id }}-${{ matrix.lane }}
+          path: ${{ runner.temp }}/batch.json
+          overwrite: true
+          if-no-files-found: error
+
+  runtime-plan:
+    needs: [inventory, runtime-resolve]
+    name: Check runtime coverage and schedule misses
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     outputs:
@@ -648,23 +677,21 @@ jobs:
       dispatch: ${{ steps.runtime.outputs.dispatch }}
     steps:
       - *checkout
-      - *download-proof
-      - *sample-runner
-      - *share-runner
-      - name: Enable KVM when available for an in-place test
-        run: if [ -c /dev/kvm ]; then sudo chmod a+rw /dev/kvm; fi
-      - *linux-storage
-      - *build-scratch
-      - *install-linux
-      - *shared-public-caches
-      - name: Resolve runtime results and execute a single eligible VM miss
+      - *required-plan
+      - name: Collect resolved batches
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: runtime-batch-${{ github.run_id }}-*
+          path: ${{ runner.temp }}/batches
+      - name: Require the full inventory before dispatch
         id: runtime
-        run: python3 .github/ci/plan_runtime.py "$RUNNER_TEMP"
+        run: python3 .github/ci/plan_runtime.py --join
       - name: Upload actual substituted outputs and remaining declarations
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: runtime-plan-${{ github.run_id }}
           path: ${{ runner.temp }}/runtime-plan.json
+          overwrite: true
           if-no-files-found: error
 
   runtime-build:
@@ -984,7 +1011,7 @@ jobs:
   required-ci:
     # Even a skipped manual job must never satisfy branch protection.
     name: ${{ github.event_name == 'workflow_dispatch' && 'Manual CI (diagnostic only)' || github.event_name == 'schedule' && 'Nightly independent CI' || 'Required CI' }}
-    needs: [plan, inventory, coverage, runtime-plan, runtime-build, linux-checks, linux-outputs, bootstrap-darwin-builder, build, darwin-build, native-applications, workflow-security]
+    needs: [plan, inventory, coverage, runtime-resolve, runtime-plan, runtime-build, linux-checks, linux-outputs, bootstrap-darwin-builder, build, darwin-build, native-applications, workflow-security]
     env: *evidence
     if: always() && (github.event_name != 'workflow_dispatch' || (inputs.check == '' && inputs.system == 'all'))
     runs-on: ubuntu-24.04
@@ -1000,7 +1027,7 @@ jobs:
           [[ -z "$SYSTEM" || "$SYSTEM" = all ]]
           jq -e --arg event "$GITHUB_EVENT_NAME" '
             . as $jobs | to_entries | all(.[];
-              .value.result == (if ((.key == "runtime-plan" or .key == "linux-checks" or .key == "linux-outputs" or .key == "coverage")
+              .value.result == (if ((.key == "runtime-resolve" or .key == "runtime-plan" or .key == "linux-checks" or .key == "linux-outputs" or .key == "coverage")
                   and $event != "pull_request")
                 or (.key == "darwin-build" and $jobs["bootstrap-darwin-builder"].outputs.dispatch != "true")
                 or (.key == "bootstrap-darwin-builder" and ($jobs.plan.outputs.topology | fromjson | .darwin | not))

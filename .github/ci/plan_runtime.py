@@ -1,4 +1,4 @@
-"""Resolve runtime evidence, execute a lone eligible VM here, dispatch other misses."""
+"""Resolve bounded batches independently, then dispatch only the misses."""
 
 from concurrent.futures import ThreadPoolExecutor
 import json
@@ -32,9 +32,9 @@ def substitute(entry):
     return json.loads(built.stdout)
 
 
-def plan(projection, proofs):
+def resolve(entries, proofs):
     checks = []
-    for entry in projection['checks']:
+    for entry in entries:
         hit = lookup(proofs, dict(role='build', system='x86_64-linux', group='runtime',
                                   check=entry['name'], artifact=entry['artifact']))
         if hit:
@@ -46,18 +46,7 @@ def plan(projection, proofs):
             if build is not None:
                 entry['build'] = build
     misses = [entry for entry in checks if 'build' not in entry]
-    # Preserve one VM per worker. Containers and Rewind need dedicated setup.
-    if len(misses) == 1:
-        entry = misses[0]
-        req = entry['requirements']
-        if (req['kvm'] and not req['uidRange'] and not req['cgroups'] and not entry['rewind']
-                and os.access('/dev/kvm', os.R_OK | os.W_OK)):
-            print("Executing single VM on the runtime planner:", entry['name'], flush=True)
-            entry['build'] = nix('build', '--no-link', '--json', '-L', '--max-jobs', '1',
-                                 entry['artifact']['drvPath'] + '^*')
-            return []
-    rank = {name: i for i, name in enumerate(projection['priority'])}
-    misses.sort(key=lambda entry: rank.get(entry['name'], len(rank)))
+    # An inline VM here would hold every other batch's misses behind it.
     backends = {}
     if any(entry['rewind'] for entry in misses):
         # Only a vendor qualified and published on main may replace a cold
@@ -70,29 +59,61 @@ def plan(projection, proofs):
                     backends[vendor] = nix('eval', '--json', f'.#hostedRewind.{vendor}.tests')
         except subprocess.CalledProcessError:
             print("Optional Rewind evaluation failed; keeping QEMU for unavailable variants.", file=sys.stderr)
+    for entry in misses:
+        entry['alternatives'] = ({vendor: tests[entry['name']] for vendor, tests in backends.items()}
+                                 if entry['rewind'] else {})
+
+
+def join(platform, batches):
+    entries = sorted((entry for batch in batches for entry in batch), key=lambda e: e['index'])
+    inventory = [entry.pop('inventory') for entry in entries]
+    actual = [{k: v for k, v in item.items() if k != 'drvPath'} for item in inventory]
+    if (actual != platform['inventory']['runtime'] or
+            any(e['index'] != i or e['name'] != item['name'] or e['requirements'] != item['requirements']
+                or e['artifact']['drvPath'] != item['drvPath']
+                for i, (e, item) in enumerate(zip(entries, inventory)))):
+        raise ValueError('runtime batches do not match the independent inventory')
+    rank = {name: i for i, name in enumerate(platform['priority'])}
+    misses = [e for e in entries if 'build' not in e]
+    misses.sort(key=lambda entry: rank.get(entry['name'], len(rank)))
     rows = []
     for entry in misses:
         name = entry['name']
-        entry['alternatives'] = {vendor: tests[name] for vendor, tests in backends.items()} if entry['rewind'] else {}
         rows.append(dict(system='x86_64-linux', group='runtime', check=name, artifact=quote(name, safe=''),
                          requirements=entry['requirements'], vendors=list(entry['alternatives'])))
-    return rows
+    return dict(checks=entries, inventory=inventory), rows
+
+
+def batches(lane, workers):
+    # Bound each Nix heap independently of worker count. Discover the
+    # number of batches in the first evaluation, not a separate flake pass.
+    if not 0 <= lane < workers:
+        raise ValueError('invalid runtime worker')
+    first = nix('eval', '--json', '.#hostedRuntime', '--apply',
+                'p: { count = builtins.length (builtins.attrNames p.batches); '
+                f'entries = p.batches."{lane}" or []; }}')
+    yield first['entries']
+    for batch in range(lane + workers, first['count'], workers):
+        yield nix('eval', '--json', f'.#hostedRuntime.batches.{batch}')
 
 
 if __name__ == '__main__':
-    projection = nix('eval', '--json', '.#hostedRuntime', '--apply',
-                     'p: { inherit (p) priority; batches = builtins.attrNames p.batches; }')
-    checks = [entry for batch in sorted(projection.pop('batches'), key=int)
-              for entry in nix('eval', '--json', f'.#hostedRuntime.batches.{batch}')]
-    projection['inventory'] = [entry.pop('inventory') for entry in checks]
     if sys.argv[1:] == ['--inventory']:
-        print(json.dumps(projection['inventory']))
+        print(json.dumps([e['inventory'] for batch in batches(0, 1) for e in batch]))
         sys.exit()
-    projection['checks'] = checks
-    rows = plan(projection, load(Path(sys.argv[1])))
+    root = Path(os.environ['RUNNER_TEMP'])
+    if sys.argv[1] == '--resolve':
+        entries = [e for batch in batches(*map(int, sys.argv[2:])) for e in batch]
+        resolve(entries, load(root))
+        (root / 'batch.json').write_text(json.dumps(entries))
+        sys.exit()
+    if sys.argv[1:] != ['--join']:
+        raise SystemExit('expected --inventory, --resolve INDEX COUNT, or --join')
+    platform = json.loads((root / 'required-plan/check-inventory.json').read_bytes())['x86_64-linux']
+    projection, rows = join(platform, (json.loads(p.read_bytes()) for p in (root / 'batches').glob('*/batch.json')))
     reused = sum('reusedFrom' in entry for entry in projection['checks'])
     print(f"Verified {reused} main results; {len(projection['checks']) - len(rows) - reused} realized here; scheduling {len(rows)} misses")
-    (Path(sys.argv[1]) / 'runtime-plan.json').write_text(json.dumps(projection))
+    (root / 'runtime-plan.json').write_text(json.dumps(projection))
     with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
         print('matrix=' + json.dumps({'include': rows}), file=output)
         print('dispatch=' + json.dumps(bool(rows)), file=output)

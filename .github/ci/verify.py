@@ -430,7 +430,7 @@ def coverage_summary(base, current):
 def self_test():
     from evidence import lookup
     from plan_outputs import darwin_plan, partition, resolve_groups
-    from plan_runtime import plan as plan_runtime
+    from plan_runtime import join, resolve
 
     # One runnable accounting check; real report semantics belong to the packaged app.
     def build(name):
@@ -573,9 +573,19 @@ def self_test():
     builder = artifacts[-1]
     darwin, rows = darwin_plan(groups(mac), {"inventory": inventories[mac]}, builder, history)
     assert not rows and builder in darwin["artifacts"]
-    preflight = {"checks": [{"name": entry["name"], "artifact": entry["artifact"]}],
-                 "inventory": inventories[x86]["runtime"], "priority": []}
-    assert not plan_runtime(preflight, history)
+    registration = inventories[x86]["runtime"][0]
+    candidate = dict(index=0, name=entry["name"], artifact=entry["artifact"], inventory=registration,
+                     requirements=registration["requirements"])
+    resolve([candidate], history)
+    platform = plan[x86] | {"priority": []}
+    for incomplete in ([], [[candidate.copy()], [candidate.copy()]]):
+        try:
+            join(platform, incomplete)
+        except ValueError:
+            continue
+        raise AssertionError("missing or duplicated runtime batch accepted")
+    preflight, dispatched = join(platform, [[], [candidate]])
+    assert not dispatched and preflight["checks"][0]["reusedFrom"] == "2"
     declarations = darwin["artifacts"] + [a for a in artifacts if a["role"] == "build"
                                            and (a["system"] != mac or a["check"])
                                            and not (a["system"] == x86 and a["check"])]

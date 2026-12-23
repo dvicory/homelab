@@ -263,8 +263,10 @@ reconciles build receipts, cross-platform input digests and the combined
 Kubernetes report against the declared image and server version.
 
 In `.github/ci`, `evidence.py` selects independent runs. `plan_outputs.py`
-resolves platform groups and applications, `plan_runtime.py` resolves VM
-checks and `rewind.sh` selects or qualifies a driver. `nix_timing.py`
+resolves platform groups and applications. On PRs, `plan_runtime.py`
+resolves bounded batches in parallel. The join checks every batch against
+the independent inventory and sends misses to dedicated runners in priority
+order. `rewind.sh` selects or qualifies a driver. `nix_timing.py`
 records build times and import-from-derivation inputs. `evaluation_inputs.sh`
 can prepare the Darwin graph on ARM Linux; unresolved work runs on macOS.
 
