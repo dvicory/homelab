@@ -636,17 +636,16 @@ jobs:
           path: ${{ runner.temp }}/groups.json
           if-no-files-found: error
 
-  runtime-resolve:
+  # Actions waits for an entire matrix before releasing dependants. Give
+  # each resolver its own fan-out; the suffix is a worker slot, not a test.
+  runtime-resolve-0: &runtime-resolver
     needs: plan
-    name: Resolve runtime lane ${{ matrix.lane }}
     env: *evidence
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
-    # A parallelism budget, not a test list. Extra Nix batches wrap around.
-    strategy:
-      fail-fast: false
-      matrix:
-        lane: [0, 1, 2, 3, 4]
+    outputs:
+      matrix: ${{ steps.runtime.outputs.matrix }}
+      dispatch: ${{ steps.runtime.outputs.dispatch }}
     steps:
       - *checkout
       - *download-proof
@@ -655,26 +654,27 @@ jobs:
       - *install-nix
       - *shared-public-caches
       - name: Verify main receipts and signed substitutes
-        env:
-          LANE: ${{ matrix.lane }}
-          WORKERS: ${{ strategy.job-total }}
-        run: python3 .github/ci/plan_runtime.py --resolve "$LANE" "$WORKERS"
+        id: runtime
+        # Extra Nix batches wrap around the five worker slots.
+        run: python3 .github/ci/plan_runtime.py --resolve "${GITHUB_JOB##*-}" 5
       - name: Save evaluated runtime batch
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: runtime-batch-${{ github.run_id }}-${{ matrix.lane }}
+          name: runtime-batch-${{ github.run_id }}-${{ github.job }}
           path: ${{ runner.temp }}/batch.json
           overwrite: true
           if-no-files-found: error
 
+  runtime-resolve-1: *runtime-resolver
+  runtime-resolve-2: *runtime-resolver
+  runtime-resolve-3: *runtime-resolver
+  runtime-resolve-4: *runtime-resolver
+
   runtime-plan:
-    needs: [inventory, runtime-resolve]
-    name: Check runtime coverage and schedule misses
+    needs: [inventory, runtime-resolve-0, runtime-resolve-1, runtime-resolve-2, runtime-resolve-3, runtime-resolve-4]
+    name: Check runtime coverage
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
-    outputs:
-      matrix: ${{ steps.runtime.outputs.matrix }}
-      dispatch: ${{ steps.runtime.outputs.dispatch }}
     steps:
       - *checkout
       - *required-plan
@@ -683,8 +683,7 @@ jobs:
         with:
           pattern: runtime-batch-${{ github.run_id }}-*
           path: ${{ runner.temp }}/batches
-      - name: Require the full inventory before dispatch
-        id: runtime
+      - name: Require the full inventory in parallel with execution
         run: python3 .github/ci/plan_runtime.py --join
       - name: Upload actual substituted outputs and remaining declarations
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -694,14 +693,54 @@ jobs:
           overwrite: true
           if-no-files-found: error
 
-  runtime-build:
-    needs: [plan, runtime-plan]
-    if: needs.runtime-plan.outputs.dispatch == 'true'
-    name: ${{ matrix.check }} (${{ matrix.system }})
+  runtime-build-0:
+    needs: [plan, runtime-resolve-0]
+    if: needs.runtime-resolve-0.outputs.dispatch == 'true'
+    name: &runtime-name ${{ matrix.check }} (${{ matrix.system }})
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.runtime-plan.outputs.matrix) }}
+      matrix: ${{ fromJSON(needs.runtime-resolve-0.outputs.matrix) }}
+    steps: *build-steps
+
+  runtime-build-1:
+    needs: [plan, runtime-resolve-1]
+    if: needs.runtime-resolve-1.outputs.dispatch == 'true'
+    name: *runtime-name
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.runtime-resolve-1.outputs.matrix) }}
+    steps: *build-steps
+
+  runtime-build-2:
+    needs: [plan, runtime-resolve-2]
+    if: needs.runtime-resolve-2.outputs.dispatch == 'true'
+    name: *runtime-name
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.runtime-resolve-2.outputs.matrix) }}
+    steps: *build-steps
+
+  runtime-build-3:
+    needs: [plan, runtime-resolve-3]
+    if: needs.runtime-resolve-3.outputs.dispatch == 'true'
+    name: *runtime-name
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.runtime-resolve-3.outputs.matrix) }}
+    steps: *build-steps
+
+  runtime-build-4:
+    needs: [plan, runtime-resolve-4]
+    if: needs.runtime-resolve-4.outputs.dispatch == 'true'
+    name: *runtime-name
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.runtime-resolve-4.outputs.matrix) }}
     steps: *build-steps
 
   rewind:
@@ -1011,7 +1050,28 @@ jobs:
   required-ci:
     # Even a skipped manual job must never satisfy branch protection.
     name: ${{ github.event_name == 'workflow_dispatch' && 'Manual CI (diagnostic only)' || github.event_name == 'schedule' && 'Nightly independent CI' || 'Required CI' }}
-    needs: [plan, inventory, coverage, runtime-resolve, runtime-plan, runtime-build, linux-checks, linux-outputs, bootstrap-darwin-builder, build, darwin-build, native-applications, workflow-security]
+    needs:
+      - plan
+      - inventory
+      - coverage
+      - runtime-plan
+      - runtime-resolve-0
+      - runtime-resolve-1
+      - runtime-resolve-2
+      - runtime-resolve-3
+      - runtime-resolve-4
+      - runtime-build-0
+      - runtime-build-1
+      - runtime-build-2
+      - runtime-build-3
+      - runtime-build-4
+      - linux-checks
+      - linux-outputs
+      - bootstrap-darwin-builder
+      - build
+      - darwin-build
+      - native-applications
+      - workflow-security
     env: *evidence
     if: always() && (github.event_name != 'workflow_dispatch' || (inputs.check == '' && inputs.system == 'all'))
     runs-on: ubuntu-24.04
@@ -1027,14 +1087,18 @@ jobs:
           [[ -z "$SYSTEM" || "$SYSTEM" = all ]]
           jq -e --arg event "$GITHUB_EVENT_NAME" '
             . as $jobs | to_entries | all(.[];
-              .value.result == (if ((.key == "runtime-resolve" or .key == "runtime-plan" or .key == "linux-checks" or .key == "linux-outputs" or .key == "coverage")
+              if (.key | startswith("runtime-build-")) and $event == "pull_request" then
+                $jobs[.key | sub("^runtime-build-"; "runtime-resolve-")].outputs.dispatch as $dispatch |
+                ($dispatch == "true" and .value.result == "success") or
+                ($dispatch == "false" and .value.result == "skipped")
+              else
+              .value.result == (if (((.key | startswith("runtime-")) or .key == "linux-checks" or .key == "linux-outputs" or .key == "coverage")
                   and $event != "pull_request")
                 or (.key == "darwin-build" and $jobs["bootstrap-darwin-builder"].outputs.dispatch != "true")
                 or (.key == "bootstrap-darwin-builder" and ($jobs.plan.outputs.topology | fromjson | .darwin | not))
                 or (.key == "build" and $jobs.inventory.outputs.build == "false")
-                or (.key == "runtime-build" and $jobs["runtime-plan"].outputs.dispatch != "true")
                 or (.key == "native-applications" and $jobs.inventory.outputs.native == "false")
-                then "skipped" else "success" end))' <<< "$RESULTS"
+                then "skipped" else "success" end) end)' <<< "$RESULTS"
       - *checkout
       - name: Verify exact main CI source facts
         if: github.repository == 'dvicory/homelab' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.sha == github.workflow_sha

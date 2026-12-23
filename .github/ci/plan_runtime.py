@@ -46,7 +46,6 @@ def resolve(entries, proofs):
             if build is not None:
                 entry['build'] = build
     misses = [entry for entry in checks if 'build' not in entry]
-    # An inline VM here would hold every other batch's misses behind it.
     backends = {}
     if any(entry['rewind'] for entry in misses):
         # Only a vendor qualified and published on main may replace a cold
@@ -73,7 +72,11 @@ def join(platform, batches):
                 or e['artifact']['drvPath'] != item['drvPath']
                 for i, (e, item) in enumerate(zip(entries, inventory)))):
         raise ValueError('runtime batches do not match the independent inventory')
-    rank = {name: i for i, name in enumerate(platform['priority'])}
+    return dict(checks=entries, inventory=inventory)
+
+
+def dispatch(entries, priority):
+    rank = {name: i for i, name in enumerate(priority)}
     misses = [e for e in entries if 'build' not in e]
     misses.sort(key=lambda entry: rank.get(entry['name'], len(rank)))
     rows = []
@@ -81,13 +84,13 @@ def join(platform, batches):
         name = entry['name']
         rows.append(dict(system='x86_64-linux', group='runtime', check=name, artifact=quote(name, safe=''),
                          requirements=entry['requirements'], vendors=list(entry['alternatives'])))
-    return dict(checks=entries, inventory=inventory), rows
+    return rows
 
 
 def read_batch(index):
     # Count and evaluate in the same flake pass, forcing only this batch.
     return nix('eval', '--json', '.#hostedRuntime', '--apply',
-               'p: { count = builtins.length (builtins.attrNames p.batches); '
+               'p: { inherit (p) priority; count = builtins.length (builtins.attrNames p.batches); '
                f'entries = p.batches."{index}" or []; }}')
 
 
@@ -95,28 +98,30 @@ def batches(lane, workers, read=read_batch):
     if not 0 <= lane < workers:
         raise ValueError('invalid runtime worker')
     first = read(lane)
-    yield first['entries']
+    yield first
     for batch in range(lane + workers, first['count'], workers):
-        yield read(batch)['entries']
+        yield read(batch)
 
 
 if __name__ == '__main__':
     if sys.argv[1:] == ['--inventory']:
-        print(json.dumps([e['inventory'] for batch in batches(0, 1) for e in batch]))
+        print(json.dumps([e['inventory'] for batch in batches(0, 1) for e in batch['entries']]))
         sys.exit()
     root = Path(os.environ['RUNNER_TEMP'])
     if sys.argv[1] == '--resolve':
-        entries = [e for batch in batches(*map(int, sys.argv[2:])) for e in batch]
+        assigned = list(batches(*map(int, sys.argv[2:])))
+        entries = [e for batch in assigned for e in batch['entries']]
         resolve(entries, load(root))
         (root / 'batch.json').write_text(json.dumps(entries))
+        rows = dispatch(entries, assigned[0]['priority'])
+        reused = sum('reusedFrom' in entry for entry in entries)
+        print(f"Verified {reused} main results; {len(entries) - len(rows) - reused} realized here; scheduling {len(rows)} misses")
+        with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+            print('matrix=' + json.dumps({'include': rows}), file=output)
+            print('dispatch=' + json.dumps(bool(rows)), file=output)
         sys.exit()
     if sys.argv[1:] != ['--join']:
         raise SystemExit('expected --inventory, --resolve INDEX COUNT, or --join')
     platform = json.loads((root / 'required-plan/check-inventory.json').read_bytes())['x86_64-linux']
-    projection, rows = join(platform, (json.loads(p.read_bytes()) for p in (root / 'batches').glob('*/batch.json')))
-    reused = sum('reusedFrom' in entry for entry in projection['checks'])
-    print(f"Verified {reused} main results; {len(projection['checks']) - len(rows) - reused} realized here; scheduling {len(rows)} misses")
+    projection = join(platform, (json.loads(p.read_bytes()) for p in (root / 'batches').glob('*/batch.json')))
     (root / 'runtime-plan.json').write_text(json.dumps(projection))
-    with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
-        print('matrix=' + json.dumps({'include': rows}), file=output)
-        print('dispatch=' + json.dumps(bool(rows)), file=output)
