@@ -31,20 +31,32 @@ def declared(system, categories):
 
 
 def resolve_outputs(declarations, proofs):
-    bundle = dict(receipts=[], artifacts=[], inventories={})
+    bundle = dict(receipts=[], artifacts=declarations, inventories={})
     misses = []
     for declaration in declarations:
         receipt = lookup(proofs, declaration)
         if receipt:
             bundle['receipts'].append(receipt)
-            bundle['artifacts'].append(declaration)
         else:
             misses.append(declaration)
     return bundle, misses
 
 
+def record_builds(bundle, misses, results, bindings):
+    for d in misses:
+        result = results[d['artifact']['drvPath']]
+        receipt = {k: d[k] for k in ('system', 'role', 'group', 'check')}
+        receipt.update(build=[result], checks=[])
+        if d['group'] == 'checks':
+            receipt['checks'] = [dict(name=d['check'], drvPath=result['drvPath'])]
+            if d['check'] in bindings:
+                receipt['binding'] = Path(result['outputs']['out']).read_text().strip()
+        bundle['receipts'].append(receipt)
+
+
 def build_outputs(root, system, batch=None):
     projection = root / 'output-projection.json'
+    bindings = ()
     if batch == 'checks':
         graph = json.loads((root / 'check-projection.json').read_bytes())
         declarations = declared(system, {'checks': graph['fast']})
@@ -79,15 +91,7 @@ def build_outputs(root, system, batch=None):
                 raise ValueError('Nix returned a different derivation')
             results[path] = result
         (root / 'build.json').write_text(json.dumps(list(results.values())))
-        for d in misses:
-            result = results[d['artifact']['drvPath']]
-            receipt = {k: d[k] for k in ('system', 'role', 'group', 'check')}
-            receipt.update(build=[result], checks=[])
-            if batch == 'checks':
-                receipt['checks'] = [dict(name=d['check'], drvPath=result['drvPath'])]
-                if d['check'] in bindings:
-                    receipt['binding'] = Path(result['outputs']['out']).read_text().strip()
-            bundle['receipts'].append(receipt)
+        record_builds(bundle, misses, results, bindings)
     (root / 'groups.json').write_text(json.dumps(bundle))
 
 

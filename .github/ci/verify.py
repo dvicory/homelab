@@ -448,7 +448,7 @@ def coverage_summary(base, current):
 
 def self_test():
     from evidence import lookup
-    from plan_outputs import darwin_plan, declared, partition, resolve_outputs
+    from plan_outputs import darwin_plan, declared, partition, record_builds, resolve_outputs
     from plan_runtime import batches, dispatch, join, resolve
 
     # One runnable accounting check; real report semantics belong to the packaged app.
@@ -638,6 +638,19 @@ def self_test():
         pass
     else:
         raise AssertionError("runtime worker silently removed a registered test")
+    # The verifier needs the complete declaration set regardless of which
+    # members the worker had to build, including a completely cold batch.
+    batch = [a for a in artifacts if a["system"] == mac and a["role"] == "build"
+             and a["group"] != "runtime"]
+    other = [a for a in artifacts if a not in batch]
+    other_keys = {key(a) for a in other}
+    other_receipts = [r for r in receipts if key(r) in other_keys]
+    results = {r["build"][0]["drvPath"]: r["build"][0] for r in receipts}
+    for prior in ([], [{"run": "3", "builds": [receipts[0]]}]):
+        bundle, missing = resolve_outputs(batch, prior)
+        record_builds(bundle, missing, results, ())
+        assert account(plan, inventories, other_receipts + bundle["receipts"], reports,
+                       other + bundle["artifacts"], proofs=prior) == proof
     mixed = groups(arm)["packages"]
     mixed["packages"]["extra"] = build("changed")
     hits, misses = resolve_outputs(declared(arm, mixed), history)
