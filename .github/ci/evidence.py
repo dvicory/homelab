@@ -58,10 +58,9 @@ def _capacity_only(jobs, run, attempt, gate, unassigned):
     if not missed or len(gates) != 1:
         return False
     check = gates[0]
-    return (check['status'] == 'in_progress' or
-            (check['conclusion'] == 'failure' and
-             [s['name'] for s in check['steps'] if s['conclusion'] == 'failure']
-             == ['Require full successful executor roles']))
+    return ((check['status'] == 'in_progress' or check['conclusion'] == 'failure')
+            and [s['name'] for s in check['steps'] if s['conclusion'] == 'failure']
+            == ['Require full successful executor roles'])
 
 
 def _capacity(attempts):
@@ -115,22 +114,17 @@ def _checked(item, data):
     return ZipFile(BytesIO(data))
 
 
-def _proof(run, item, data):
+def _proof(run, item, data, *, superseded=False):
     with _checked(item, data) as archive:
         proof = json.loads(archive.read('proof.json'))
     if (proof['run'], proof['source'], proof['event']) != (str(run['id']), run['head_sha'], run['event']):
         raise ValueError('wrong main proof origin')
     attempt = proof['attempt']
-    if type(attempt) is not int or not 1 <= attempt <= run['run_attempt']:
+    if type(attempt) is not int or attempt != run['run_attempt']:
         raise ValueError('invalid proof attempt')
-    if attempt != run['run_attempt']:
-        # A rerun never erases an observed failure or revives an old pass.
-        if 'failed' not in proof:
-            return None
-        run = json.loads(api(f"runs/{run['id']}/attempts/{attempt}"))
-        if (str(run['id']), run['head_sha'], run['event'], run['run_attempt']) != (
-                proof['run'], proof['source'], proof['event'], attempt):
-            raise ValueError('wrong failed attempt')
+    # Superseded attempts may invalidate other evidence, never authorize reuse.
+    if superseded and 'failed' not in proof:
+        return None
     if proof.get('linuxOnly'):
         if (attempt != 1 or run['conclusion'] != 'failure' or 'failed' in proof
                 or any(r['role'] != 'build' or not r['system'].endswith('-linux') for r in proof['builds'])
@@ -160,38 +154,44 @@ def _history(tree, now, pack=None):
     # against its own live artifact digest, run, attempt and source every time.
     since = datetime.fromtimestamp(now - HISTORY, timezone.utc).date()
     with ThreadPoolExecutor(max_workers=8) as pool:
-        originals = pool.submit(_artifacts, f'ci-proof-{tree}')
-        partials = pool.submit(_artifacts, f'ci-linux-{tree}')
+        originals = {1: pool.submit(_artifacts, f'ci-proof-{tree}-1')}
         packs = pool.submit(_artifacts, f'ci-pack-{tree}')
         runs = _pages(f'workflows/ci.yml/runs?branch=main&created=%3E%3D{since}', 'workflow_runs')
         runs = {r['id']: r for r in runs}
-        # A fully checked capacity retry supersedes its Linux-only archive.
-        items = partials.result() | originals.result()
-        # An active or cancelled rerun must not hide a prior failure.
-        for rid in items.keys() & runs.keys():
-            if runs[rid]['run_attempt'] > 1 and not _trusted(runs[rid], now):
-                for attempt in range(runs[rid]['run_attempt'] - 1, 0, -1):
-                    prior = json.loads(api(f'runs/{rid}/attempts/{attempt}'))
-                    if prior['id'] == rid and prior['conclusion'] == 'failure':
-                        runs[rid] = prior
-                        break
-        trusted = {rid: r for rid, r in runs.items() if _trusted(r, now)}
+        # One inventory per attempt number, not one query per historical run.
+        for attempt in range(2, max((r['run_attempt'] for r in runs.values()), default=0) + 1):
+            originals[attempt] = pool.submit(_artifacts, f'ci-proof-{tree}-{attempt}')
+        items = {}
+        trusted = {}
+        for attempt, inventory in originals.items():
+            for rid, item in inventory.result().items():
+                if rid not in runs or attempt > runs[rid]['run_attempt']:
+                    continue
+                run = runs[rid]
+                if attempt < run['run_attempt']:
+                    run = json.loads(api(f'runs/{rid}/attempts/{attempt}'))
+                    if run['id'] != rid or run['head_sha'] != runs[rid]['head_sha']:
+                        raise ValueError('wrong attempt origin')
+                if run['run_attempt'] == attempt and _trusted(run, now):
+                    items[rid, attempt] = item
+                    trusted[rid, attempt] = run
         caches = [item for rid, item in packs.result().items()
-                  if rid in trusted and trusted[rid]['conclusion'] == 'success']
+                  if rid in runs and _trusted(runs[rid], now) and runs[rid]['conclusion'] == 'success']
         cached = {}
         if caches:
             latest = max(caches, key=lambda item: item['id'])
             with _checked(latest, _archive(latest)) as archive:
-                for rid in items.keys() & trusted.keys():
-                    filename = f"{items[rid]['id']}.zip"
+                for key, item in items.items():
+                    filename = f"{item['id']}.zip"
                     if filename in archive.NameToInfo:
-                        cached[rid] = archive.read(filename)
-        pending = {rid: pool.submit(_archive, items[rid]) for rid in (items.keys() & trusted.keys()) - cached.keys()}
+                        cached[key] = archive.read(filename)
+        pending = {key: pool.submit(_archive, item) for key, item in items.items() if key not in cached}
         # Publication order, not base preference, resolves conflicting observations.
-        for rid in sorted(items.keys() & trusted.keys(), key=lambda i: items[i]['id'], reverse=True):
-            item = items[rid]
-            data = cached.pop(rid) if rid in cached else pending.pop(rid).result()
-            proof = _proof(trusted[rid], item, data)
+        for key in sorted(items, key=lambda i: items[i]['id'], reverse=True):
+            item = items[key]
+            data = cached.pop(key) if key in cached else pending.pop(key).result()
+            rid, attempt = key
+            proof = _proof(trusted[key], item, data, superseded=attempt != runs[rid]['run_attempt'])
             if proof is None:
                 continue
             if pack is not None:
@@ -366,6 +366,10 @@ def _self_test():
     def capacity(*jobs, confirmed=True):
         return _capacity_only([gate, *jobs], 123, 1, gate['name'], lambda _: confirmed)
     assert capacity(missed) and not capacity(missed, confirmed=False) and not capacity()
+    active = gate | dict(status='in_progress', conclusion=None)
+    assert _capacity_only([missed, active], 123, 1, gate['name'], lambda _: True)
+    extra = active | dict(steps=active['steps'] + [dict(name='Download failures', conclusion='failure')])
+    assert not _capacity_only([missed, extra], 123, 1, gate['name'], lambda _: True)
     for change in (dict(steps=[{}]), dict(runner_id=12), dict(conclusion='failure'),
                    dict(run_attempt=2), dict(name='checks (x86_64-linux)')):
         assert not capacity(missed, missed | change)
@@ -373,7 +377,17 @@ def _self_test():
     red = run | dict(conclusion='failure')
     assert lookup([_proof(red, *packed(partial))], declaration)
     retry = run | dict(run_attempt=2)
-    assert _proof(retry, *packed(partial)) is None
+    assert _proof(red, *packed(partial), superseded=True) is None
+    first = _proof(red, *packed(failure), superseded=True)
+    second = _proof(red | dict(run_attempt=2), *packed(failure | dict(attempt=2, failed=[vm])))
+    history = _select([second, first, good, passed], base, now)
+    assert failed_runtime(history, vm) and not lookup(history, declaration)
+    try:
+        _proof(retry, *packed(partial))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('proof assigned to another attempt')
     assert _proof(retry, *packed(proof | dict(attempt=2)))['builds'] == proof['builds']
     for row in (dict(system='aarch64-darwin'), dict(role='bootstrap')):
         try:
