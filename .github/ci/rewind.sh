@@ -19,7 +19,7 @@ cached() {
   local bundle drv
   bundle=$(jq -er '.outputs.out' <<< "$qualified") || return 1
   drv=$(jq -er '.drvPath' <<< "$qualified") || return 1
-  nix store verify --store https://dvicory-homelab.cachix.org --no-contents --sigs-needed 1 "$bundle" &&
+  nix store verify --store "${HOMELAB_BINARY_CACHE:-https://dvicory-homelab.cachix.org}" --no-contents --sigs-needed 1 "$bundle" &&
     nix build --no-link --max-jobs 0 --builders '' --option require-sigs true "$drv^*" &&
     nix store verify --sigs-needed 1 "$bundle"
 }

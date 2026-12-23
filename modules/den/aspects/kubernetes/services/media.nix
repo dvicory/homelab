@@ -15,13 +15,12 @@ in
     all.media-storage-contracts = "fast";
     all.media-producer-exit = "fast";
     all.seerr-credential-boundary = "fast";
-    x86_64-linux.media-ingress-runtime = "vm";
-    x86_64-linux.media-ingress-runtime-inputs = "fast";
     x86_64-linux.media-live-acceptance = "native";
   };
 
   den.aspects.kubernetes.services.media = {
     includes = [
+      den.aspects.tests.media-ingress
       den.aspects.kubernetes.services.radarr
       den.aspects.kubernetes.services.sonarr
       den.aspects.kubernetes.services.prowlarr

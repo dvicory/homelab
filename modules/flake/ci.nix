@@ -312,6 +312,7 @@ let
       groups = builtins.attrNames self.hostedCiJobs.${system};
       outputMembers = outputMembers (builtins.removeAttrs ciEntries.${system} [ "checks" ]);
       verificationRequirements = withSystem system ({ config, ... }: config.verificationRequirements);
+      verificationOwners = withSystem system ({ config, ... }: config.verificationOwners);
       priority = lib.sort (a: b: priority a > priority b) (
         lib.filter (name: priority name > 0) (map (e: e.name) (checkInventory system).runtime)
       );

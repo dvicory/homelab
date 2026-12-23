@@ -37,6 +37,7 @@ in
         # them. Expected callers never come from the policy being tested.
         fixture = import ./_network-runtime-inputs.nix {
           inherit lib pkgs mkInputs;
+          root = ../../generated/manifests/prod-home;
           name = "household-directory-runtime";
           extra = [ ../../generated/manifests/prod-home/network-policy ];
           select =

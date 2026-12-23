@@ -5,6 +5,7 @@
   ...
 }:
 let
+  scopes = config.flake.verification or { };
   # Runner platforms are independent of the machine hosting the service.
   project =
     scope: name:
@@ -36,7 +37,13 @@ let
                       type = lib.types.attrsOf lib.types.str;
                       default = { };
                     }
-                  );
+                  )
+                // lib.optionalAttrs (scope == "clusters") {
+                  clusterSuites = lib.mkOption {
+                    type = lib.types.listOf lib.types.str;
+                    default = [ ];
+                  };
+                };
             }
           ];
         }).config;
@@ -50,21 +57,81 @@ in
   den.schema.cluster.includes = [ den.policies.cluster-verification ];
 
   perSystem =
-    { system, ... }:
+    { system, config, ... }:
     let
-      scopes = config.flake.verification or { };
-      owners = lib.attrValues (scopes.hosts or { }) ++ lib.attrValues (scopes.clusters or { });
+      owners =
+        lib.concatMap
+          (
+            scope:
+            lib.mapAttrsToList (name: owner: {
+              label = "${scope}.${name}";
+              requirements = [
+                owner.all
+                owner.${system}
+              ]
+              ++ lib.optional (lib.hasSuffix "-linux" system) owner.linux;
+            }) (scopes.${scope} or { })
+          )
+          [
+            "hosts"
+            "clusters"
+          ];
+      selections = lib.flatten (
+        lib.mapAttrsToList (
+          cluster: owner:
+          map (
+            suite:
+            lib.mapAttrsToList (name: check: {
+              inherit cluster name check;
+              label = "clusters.${cluster} / ${suite}";
+            }) config.legacyPackages.verificationSuites.${suite}.${cluster}
+          ) (lib.unique owner.clusterSuites)
+        ) (scopes.clusters or { })
+      );
+      # Only compare derivations when more than one cluster selects the same test.
+      # Distinct fixtures must never be hidden by a shared suite name.
+      selected = lib.concatMap (
+        entries:
+        let
+          groups =
+            if builtins.length entries == 1 then
+              [ entries ]
+            else
+              # Only the grouping key is context-free. Keep the original check below.
+              builtins.attrValues (
+                builtins.groupBy (e: builtins.unsafeDiscardStringContext e.check.drvPath) entries
+              );
+        in
+        map (
+          group:
+          let
+            first = builtins.head group;
+          in
+          {
+            name =
+              lib.escapeURL first.name
+              + lib.optionalString (builtins.length groups > 1) "@${lib.escapeURL first.cluster}";
+            inherit (first) check;
+            labels = map (e: e.label) group;
+          }
+        ) groups
+      ) (builtins.attrValues (builtins.groupBy (e: e.name) selections));
     in
     {
-      verificationRequirements = lib.mkMerge (
-        lib.concatMap (
-          owner:
-          [
-            owner.all
-            owner.${system}
-          ]
-          ++ lib.optional (lib.hasSuffix "-linux" system) owner.linux
+      options.verificationOwners = lib.mkOption {
+        type = lib.types.attrsOf (lib.types.listOf lib.types.str);
+        default = { };
+      };
+      config.checks = lib.mkMerge (map (e: { ${e.name} = e.check; }) selected);
+      config.verificationRequirements = lib.mkMerge (
+        lib.concatMap (owner: owner.requirements) owners
+        ++ map (e: { ${e.name} = e.check.verificationKind; }) selected
+      );
+      config.verificationOwners = lib.mkMerge (
+        map (
+          owner: lib.genAttrs (lib.concatMap builtins.attrNames owner.requirements) (_: [ owner.label ])
         ) owners
+        ++ map (e: { ${e.name} = e.labels; }) selected
       );
     };
 }
