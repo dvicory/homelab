@@ -258,9 +258,10 @@ establish evidence for another PR. A receipt does not store binaries
 or establish that upstream sources are still available.
 Nightly checks and VMs use only cache.nixos.org and never publish.
 
-On PRs, Linux checks, outputs, VM resolution, Darwin preparation and
-native application selection proceed independently. Each runtime worker
-schedules its own misses as soon as it has checked its batch. The final
+On PRs, each Linux platform builds fast checks and system outputs
+together so deployment checks share the same Nix store. VM resolution,
+Darwin preparation and native application selection run in parallel.
+Each runtime worker dispatches its own misses. The final
 gate still requires every registered check, including signed cache hits.
 A heartbeat test can use a qualified Rewind driver on compatible hardware.
 Otherwise CI selects QEMU before execution. Failures are never retried

@@ -56,7 +56,14 @@ def record_builds(bundle, misses, results, bindings):
         bundle['receipts'].append(receipt)
 
 
-def build_outputs(root, system, batch=None):
+def check_members(system, graph):
+    members = declared(system, {'checks': graph['fast']})
+    for categories in graph.get('outputs', {}).values():
+        members.extend(declared(system, categories))
+    return members
+
+
+def build_outputs(root, system, batch):
     projection = root / 'output-projection.json'
     bindings = ()
     check = os.getenv('CHECK')
@@ -70,16 +77,14 @@ def build_outputs(root, system, batch=None):
         declarations = declared(system, {batch: {check: artifact}})
     elif batch == 'checks':
         graph = json.loads((root / 'check-projection.json').read_bytes())
-        declarations = declared(system, {'checks': graph['fast']})
+        declarations = check_members(system, graph)
         bindings = set(shared_checks(graph['inventory']).values())
     elif projection.exists():
         categories = json.loads(projection.read_bytes())
         declarations = declared(system, categories)
     else:
         target = f'.#hostedCiArtifacts.{system}.outputs'
-        batches = ({batch: nix('eval', '--json', f'{target}.{batch}')} if batch
-                   else nix('eval', '--json', target))
-        declarations = [d for categories in batches.values() for d in declared(system, categories)]
+        declarations = declared(system, nix('eval', '--json', f'{target}.{batch}'))
     bundle, misses = resolve_outputs(declarations, load(root))
     if misses:
         paths = sorted({d['artifact']['drvPath'] for d in misses})
@@ -232,4 +237,4 @@ if __name__ == '__main__':
     elif sys.argv[1:] == ['--darwin']:
         darwin(root)
     else:
-        build_outputs(root, os.environ['SYSTEM'], os.environ.get('GROUP'))
+        build_outputs(root, os.environ['SYSTEM'], os.environ['GROUP'])

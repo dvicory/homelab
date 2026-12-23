@@ -413,7 +413,6 @@ jobs:
           SYSTEM: ${{ matrix.system }}
           GROUP: ${{ matrix.group }}
           CHECK: ${{ matrix.check }}
-          FRESH_RUNTIME: ${{ matrix.fresh || false }}
           GRAPH_DIGEST: ${{ env.DARWIN_GRAPH }}
           RECORD_EVALUATION_PATHS: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.system == 'aarch64-darwin' && matrix.group == 'checks' && (vars.CACHIX_CACHE == 'dvicory-homelab' || needs.plan.outputs.publish-r2 == 'true') }}
         run: |
@@ -430,22 +429,19 @@ jobs:
           if [ "$GROUP" = checks ] && [ -z "$CHECK" ]; then
             if [ -s "$RUNNER_TEMP/check-projection.json" ]; then
               echo 'Using the current Darwin check graph from ARM Linux.'
+            elif [[ "$RUNNER_OS" == Linux && "$GITHUB_EVENT_NAME" == pull_request ]]; then
+              # Resolve deployment checks and their system outputs in the same store.
+              nix eval --json ".#hostedCiArtifacts.$SYSTEM.linuxBatch" > "$RUNNER_TEMP/check-projection.json"
             elif [ "$SYSTEM" = x86_64-linux ]; then
-              # PRs join the runtime worker's own inventory at Required CI.
-              # Other events retain a separate VM evaluation to bound memory.
-              if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
-                python3 .github/ci/plan_runtime.py --inventory > "$RUNNER_TEMP/runtime-inventory.json"
-              fi
+              python3 .github/ci/plan_runtime.py --inventory > "$RUNNER_TEMP/runtime-inventory.json"
               nix eval --json ".#hostedCiArtifacts.$SYSTEM" \
                 --apply 'p: { inventory = { inherit (p.inventory) fast unsupported; }; inherit (p) fast; }' \
                 > "$RUNNER_TEMP/check-projection.json"
-              if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
-                jq --slurpfile runtime "$RUNNER_TEMP/runtime-inventory.json" '
-                  .inventory |= (.runtime = $runtime[0] |
-                    .inventory = (.fast + .runtime + .unsupported | sort_by(.name)))' \
-                  "$RUNNER_TEMP/check-projection.json" > "$RUNNER_TEMP/full.json"
-                mv "$RUNNER_TEMP/full.json" "$RUNNER_TEMP/check-projection.json"
-              fi
+              jq --slurpfile runtime "$RUNNER_TEMP/runtime-inventory.json" '
+                .inventory |= (.runtime = $runtime[0] |
+                  .inventory = (.fast + .runtime + .unsupported | sort_by(.name)))' \
+                "$RUNNER_TEMP/check-projection.json" > "$RUNNER_TEMP/full.json"
+              mv "$RUNNER_TEMP/full.json" "$RUNNER_TEMP/check-projection.json"
             else
               python3 .github/ci/nix_timing.py nix eval --json ".#hostedCiArtifacts.$SYSTEM" \
                 --apply 'p: { inherit (p) inventory fast; }' \
@@ -519,11 +515,11 @@ jobs:
           fi
 
   # Resolve on native Linux workers, in parallel with runtime and app selection.
-  linux-checks:
+  linux:
     needs: plan
     env: *evidence
     if: github.event_name == 'pull_request'
-    name: checks (${{ matrix.system }})
+    name: Checks and outputs (${{ matrix.system }})
     strategy:
       fail-fast: false
       matrix:
@@ -532,41 +528,9 @@ jobs:
           - group: checks
             check: ""
             artifact: ""
-            vendors: []
-            fresh: false
             requirements: {kvm: false, uidRange: false, cgroups: false}
     runs-on: *hosted-runner
     steps: *build-steps
-
-  linux-outputs:
-    name: Non-check outputs (${{ matrix.system }})
-    needs: plan
-    env: *evidence
-    if: github.event_name == 'pull_request'
-    strategy:
-      fail-fast: false
-      matrix:
-        system: ${{ fromJSON(needs.plan.outputs.topology).linux }}
-    runs-on: *hosted-runner
-    steps:
-      - *checkout
-      - *download-proof
-      - *sample-runner
-      - *share-runner
-      - *linux-storage
-      - *install-nix
-      - *shared-public-caches
-      - name: Verify exact hits and build only remaining Linux groups
-        env:
-          SYSTEM: ${{ matrix.system }}
-        run: python3 .github/ci/plan_outputs.py
-      - name: Save evaluated groups and execution evidence
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: ci-receipt-${{ github.job }}-${{ runner.arch }}-${{ github.run_id }}
-          overwrite: true
-          path: ${{ runner.temp }}/groups.json
-          if-no-files-found: error
 
   # Each lane dispatches its own misses, without a workflow-wide barrier.
   runtime:
@@ -904,8 +868,7 @@ jobs:
       - inventory
       - coverage
       - runtime
-      - linux-checks
-      - linux-outputs
+      - linux
       - bootstrap-darwin-builder
       - build
       - darwin-build
@@ -926,7 +889,7 @@ jobs:
           [[ -z "$SYSTEM" || "$SYSTEM" = all ]]
           jq -e --arg event "$GITHUB_EVENT_NAME" '
             . as $jobs | to_entries | all(.[];
-              .value.result == (if ((.key == "runtime" or .key == "linux-checks" or .key == "linux-outputs" or .key == "coverage")
+              .value.result == (if ((.key == "runtime" or .key == "linux" or .key == "coverage")
                   and $event != "pull_request")
                 or (.key == "darwin-build" and $jobs["bootstrap-darwin-builder"].outputs.dispatch != "true")
                 or (.key == "bootstrap-darwin-builder" and ($jobs.plan.outputs.topology | fromjson | .darwin | not))

@@ -14,7 +14,7 @@ from zipfile import ZipFile
 from evidence import (DAY, HISTORY, REPO, _capacity_only, _proof, _select, _trusted,
                       failed_runtime, lookup)
 from nix_timing import consume
-from plan_outputs import darwin_plan, declared, partition, record_builds, resolve_outputs
+from plan_outputs import check_members, darwin_plan, declared, partition, record_builds, resolve_outputs
 from plan_runtime import batches, dispatch, join, resolve
 from verify import account, coverage_summary, key, linux_only, load, matches, selected_prior
 
@@ -292,8 +292,12 @@ def test_verification():
         raise AssertionError("runtime worker silently removed a registered test")
     # Feed the same worker output through disk and the final verifier for
     # cold, partial and fully reused work, independent of batch boundaries.
-    batch = [a for a in artifacts if a["role"] == "build" and a["group"] != "runtime"]
-    other = [a for a in artifacts if a not in batch]
+    batch = []
+    for system in plan:
+        outputs = groups(system)
+        fast = outputs.pop("checks")["checks"]
+        batch.extend(check_members(system, {"fast": fast, "outputs": outputs}))
+    other = [a for a in artifacts if a["role"] != "build" or a["group"] == "runtime"]
     other_keys = {key(a) for a in other}
     other_receipts = [r for r in receipts if key(r) in other_keys]
     results = {r["build"][0]["drvPath"]: r["build"][0] for r in receipts}
