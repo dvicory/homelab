@@ -40,46 +40,6 @@ def _timestamp(value):
     return date.timestamp()
 
 
-def _capacity_only(jobs, run, attempt, gate, unassigned):
-    """Only the gate and never-started Mac jobs may be outstanding."""
-    gates = []
-    missed = False
-    for job in jobs:
-        if job['run_id'] != run or job['run_attempt'] != attempt:
-            return False
-        if job['name'] == gate:
-            gates.append(job)
-        elif job['conclusion'] not in ('success', 'skipped'):
-            if not (job['conclusion'] == 'cancelled' and job['name'].endswith(' (aarch64-darwin)')
-                    and job['runner_id'] == 0 and job['runner_name'] == '' and job['steps'] == []
-                    and unassigned(job['id'])):
-                return False
-            missed = True
-    if not missed or len(gates) != 1:
-        return False
-    check = gates[0]
-    return ((check['status'] == 'in_progress' or check['conclusion'] == 'failure')
-            and [s['name'] for s in check['steps'] if s['conclusion'] == 'failure']
-            == ['Require full successful executor roles'])
-
-
-def _capacity(attempts):
-    run = int(os.environ['GITHUB_RUN_ID'])
-    gate = 'Required CI' if os.environ['GITHUB_EVENT_NAME'] == 'push' else 'Nightly independent CI'
-
-    def unassigned(job):
-        notes = subprocess.check_output(['gh', 'api', f'repos/{REPO}/check-runs/{job}/annotations'])
-        return any(n['annotation_level'] == 'failure' and
-                   n['message'] == 'The job was not acquired by Runner of type hosted even after multiple attempts'
-                   for n in json.loads(notes))
-
-    for attempt in attempts:
-        jobs = _pages(f'runs/{run}/attempts/{attempt}/jobs?', 'jobs')
-        if not _capacity_only(jobs, run, attempt, gate, unassigned):
-            return False
-    return True
-
-
 def _trusted(run, now):
     try:
         return (type(run['id']) is int and re.fullmatch('[0-9a-f]{40}', run['head_sha'])
@@ -122,28 +82,21 @@ def _proof(run, item, data, *, superseded=False):
     attempt = proof['attempt']
     if type(attempt) is not int or attempt != run['run_attempt']:
         raise ValueError('invalid proof attempt')
-    # Superseded attempts may invalidate other evidence, never authorize reuse.
-    if superseded and 'failed' not in proof:
-        return None
-    if proof.get('linuxOnly'):
-        if (attempt != 1 or run['conclusion'] != 'failure' or 'failed' in proof
-                or any(r['role'] != 'build' or not r['system'].endswith('-linux') for r in proof['builds'])
-                or any(not r['application']['system'].endswith('-linux') for r in proof['results'].values())):
-            raise ValueError('invalid partial proof')
-    elif run['conclusion'] == 'failure':
-        # Release or qualification can fail after Required CI wrote a
-        # success. That run supplies neither a pass nor a failed recipe.
-        if 'failed' not in proof:
+    failed = proof.get('failed', [])
+    if not isinstance(failed, list) or (failed and attempt == 1 and run['conclusion'] != 'failure'):
+        raise ValueError('invalid failure observations')
+    if superseded:
+        # Never promote a carried success or lose an earlier failure.
+        if not failed:
             return None
-        if not isinstance(proof['failed'], list) or not proof['failed']:
-            raise ValueError('missing failed declarations')
-    if 'failed' not in proof and (not isinstance(proof['plan'], dict) or not proof['plan']
+        proof.update(builds=[], results={}, plan={})
+    elif run['conclusion'] == 'failure' and not proof.get('partial'):
+        return None
+    if (not isinstance(proof['plan'], dict) or (not proof['plan'] and not failed)
           or not isinstance(proof['results'], dict) or not isinstance(proof['builds'], list)
           or any(r['role'] not in ('build', 'bootstrap') or r.get('reusedFrom') is not None
                  or len(r['build']) != 1 for r in proof['builds'])):
         raise ValueError('invalid independent proof')
-    if 'failed' in proof and run['conclusion'] != 'failure':
-        raise ValueError('failure does not match attempt')
     proof['created'] = _timestamp(run['created_at'])
     return proof
 
@@ -213,16 +166,12 @@ def _select(history, base, now):
         age = now - proof['created']
         if not 0 <= age < HISTORY:
             continue
-        if 'failed' in proof:
-            blocked = []
-            for d in proof['failed']:
-                key = _key(d, d['artifact'])
-                if key not in seen and d['role'] == 'build' and d['group'] == 'runtime':
-                    blocked.append(d)
-                seen.add(key)
-            if blocked:
-                matches.append(proof | dict(failed=blocked, plan={}, results={}, builds=[]))
-            continue
+        blocked = []
+        for d in proof.get('failed', []):
+            key = _key(d, d['artifact'])
+            if key not in seen and d['role'] == 'build' and d['group'] == 'runtime':
+                blocked.append(d)
+            seen.add(key)
         builds = []
         for receipt in proof['builds']:
             key = _key(receipt, receipt['build'][0])
@@ -235,11 +184,12 @@ def _select(history, base, now):
                 identity = dict(system=prior['application']['system'], role='native', group=name, check='')
                 if _key(identity, prior['artifact']) not in seen:
                     results[name] = prior
-        exact = need_plan and proof['source'] == base
+        exact = need_plan and proof['source'] == base and bool(proof['plan'])
         if exact:
             need_plan = False
-        if exact or builds or results:
-            matches.append(proof | dict(builds=builds, results=results, plan=proof['plan'] if exact else {}))
+        if exact or builds or results or blocked:
+            matches.append(proof | dict(builds=builds, results=results, failed=blocked,
+                                        plan=proof['plan'] if exact else {}))
     matches.sort(key=lambda p: not p['plan'])
     return matches
 
@@ -286,28 +236,30 @@ def lookup(proofs, declaration):
     return None
 
 
-def _failures(root):
-    failed = []
-    for path in (root / 'failures').glob('*/failed.json'):
-        failed.extend(json.loads(path.read_bytes()))
-    if failed:
-        proof = dict(run=os.environ['GITHUB_RUN_ID'], attempt=int(os.environ['GITHUB_RUN_ATTEMPT']),
-                     source=os.environ['GITHUB_SHA'],
-                     event=os.environ['GITHUB_EVENT_NAME'], failed=failed)
-        (root / 'failure.json').write_text(json.dumps(proof))
+def failures(root):
+    # A single matching artifact is extracted directly into the destination.
+    return [row for path in (root / 'failures').rglob('failed.json')
+            for row in json.loads(path.read_bytes())]
+
+
+def publish(root):
+    path = root / 'proof.json'
+    failed = failures(root)
+    if path.exists():
+        proof = json.loads(path.read_bytes())
+    elif failed:
+        proof = dict(plan={}, builds=[], results={}, partial=True)
+    else:
+        return
+    proof.update(run=os.environ['GITHUB_RUN_ID'], attempt=int(os.environ['GITHUB_RUN_ATTEMPT']),
+                 source=os.environ['GITHUB_SHA'], event=os.environ['GITHUB_EVENT_NAME'], failed=failed)
+    path.write_text(json.dumps(proof))
 
 
 if __name__ == '__main__':
     root = Path(os.environ['RUNNER_TEMP'])
-    if sys.argv[1:] == ['--capacity']:
-        current = int(os.environ['GITHUB_RUN_ATTEMPT'])
-        attempts = [1] if current == 1 else range(1, current)
-        if _capacity(attempts):
-            with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
-                print('eligible=true', file=output)
-        sys.exit()
-    if sys.argv[1:] == ['--failures']:
-        _failures(root)
+    if sys.argv[1:] == ['--publish']:
+        publish(root)
         sys.exit()
     base = os.getenv('BASE')
     try:
@@ -333,6 +285,6 @@ if __name__ == '__main__':
             print('archive=ci-base-' + os.environ['GITHUB_RUN_ATTEMPT'], file=output)
             if proofs[0]['plan']:
                 print('exact=true', file=output)
-            baseline = next((p['run'] for p in proofs if p['event'] == 'push' and 'failed' not in p), None)
+            baseline = next((p['run'] for p in proofs if p['event'] == 'push' and p['builds']), None)
             if baseline:
                 print('run=' + baseline, file=output)

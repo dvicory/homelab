@@ -86,6 +86,7 @@ def build_outputs(root, system, batch):
         target = f'.#hostedCiArtifacts.{system}.outputs'
         declarations = declared(system, nix('eval', '--json', f'{target}.{batch}'))
     bundle, misses = resolve_outputs(declarations, load(root))
+    failed = []
     if misses:
         paths = sorted({d['artifact']['drvPath'] for d in misses})
         # A failed multi-installable build doesn't identify which member failed.
@@ -99,19 +100,26 @@ def build_outputs(root, system, batch):
 
         with ThreadPoolExecutor(max_workers=2) as pool:
             jobs = {path: pool.submit(build, i, path) for i, path in enumerate(paths)}
-        failed = [d for d in misses if isinstance(jobs[d['artifact']['drvPath']].exception(),
-                                                  subprocess.CalledProcessError)]
+        errors = {path for path, job in jobs.items() if isinstance(job.exception(), subprocess.CalledProcessError)}
+        failed = [d for d in misses if d['artifact']['drvPath'] in errors]
         if failed:
             (root / 'failed.json').write_text(json.dumps(failed))
         results = {}
         for path, job in jobs.items():
+            if path in errors:
+                continue
             result, = job.result()
             if result['drvPath'] != path:
                 raise ValueError('Nix returned a different derivation')
             results[path] = result
         (root / 'build.json').write_text(json.dumps(list(results.values())))
-        record_builds(bundle, misses, results, bindings)
+        successful = [d for d in misses if d['artifact']['drvPath'] in results]
+        record_builds(bundle, successful, results, bindings)
+        if failed:
+            bundle['artifacts'] = [d for d in declarations if d['artifact']['drvPath'] not in errors]
     (root / 'groups.json').write_text(json.dumps(bundle))
+    if failed:
+        raise SystemExit(f'{len(failed)} declared builds failed')
 
 
 def darwin_plan(groups, graph, builder, proofs):
