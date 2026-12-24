@@ -47,39 +47,58 @@ def record_builds(bundle, misses, results, bindings):
         result = results[d['artifact']['drvPath']]
         receipt = {k: d[k] for k in ('system', 'role', 'group', 'check')}
         receipt.update(build=[result], checks=[])
-        if d['group'] == 'checks':
+        if d['group'] in ('checks', 'runtime'):
             receipt['checks'] = [dict(name=d['check'], drvPath=result['drvPath'])]
-            if d['check'] in bindings:
+            if d['group'] == 'checks' and d['check'] in bindings:
                 receipt['binding'] = Path(result['outputs']['out']).read_text().strip()
+            if d['group'] == 'runtime':
+                receipt.update(vendor=os.getenv('REWIND_VENDOR', ''), fresh=os.getenv('FRESH_RUNTIME') == 'true')
         bundle['receipts'].append(receipt)
 
 
-def build_outputs(root, system, batch=None):
+def check_members(system, graph):
+    members = declared(system, {'checks': graph['fast']})
+    for categories in graph.get('outputs', {}).values():
+        members.extend(declared(system, categories))
+    return members
+
+
+def build_outputs(root, system, batch):
     projection = root / 'output-projection.json'
     bindings = ()
-    if batch == 'checks':
+    check = os.getenv('CHECK')
+    if check:
+        if os.getenv('FRESH_RUNTIME') == 'true':
+            os.environ['NIX_CONFIG'] = os.getenv('NIX_CONFIG', '') + '\nsubstituters = https://cache.nixos.org'
+        vendor = os.getenv('REWIND_VENDOR')
+        target = f'.#hostedRewind.{vendor}.tests' if vendor else f'.#hostedCiArtifacts.{system}.checks'
+        artifact = nix('eval', '--json', f'{target}.{json.dumps(check)}')
+        (root / 'artifact.json').write_text(json.dumps(artifact))
+        declarations = declared(system, {batch: {check: artifact}})
+    elif batch == 'checks':
         graph = json.loads((root / 'check-projection.json').read_bytes())
-        declarations = declared(system, {'checks': graph['fast']})
+        declarations = check_members(system, graph)
         bindings = set(shared_checks(graph['inventory']).values())
     elif projection.exists():
         categories = json.loads(projection.read_bytes())
         declarations = declared(system, categories)
     else:
         target = f'.#hostedCiArtifacts.{system}.outputs'
-        batches = ({batch: nix('eval', '--json', f'{target}.{batch}')} if batch
-                   else nix('eval', '--json', target))
-        declarations = [d for categories in batches.values() for d in declared(system, categories)]
+        declarations = declared(system, nix('eval', '--json', f'{target}.{batch}'))
     bundle, misses = resolve_outputs(declarations, load(root))
     if misses:
         paths = sorted({d['artifact']['drvPath'] for d in misses})
-        # A failed multi-installable build doesn't identify which members
-        # failed. Bound concurrency and keep one exit status per derivation.
+        # A failed multi-installable build doesn't identify which member failed.
+        def build(i, path):
+            args = ['nix', 'build', '-L', '--json', '--max-jobs', '1',
+                    '--out-link', str(root / f'result-{i}'), path + '^*']
+            if check:
+                args.insert(2, '--keep-going')
+                args = [sys.executable, str(Path(__file__).with_name('nix_timing.py')), *args]
+            return json.loads(subprocess.check_output(args))
+
         with ThreadPoolExecutor(max_workers=2) as pool:
-            jobs = {
-                path: pool.submit(nix, 'build', '-L', '--json', '--max-jobs', '1',
-                                  '--out-link', str(root / f'result-{i}'), path + '^*')
-                for i, path in enumerate(paths)
-            }
+            jobs = {path: pool.submit(build, i, path) for i, path in enumerate(paths)}
         failed = [d for d in misses if isinstance(jobs[d['artifact']['drvPath']].exception(),
                                                   subprocess.CalledProcessError)]
         if failed:
@@ -218,4 +237,4 @@ if __name__ == '__main__':
     elif sys.argv[1:] == ['--darwin']:
         darwin(root)
     else:
-        build_outputs(root, os.environ['SYSTEM'], os.environ.get('GROUP'))
+        build_outputs(root, os.environ['SYSTEM'], os.environ['GROUP'])

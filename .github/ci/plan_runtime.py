@@ -70,7 +70,7 @@ def resolve(entries, proofs):
 
 def join(platform, batches):
     entries = sorted((entry for batch in batches for entry in batch), key=lambda e: e['index'])
-    inventory = [entry.pop('inventory') for entry in entries]
+    inventory = [entry['inventory'] for entry in entries]
     actual = [{k: v for k, v in item.items() if k != 'drvPath'} for item in inventory]
     if (actual != platform['inventory']['runtime'] or
             any(e['index'] != i or e['name'] != item['name'] or e['requirements'] != item['requirements']
@@ -123,9 +123,5 @@ if __name__ == '__main__':
         with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
             print('matrix=' + json.dumps({'include': rows}), file=output)
             print('dispatch=' + json.dumps(bool(rows)), file=output)
-        sys.exit()
-    if sys.argv[1:] != ['--join']:
-        raise SystemExit('expected --inventory, --resolve INDEX COUNT, or --join')
-    platform = json.loads((root / 'required-plan/check-inventory.json').read_bytes())['x86_64-linux']
-    projection = join(platform, (json.loads(p.read_bytes()) for p in (root / 'batches').glob('*/batch.json')))
-    (root / 'runtime-plan.json').write_text(json.dumps(projection))
+    else:
+        raise SystemExit('expected --inventory or --resolve INDEX COUNT')

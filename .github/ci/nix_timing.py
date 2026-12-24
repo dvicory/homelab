@@ -133,44 +133,5 @@ def run(args):
     return status if status >= 0 else 128 - status
 
 
-def self_test():
-    from io import StringIO
-
-    path = "/nix/store/" + "a" * 32 + "-example"
-    events = [
-        {"action": "start", "type": 105, "id": 1, "fields": [path + ".drv", "", 1, 1]},
-        {"action": "start", "type": 108, "id": 2, "fields": [path, "private-url"]},
-        {"action": "start", "type": 100, "id": 3, "fields": [path]},
-        {"action": "stop", "id": 3},
-        {"action": "result", "type": 101, "id": 1, "fields": ["build log"]},
-        {"action": "stop", "id": 2},
-        {"action": "msg", "level": 0, "msg": "failure"},
-        {"action": "stop", "id": 1},
-    ]
-    stderr = StringIO()
-    lines = ["@nix " + json.dumps(event) for event in events] + ["real 5\n"]
-    builds = set()
-    substitutions = set()
-    consume(lines[:3], StringIO(), substitutions=substitutions)
-    assert not substitutions
-    report = consume(lines, stderr, iter([0, 1, 3, 5]).__next__, builds, substitutions)
-    assert substitutions == {path}
-    assert builds == {path + ".drv"}
-    assert stderr.getvalue() == "example.drv> build log\nfailure\nreal 5\n"
-    name = os.path.basename(path)
-    assert f"Build activities: 1 timed\n- 5.00s `{name}.drv`" in report
-    assert f"Substitution activities: 1 timed\n- 2.00s `{name}`" in report
-    assert not any(text in report for text in ("private-url", "build log", "failure"))
-    builds.clear()
-    for bad in ["/other/" + name + ".drv", path + "/nested.drv", path, None, {}]:
-        events[0]["fields"] = [bad]
-        consume(["@nix " + json.dumps(e) for e in (events[0], events[-1])], stderr, builds=builds)
-    consume(lines[:1], stderr, builds=builds)  # unfinished
-    assert not builds
-
-
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--self-test"]:
-        self_test()
-    else:
-        sys.exit(run(sys.argv[1:]))
+    sys.exit(run(sys.argv[1:]))

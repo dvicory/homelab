@@ -376,18 +376,25 @@ let
     let
       inventory = inventories.${system};
       members = outputMembers.${system};
+      fast = lib.mapAttrs (_: artifactFor) (hostedChecksFor system);
+      outputs = lib.mapAttrs (
+        _: categories: lib.genAttrs categories (group: lib.mapAttrs (_: artifactFor) members.${group})
+      ) (batchesFor system);
     in
     {
-      inherit inventory;
+      inherit inventory fast outputs;
+      # The x86 runtime workers supply their own inventory. Other platforms
+      # still need all registrations, even when a runtime runs separately.
+      linuxBatch = {
+        inherit fast outputs;
+        inventory =
+          if system == "x86_64-linux" then { inherit (inventory) fast unsupported; } else inventory;
+      };
       source = {
         path = self.outPath;
         inherit (self) narHash;
         revision = self.rev or self.dirtyRev or null;
       };
-      fast = lib.mapAttrs (_: artifactFor) (hostedChecksFor system);
-      outputs = lib.mapAttrs (
-        _: categories: lib.genAttrs categories (group: lib.mapAttrs (_: artifactFor) members.${group})
-      ) (batchesFor system);
       checks = lib.listToAttrs (
         map (entry: lib.nameValuePair entry.name (artifactFor platformChecks.${system}.${entry.name})) (
           inventory.fast ++ inventory.runtime
@@ -442,6 +449,14 @@ in
           passthru.hostedPortable = builtins.hashString "sha256" (builtins.toJSON recipe);
         } recipe.script
       ) config.portableChecks;
+      config.portableChecks.ci-verification = {
+        tools = [ "python3" ];
+        script = ''
+          python3 -B ${../../.github/ci}/test_ci.py
+          touch "$out"
+        '';
+      };
+      config.verificationRequirements = lib.mapAttrs (_: _: "portable") config.portableChecks;
       options.verificationRequirements = lib.mkOption {
         type = lib.types.attrsOf (
           lib.types.enum [

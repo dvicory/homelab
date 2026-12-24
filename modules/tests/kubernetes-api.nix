@@ -216,9 +216,6 @@
         export PYTHONPATH=${apiHelpers}
         ${python}/bin/python3 ${reporter}
         ${python}/bin/python3 -P -c 'import run; run.self_check()'
-        ${python}/bin/python3 ${../../.github/ci}/verify.py --self-test
-        ${python}/bin/python3 ${../../.github/ci}/evidence.py --self-test
-        ${python}/bin/python3 ${../../.github/ci}/nix_timing.py --self-test
         touch "$out"
       '';
       hostedNativeApplications = lib.mkAfter (

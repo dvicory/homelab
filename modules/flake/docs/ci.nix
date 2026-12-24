@@ -164,9 +164,10 @@ in
         or establish that upstream sources are still available.
         Nightly checks and VMs use only cache.nixos.org and never publish.
 
-        On PRs, Linux checks, outputs, VM resolution, Darwin preparation and
-        native application selection proceed independently. Each runtime worker
-        schedules its own misses as soon as it has checked its batch. The final
+        On PRs, each Linux platform builds fast checks and system outputs
+        together so deployment checks share the same Nix store. VM resolution,
+        Darwin preparation and native application selection run in parallel.
+        Each runtime worker dispatches its own misses. The final
         gate still requires every registered check, including signed cache hits.
         A heartbeat test can use a qualified Rewind driver on compatible hardware.
         Otherwise CI selects QEMU before execution. Failures are never retried
@@ -226,10 +227,12 @@ in
         reconciles build receipts, cross-platform input digests and the combined
         Kubernetes report against the declared image and server version.
 
+        Run `python3 -B .github/ci/test_ci.py` locally to exercise planning,
+        reuse and the final verifier without a GitHub runner or network access.
         In `.github/ci`, `evidence.py` selects independent runs. `plan_outputs.py`
-        resolves individual outputs and applications. `plan_runtime.py` schedules
-        runtime checks and compares the combined batches with the independent
-        inventory. `rewind.sh` selects or qualifies a driver. `nix_timing.py`
+        resolves outputs and records builds. Each [runtime lane](.github/workflows/runtime.yml)
+        uses `plan_runtime.py` to dispatch misses. Required CI compares the original
+        batches with the independent inventory. `rewind.sh` selects or qualifies a driver. `nix_timing.py`
         records build times and import-from-derivation inputs. `evaluation_inputs.sh`
         transfers unresolved Darwin recipes and sources from ARM Linux. A Mac
         evaluates them itself if the graph cannot be prepared, and builds misses.

@@ -1,0 +1,110 @@
+name: Runtime checks
+
+on:
+  workflow_call:
+    inputs:
+      lane: {type: number, required: true}
+      workers: {type: number, required: true}
+      digest: {type: string, required: true}
+      archive: {type: string, required: true}
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  resolve:
+    runs-on: ubuntu-24.04
+    env:
+      PROOF_DIGEST: ${{ inputs.digest }}
+      PROOF_ARCHIVE: ${{ inputs.archive }}
+    outputs:
+      matrix: ${{ steps.runtime.outputs.matrix }}
+      dispatch: ${{ steps.runtime.outputs.dispatch }}
+    steps:
+      - &checkout
+        name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download selected main executions
+        if: env.PROOF_DIGEST != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: ${{ env.PROOF_ARCHIVE }}
+          path: ${{ runner.temp }}/baseline
+      - name: Install Nix
+        uses: cachix/install-nix-action@448cde739abec1eaf0646249e3d25bb8d9bc7702 # v31.11.2
+        with:
+          github_access_token: ${{ github.token }}
+      - name: Configure shared public caches
+        env:
+          CACHIX_CACHE: ${{ vars.CACHIX_CACHE }}
+          R2_CACHE: ${{ vars.R2_CACHE }}
+        run: bash .github/ci/worker.sh
+      - name: Verify main receipts and signed substitutes
+        id: runtime
+        env:
+          LANE: ${{ inputs.lane }}
+          WORKERS: ${{ inputs.workers }}
+        run: python3 .github/ci/plan_runtime.py --resolve "$LANE" "$WORKERS"
+      - name: Save evaluated runtime batch
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: runtime-batch-${{ github.run_id }}-${{ inputs.lane }}
+          path: ${{ runner.temp }}/batch.json
+          overwrite: true
+          if-no-files-found: error
+
+  execute:
+    needs: resolve
+    if: needs.resolve.outputs.dispatch == 'true'
+    name: ${{ matrix.check }} (${{ matrix.system }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.resolve.outputs.matrix) }}
+    steps:
+      - *checkout
+      - name: Prepare compressed Nix storage
+        uses: wimpysworld/nothing-but-nix@b2574ec1cf1462bee0a34de0fb6ff11ad3c43cb2
+        with:
+          # Pool root and /mnt without deleting Docker, Incus or KVM tools.
+          hatchet-protocol: carve
+          witness-carnage: true
+      - name: Keep build scratch non-CoW
+        run: sudo chattr +C /nix/build
+      - name: Install Nix
+        uses: cachix/install-nix-action@448cde739abec1eaf0646249e3d25bb8d9bc7702 # v31.11.2
+        with:
+          extra_nix_config: |
+            build-dir = /nix/build
+            sandbox = relaxed
+          github_access_token: ${{ github.token }}
+      - name: Configure caches and builder capabilities
+        env:
+          CACHIX_CACHE: ${{ vars.CACHIX_CACHE }}
+          R2_CACHE: ${{ vars.R2_CACHE }}
+          REQUIRE_KVM: ${{ matrix.requirements.kvm || false }}
+          REQUIRE_UID_RANGE: ${{ matrix.requirements.uidRange || false }}
+          REQUIRE_CGROUPS: ${{ matrix.requirements.cgroups || false }}
+        run: bash .github/ci/worker.sh
+      - name: Select a qualified driver on this runner
+        if: matrix.vendors[0] != null
+        env:
+          VENDORS: ${{ toJSON(matrix.vendors) }}
+        run: bash .github/ci/rewind.sh select
+      - name: Build
+        env:
+          SYSTEM: ${{ matrix.system }}
+          GROUP: ${{ matrix.group }}
+          CHECK: ${{ matrix.check }}
+          FRESH_RUNTIME: ${{ matrix.fresh || false }}
+        run: python3 .github/ci/plan_outputs.py
+      - name: Upload successful build receipt
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-receipt-${{ matrix.system }}-${{ matrix.group }}-${{ matrix.artifact || 'group' }}-${{ github.run_id }}
+          overwrite: true
+          path: ${{ runner.temp }}/groups.json
+          if-no-files-found: error
