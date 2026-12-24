@@ -11,7 +11,7 @@ import sys
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
-from evidence import (DAY, HISTORY, REPO, failures, _proof, _select, _trusted,
+from evidence import (DAY, FORMAT, HISTORY, REPO, failures, _proof, _select, _trusted,
                       failed_runtime, lookup)
 from nix_timing import consume
 from plan_outputs import check_members, darwin_plan, declared, partition, record_builds, resolve_outputs
@@ -515,7 +515,7 @@ def test_evidence():
     declaration = identity | dict(artifact=artifact)
     native = declaration | dict(role='native', group='app', check='')
     prior = dict(artifact=artifact, application={'system': identity['system']})
-    proof = dict(run='123', attempt=1, source=run['head_sha'], event='push', plan={'x86_64-linux': {}},
+    proof = dict(format=FORMAT, run='123', attempt=1, source=run['head_sha'], event='push', plan={'x86_64-linux': {}},
                  results={'app': prior}, builds=[identity | dict(build=[artifact])])
 
     def packed(value):
@@ -527,6 +527,15 @@ def test_evidence():
 
     item, data = packed(proof)
     good = _proof(run, item, data)
+    for version in (None, 'incompatible'):
+        try:
+            _proof(run, *packed(proof | dict(format=version)))
+        except ValueError:
+            continue
+        raise AssertionError('accepted evidence from an incompatible verifier')
+    # A different main revision can supply exact outputs but not the base coverage plan.
+    other = _select([good], base, now)
+    assert not other[0]['plan'] and lookup(other, declaration)['reusedFrom'] == '123'
     inherited = proof | dict(builds=[proof['builds'][0] | dict(reusedFrom='99')])
     try:
         _proof(run, *packed(inherited))
@@ -551,7 +560,7 @@ def test_evidence():
         assert not lookup(proofs, declaration | change)
     assert not _select([good | dict(created=now - HISTORY)], base, now)
     assert _proof(run | dict(conclusion='failure'), item, data) is None
-    failure = dict(run='123', attempt=1, event='push', source=run['head_sha'], partial=True,
+    failure = dict(format=FORMAT, run='123', attempt=1, event='push', source=run['head_sha'], partial=True,
                    failed=[declaration, native], builds=[], results={}, plan={})
     failed = _proof(run | dict(conclusion='failure'), *packed(failure))
     assert lookup(_select([failed | dict(failed=[native]), good], base, now), declaration)

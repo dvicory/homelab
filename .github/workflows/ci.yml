@@ -944,20 +944,10 @@ jobs:
           else
             python3 .github/ci/verify.py "$RUNNER_TEMP"
           fi
-      - name: Bind independent observations to the main verifier
+      - name: Publish only compatible independent observations
         id: verified
         if: ${{ !cancelled() && steps.failures.outcome == 'success' }}
-        env:
-          FAILED: ${{ job.status == 'failure' }}
-        run: |
-          set -euo pipefail
-          tree=$(git rev-parse HEAD:.github)
-          python3 .github/ci/evidence.py --publish
-          test -s "$RUNNER_TEMP/proof.json" || exit 0
-          echo "name=ci-proof-$tree-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
-          if [[ "$FAILED" != true ]]; then
-            echo "pack=ci-pack-$tree" >> "$GITHUB_OUTPUT"
-          fi
+        run: python3 .github/ci/evidence.py --publish
       - name: Save independent observations for matching future PR inputs
         if: ${{ !cancelled() && steps.verified.outputs.name != '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -14,6 +14,16 @@ from zipfile import BadZipFile, ZipFile
 REPO = 'dvicory/homelab'
 DAY = 86400
 HISTORY = 90 * DAY
+# Bump when a prior verifier's observations are no longer safe to consume.
+# Job layout, documentation and dashboard changes do not change this contract.
+FORMAT = 'v1'
+
+
+def proof_name(attempt):
+    return f'ci-proof-{FORMAT}-{attempt}'
+
+
+PACK = f'ci-pack-{FORMAT}'
 
 
 def api(endpoint):
@@ -77,6 +87,8 @@ def _checked(item, data):
 def _proof(run, item, data, *, superseded=False):
     with _checked(item, data) as archive:
         proof = json.loads(archive.read('proof.json'))
+    if proof.get('format') != FORMAT:
+        raise ValueError('incompatible verification evidence')
     if (proof['run'], proof['source'], proof['event']) != (str(run['id']), run['head_sha'], run['event']):
         raise ValueError('wrong main proof origin')
     attempt = proof['attempt']
@@ -101,19 +113,19 @@ def _proof(run, item, data, *, superseded=False):
     return proof
 
 
-def _history(tree, now, pack=None):
+def _history(now, pack=None):
     # Join two paginated GitHub inventories, never a request per historical run.
     # A main-only pack saves round trips, not trust: recheck each original zip
     # against its own live artifact digest, run, attempt and source every time.
     since = datetime.fromtimestamp(now - HISTORY, timezone.utc).date()
     with ThreadPoolExecutor(max_workers=8) as pool:
-        originals = {1: pool.submit(_artifacts, f'ci-proof-{tree}-1')}
-        packs = pool.submit(_artifacts, f'ci-pack-{tree}')
+        originals = {1: pool.submit(_artifacts, proof_name(1))}
+        packs = pool.submit(_artifacts, PACK)
         runs = _pages(f'workflows/ci.yml/runs?branch=main&created=%3E%3D{since}', 'workflow_runs')
         runs = {r['id']: r for r in runs}
         # One inventory per attempt number, not one query per historical run.
         for attempt in range(2, max((r['run_attempt'] for r in runs.values()), default=0) + 1):
-            originals[attempt] = pool.submit(_artifacts, f'ci-proof-{tree}-{attempt}')
+            originals[attempt] = pool.submit(_artifacts, proof_name(attempt))
         items = {}
         trusted = {}
         for attempt, inventory in originals.items():
@@ -251,9 +263,13 @@ def publish(root):
         proof = dict(plan={}, builds=[], results={}, partial=True)
     else:
         return
-    proof.update(run=os.environ['GITHUB_RUN_ID'], attempt=int(os.environ['GITHUB_RUN_ATTEMPT']),
+    proof.update(format=FORMAT, run=os.environ['GITHUB_RUN_ID'], attempt=int(os.environ['GITHUB_RUN_ATTEMPT']),
                  source=os.environ['GITHUB_SHA'], event=os.environ['GITHUB_EVENT_NAME'], failed=failed)
     path.write_text(json.dumps(proof))
+    with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+        print('name=' + proof_name(proof['attempt']), file=output)
+        if not proof['partial']:
+            print('pack=' + PACK, file=output)
 
 
 if __name__ == '__main__':
@@ -263,15 +279,14 @@ if __name__ == '__main__':
         sys.exit()
     base = os.getenv('BASE')
     try:
-        tree = subprocess.check_output(['git', 'rev-parse', 'HEAD:.github'], text=True).strip()
         now = datetime.now(timezone.utc).timestamp()
         if sys.argv[1:] == ['--pack']:
             directory = root / 'history'
             directory.mkdir()
-            for _ in _history(tree, now, directory):
+            for _ in _history(now, directory):
                 pass
             sys.exit()
-        proofs = _select(_history(tree, now), base, now) if re.fullmatch('[0-9a-f]{40}', base or '') else []
+        proofs = _select(_history(now), base, now) if re.fullmatch('[0-9a-f]{40}', base or '') else []
     except (subprocess.CalledProcessError, KeyError, TypeError, ValueError, BadZipFile):
         print('Baseline unavailable; run all current checks.')
         proofs = []
