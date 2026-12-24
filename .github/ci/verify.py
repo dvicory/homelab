@@ -133,7 +133,7 @@ def account(plan, inventories, receipts, reports, artifacts, *, prior=None, reus
             declared = application | {"system": system}
             if name in reuse:
                 require(system == "x86_64-linux" and prior and
-                        matches(prior.get(name), declared, reuse[name]["artifact"], reuse[name]["runner"]),
+                        matches(prior.get(name), declared, platform["nativeArtifacts"][name], reuse[name]["runner"]),
                         "unbound prior native execution")
                 verified[name] = prior[name]
             else:
@@ -184,6 +184,8 @@ def account(plan, inventories, receipts, reports, artifacts, *, prior=None, reus
                 source[0].get(k) == receipt.get(k) for k in ("build", "checks", "binding")
             ), "missing or replaced main build evidence")
         if identity[0] == "native":
+            require(artifact == plan[identity[1]]["nativeArtifacts"][identity[2]],
+                    "native execution differs from the planned package")
             require(receipt["application"] == declared and receipt["checks"] == [], "omitted/replaced native execution")
             require(receipt["program"] == artifact["program"], "native program differs from its Nix declaration")
             require(any(receipt["program"].startswith(path + "/") for path in outputs.values()),
