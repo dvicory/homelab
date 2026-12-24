@@ -32,6 +32,11 @@ assert row['capacity'] == 1 and row['mac'] == 2 and row['feedback'] is None
 assert sum(p['seconds'] for p in row['path']) == row['elapsed'] == 340
 for phase, seconds in [('Capacity', 180), ('Retry wait', 90), ('Nix + build', 12), ('Queue', 18)]:
     assert sum(p['seconds'] for p in row['path'] if p['name'] == phase) == seconds
+timeout = gate | dict(conclusion='timed_out')
+recovered = measure(run, [timeout, last], 9, set())
+assert recovered['first'] == 'failure' and recovered['state'] == 'success'
+single = measure(run | dict(run_attempt=1, conclusion='timed_out'), [timeout], 9, set())
+assert single['first'] == single['state'] == 'failure'
 
 legacy = job(9, 'All required CI', 170, 177, 180, 'failure')
 old_path = measure(run, [linux, legacy, gate, carried, retry, last], 9, set())

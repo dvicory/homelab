@@ -154,14 +154,15 @@ def measure(run, jobs, number, capacity):
     gates = [next((j for j in group if j['name'] == GATE), None) for group in attempts]
     path = finish_path(created, attempts, capacity)
     elapsed = sum(p['seconds'] for p in path)
-    state = (gates[-1] or {}).get('conclusion', 'other')
-    first = (gates[0] or {}).get('conclusion', 'other')
+    def outcome(gate):
+        status = (gate or {}).get('conclusion', 'other')
+        return 'failure' if status == 'timed_out' else status
+
+    state, first = outcome(gates[-1]), outcome(gates[0])
     if run['conclusion'] == 'cancelled':
         state = 'cancelled'
         if len(attempts) == 1:
             first = 'cancelled'
-    if state == 'timed_out':
-        state = 'failure'
     retry = created + elapsed - stamp(gates[0]['completed_at']) if len(gates) > 1 and gates[0] else None
     return dict(id=run['id'], number=number, created=created, state=state, attempts=len(attempts),
                 first=first, elapsed=elapsed, feedback=feedback,

@@ -14,8 +14,16 @@ INVALID = (AttributeError, KeyError, TypeError, ValueError, RecursionError, Inde
 
 
 def _artifacts(api, rid):
-    items = api(f'actions/runs/{rid}/artifacts?per_page=100')['artifacts']
-    return {a['name']: a['id'] for a in items if not a['expired'] and 0 < a['size_in_bytes'] <= 262144}
+    items = {}
+    for page in range(1, 11):
+        result = api(f'actions/runs/{rid}/artifacts?per_page=100&page={page}')
+        items.update((a['id'], a) for a in result['artifacts'])
+        if len(items) == result['total_count']:
+            return {a['name']: aid for aid, a in items.items()
+                    if not a['expired'] and 0 < a['size_in_bytes'] <= 262144}
+        if not result['artifacts']:
+            break
+    raise ValueError(f'Incomplete artifact history for {rid}')
 
 
 def _read(api, aid, filename):
@@ -80,7 +88,7 @@ def _checks(api, rid, artifacts, expected, samples=None):
         for name in names:
             bundle, lines = _read(api, artifacts.get(name), 'groups.json')
             if samples is not None:
-                samples.extend((system, line) for line in lines)
+                samples.extend((system, row) for row in valid_samples(lines))
             if not bundle:
                 continue
             try:
@@ -166,10 +174,42 @@ def _workers(api, rid, artifacts, runtime, samples):
     sampled = 0
     for system, aid in workers[:32]:
         _, lines = _read(api, aid, 'groups.json')
+        lines = list(valid_samples(lines))
         if lines:
             samples.extend((system, line) for line in lines)
             sampled += 1
     return sampled, len(workers)
+
+
+def valid_samples(lines):
+    # Reject a malformed observation before adding any of its counts.
+    for line in lines:
+        try:
+            row = json.loads(line)
+            validate_sample(row)
+        except INVALID:
+            continue
+        yield row
+
+
+def validate_sample(row):
+    for field in ('built', 'substituted'):
+        if type(row[field]) is not int or not 0 <= row[field] <= 100000:
+            raise ValueError('invalid activity count')
+    for field, count in (('buildSeconds', row['built']), ('substitutionSeconds', row['substituted'])):
+        if type(row[field]) not in (float, int) or not 0 <= row[field] <= count * 21600:
+            raise ValueError('invalid activity seconds')
+    if not isinstance(row['drvs'], list) or len(row['drvs']) > row['built']:
+        raise ValueError('invalid build list')
+    for drv, duration in row['drvs']:
+        if not DRV.fullmatch(drv) or type(duration) not in (int, float) or not 0 <= duration <= 21600:
+            raise ValueError('invalid build activity')
+    if 'evaluation' in row:
+        elapsed, rss = row['evaluation'], row['memory']
+        if (type(elapsed) not in (int, float) or not 0 <= elapsed <= 21600
+                or type(rss) not in (int, float) or not 0 <= rss <= 1048576
+                or not isinstance(row.get('base', ''), str) or type(row.get('cold', False)) is not bool):
+            raise ValueError('invalid evaluation')
 
 
 def _activities(result, samples):
@@ -178,32 +218,17 @@ def _activities(result, samples):
     bases = set()
     cold = set()
     build_time = substitute_time = 0
-    for system, line in samples:
-        row = json.loads(line)
-        for field in ('built', 'substituted'):
-            if type(row[field]) is not int or not 0 <= row[field] <= 100000:
-                raise ValueError('invalid activity count')
+    for system, row in samples:
         built += row['built']
         substituted += row['substituted']
-        for field, count in (('buildSeconds', row['built']), ('substitutionSeconds', row['substituted'])):
-            if type(row[field]) not in (float, int) or not 0 <= row[field] <= count * 21600:
-                raise ValueError('invalid activity seconds')
         build_time += row['buildSeconds']
         substitute_time += row['substitutionSeconds']
-        if len(row['drvs']) > row['built']:
-            raise ValueError('invalid build list')
         for drv, duration in row['drvs']:
-            if not DRV.fullmatch(drv) or type(duration) not in (int, float) or not 0 <= duration <= 21600:
-                raise ValueError('invalid build activity')
             counts[drv] += 1
             seconds[drv] += duration
         if 'evaluation' in row:
-            elapsed, rss = row['evaluation'], row['memory']
-            if (type(elapsed) not in (int, float) or not 0 <= elapsed <= 21600
-                    or type(rss) not in (int, float) or not 0 <= rss <= 1048576):
-                raise ValueError('invalid evaluation')
-            evaluations[system] += elapsed
-            peaks[system] = max(peaks[system], rss)
+            evaluations[system] += row['evaluation']
+            peaks[system] = max(peaks[system], row['memory'])
             bases.add(row.get('base'))
             cold.add(row.get('cold'))
     result.update(built=built, substituted=substituted,
@@ -227,6 +252,7 @@ def collect(run, api):
     checks, reused = _checks(api, rid, artifacts, expected, samples)
     resolved = {}
     runtime = _runtime(api, rid, artifacts, vms.get('x86_64-linux'), resolved)
+    sampled, workers = _workers(api, rid, artifacts, vms, samples)
     if not (checks or runtime or samples):
         return None
     result = dict(workload='unknown', total=len(checks) or None, reused=reused, changed=None, invalidated=[],
@@ -235,13 +261,9 @@ def collect(run, api):
                   built=None, substituted=None, duplicates=None, expensive=[], platforms=[], runtime=runtime)
     base = run.get('base_sha')
     if samples:
-        sampled, workers = _workers(api, rid, artifacts, vms, samples)
-        try:
-            recorded = _activities(result, samples)
-            result.update(runtimeSampled=sampled, runtimeWorkers=workers)
-            base = base or recorded
-        except INVALID:
-            pass  # Invalid optional samples must not suppress independent receipts.
+        recorded = _activities(result, samples)
+        result.update(runtimeSampled=sampled, runtimeWorkers=workers)
+        base = base or recorded
     if not checks or not isinstance(base, str) or not re.fullmatch('[0-9a-f]{40}', base):
         return result
     checks = _complete(api, rid, artifacts, checks, vms, resolved)

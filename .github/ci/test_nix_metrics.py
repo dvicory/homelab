@@ -35,7 +35,9 @@ def test_nix_metrics():
         if path.startswith('actions/workflows/'):
             assert f'head_sha={base}' in path
             return dict(workflow_runs=[dict(id=2, head_sha=base, conclusion='success')])
-        return dict(artifacts=runs[int(path.split('/')[2])])
+        rows = runs[int(path.split('/')[2])]
+        offset = 100 * (int(path.rsplit('=', 1)[1]) - 1)
+        return dict(total_count=len(rows), artifacts=rows[offset:offset + 100])
 
     SYSTEMS = ('x86_64-linux', 'riscv64-linux', 'aarch64-darwin')
     plan = {}
@@ -93,9 +95,22 @@ def test_nix_metrics():
     files[7] = archive(**{'batch.json': batch})
     files[2] = archive(**{'groups.json': 'x' * 1048577})
     assert collect(dict(id=1), api)['workload'] == 'unknown'
-    files[1] = b'not an archive'
-    partial = collect(dict(id=1), api)
-    assert partial['total'] is None and partial['built'] is None and partial['runtime']['total'] == 3
+    for broken in (b'not an archive', archive(**{'groups.json': {}, 'nix.jsonl': {'built': 900}})):
+        files[1] = broken
+        partial = collect(dict(id=1), api)
+        assert partial['total'] is None and partial['runtime']['total'] == 3
+        assert partial['built'] == partial['runtimeSampled'] == partial['runtimeWorkers'] == 1
+        assert partial['buildSeconds'] == 1 and partial['duplicates'] == 0
+
+    runs[1][:0] = [dict(id=1000+i, expired=True) for i in range(100)]
+    assert collect(dict(id=1), api)['runtime']['total'] == 3
+    runs[1][0]['id'] = runs[1][1]['id']
+    try:
+        collect(dict(id=1), api)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('persisted a partial page of artifacts')
 
 
 if __name__ == '__main__':
