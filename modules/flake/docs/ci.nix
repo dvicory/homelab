@@ -131,8 +131,9 @@ in
         an exclusive disposable Docker daemon. Cleanup failure is a failure;
         scoped, skipped or mutated runs are not full acceptance.
         Kubernetes acceptance requires all three families on separate fixtures.
-        A family report alone is diagnostic. Omit `--family` from both local
-        commands to run and check the entire suite on one disposable cluster.
+        A family report alone is diagnostic. To run and check the entire suite
+        on one disposable cluster, use `.#verify-kubernetes-api` instead of the
+        family app and omit `--family` and its value from both local commands.
 
         ${nativeSections}
 
@@ -149,10 +150,13 @@ in
         runs are diagnostic: they do not replace a PR's final required status or
         publish helpers, even when every selected job passes.
 
-        A PR can reuse an exact Nix build from a successful first-attempt main
-        push or nightly run for up to 90 days. The workflow tree, platform,
-        derivation and outputs must match. CI checks each package, development
-        tool and configuration separately, even when one runner builds several.
+        A PR can reuse an exact Nix build from independent main or nightly
+        verification for up to 90 days. If GitHub never assigns a Mac, CI can
+        keep fully verified Linux results while the gate stays red. A successful
+        retry qualifies only if every earlier attempt was blocked solely by
+        unassigned Macs, not failed tests. The workflow tree, platform,
+        derivation and outputs must match. CI tracks fast checks, packages,
+        development tools and configurations individually, even in a batch.
         A newer recorded failure blocks the older result. Native acceptance
         also requires a result less than 24 hours old and matching arguments,
         image, kernel, Docker and checked reports. PRs and manual runs cannot
@@ -168,6 +172,10 @@ in
         Otherwise CI selects QEMU before execution. Failures are never retried
         with a different driver. To qualify without publishing, dispatch with
         `check=rewind-heartbeat` and `system=x86_64-linux`.
+
+        The monitoring credential scan runs once on x86 Linux over the same
+        manifests and documentation. The gate rejects different portable
+        commands or inputs. Unmarked checks still run on their native platforms.
 
         Each platform renders and
         validates its own manifests and schemas. Hosted Kyverno scenarios run
@@ -208,7 +216,8 @@ in
         hosts and clusters contribute obligations. For independently registered
         checks, removing the last obligation does not remove the check.
         Use `perSystem.verificationRequirements` for independent fleet guarantees.
-        The supported kinds are `fast`, `vm`, `container` and `native`.
+        Use `portable` only for a `perSystem.portableChecks` script over common
+        repository inputs. Use `fast`, `vm`, `container` or `native` otherwise.
 
         ## How the jobs fit together
 

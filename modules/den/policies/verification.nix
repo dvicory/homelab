@@ -39,6 +39,13 @@ let
                     }
                   )
                 // lib.optionalAttrs (scope == "clusters") {
+                  artifacts = lib.mkOption {
+                    type = lib.types.attrsOf (
+                      lib.types.uniq (lib.types.nonEmptyListOf (lib.types.strMatching "[a-z0-9][a-z0-9-]*"))
+                    );
+                    default = { };
+                    description = "Named sets of committed Nixidy applications supplied by this cluster's services.";
+                  };
                   clusterSuites = lib.mkOption {
                     type = lib.types.listOf lib.types.str;
                     default = [ ];
@@ -84,7 +91,7 @@ in
             lib.mapAttrsToList (name: check: {
               inherit cluster name check;
               label = "clusters.${cluster} / ${suite}";
-            }) config.legacyPackages.verificationSuites.${suite}.${cluster}
+            }) config.verificationSuites.${suite}.${cluster}
           ) (lib.unique owner.clusterSuites)
         ) (scopes.clusters or { })
       );
@@ -97,9 +104,17 @@ in
             if builtins.length entries == 1 then
               [ entries ]
             else
-              # Only the grouping key is context-free. Keep the original check below.
               builtins.attrValues (
-                builtins.groupBy (e: builtins.unsafeDiscardStringContext e.check.drvPath) entries
+                builtins.groupBy (
+                  e:
+                  builtins.unsafeDiscardStringContext (
+                    builtins.toJSON [
+                      e.check.drvPath
+                      e.check.verificationKind
+                      (e.check.executions or null)
+                    ]
+                  )
+                ) entries
               );
         in
         map (
@@ -109,29 +124,68 @@ in
           in
           {
             name =
-              lib.escapeURL first.name
-              + lib.optionalString (builtins.length groups > 1) "@${lib.escapeURL first.cluster}";
+              if first.check.verificationKind == "native" then
+                first.name + lib.optionalString (builtins.length groups > 1) "-${first.cluster}"
+              else
+                lib.escapeURL first.name
+                + lib.optionalString (builtins.length groups > 1) "@${lib.escapeURL first.cluster}";
             inherit (first) check;
             labels = map (e: e.label) group;
           }
         ) groups
       ) (builtins.attrValues (builtins.groupBy (e: e.name) selections));
+      suites = lib.partition (entry: entry.check.verificationKind == "native") selected;
+      # Multiple scenarios can share a local command without sharing a result.
+      runs = lib.concatMap (
+        entry:
+        map (execution: {
+          inherit (entry) check labels;
+          name = entry.name + lib.optionalString (execution ? scenario) "-${execution.scenario}";
+          registration =
+            removeAttrs execution [ "scenario" ]
+            // lib.optionalAttrs (execution ? scenario) {
+              app = entry.name;
+            };
+        }) entry.check.executions
+      ) suites.right;
+      requirements = suites.wrong ++ runs;
     in
     {
+      # legacyPackages has one definition per key. Merge the independently
+      # owned suites here and expose the registry once for local use.
+      options.verificationSuites = lib.mkOption {
+        type = lib.types.lazyAttrsOf (
+          lib.types.uniq (lib.types.lazyAttrsOf (lib.types.lazyAttrsOf lib.types.package))
+        );
+        default = { };
+      };
+      config.legacyPackages.verificationSuites = config.verificationSuites;
       options.verificationOwners = lib.mkOption {
         type = lib.types.attrsOf (lib.types.listOf lib.types.str);
         default = { };
       };
-      config.checks = lib.mkMerge (map (e: { ${e.name} = e.check; }) selected);
+      config.checks = lib.mkMerge (map (e: { ${e.name} = e.check; }) suites.wrong);
+      config.packages = lib.mkMerge (map (e: { ${e.name} = e.check; }) suites.right);
+      config.apps = lib.mkMerge (
+        map (e: {
+          ${e.name} = {
+            type = "app";
+            program = lib.getExe e.check;
+          };
+        }) suites.right
+      );
+      config.hostedNativeApplications = lib.mkBefore (
+        map (run: run.registration // { inherit (run) name; }) runs
+      );
       config.verificationRequirements = lib.mkMerge (
         lib.concatMap (owner: owner.requirements) owners
-        ++ map (e: { ${e.name} = e.check.verificationKind; }) selected
+        ++ map (e: { ${e.name} = e.check.verificationKind; }) requirements
       );
       config.verificationOwners = lib.mkMerge (
         map (
           owner: lib.genAttrs (lib.concatMap builtins.attrNames owner.requirements) (_: [ owner.label ])
         ) owners
-        ++ map (e: { ${e.name} = e.labels; }) selected
+        ++ map (e: { ${e.name} = e.labels; }) requirements
       );
     };
 }

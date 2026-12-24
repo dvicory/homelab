@@ -30,8 +30,6 @@ from pathlib import Path
 
 import yaml
 
-ROOT = Path(__file__).resolve().parents[2]
-MANIFESTS = ROOT / "generated/manifests/prod-home"
 LDAP_PROVIDER = "Jellyfin.Plugin.LDAP_Auth.LdapAuthenticationProviderPlugin"
 DEFAULT_PROVIDER = "Jellyfin.Server.Implementations.Users.DefaultAuthenticationProvider"
 JELLYFIN_HOST = "jellyfin.jellyfin.svc.cluster.local"
@@ -54,8 +52,15 @@ def run(*args, check=True, timeout=900, input=None):
     return result
 
 
-def manifest(group, name):
-    return yaml.safe_load((MANIFESTS / group / name).read_text())
+def resources(root):
+    objects = {}
+    for path in root.glob("*/*.yaml"):
+        for obj in yaml.safe_load_all(path.read_text()):
+            key = obj["kind"], obj["metadata"]["name"]
+            if key in objects:
+                raise ValueError(f"ambiguous household input {key}")
+            objects[key] = obj
+    return objects
 
 
 def container(pod, name, init=False):
@@ -200,6 +205,7 @@ def jellyfin_headers(token=None):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--domain", required=True)
+    parser.add_argument("--manifests", type=Path, required=True)
     parser.add_argument("--work-dir", type=Path, default=Path("/root/household"))
     args = parser.parse_args()
     domain = args.domain
@@ -207,21 +213,22 @@ def main():
     base = ",".join("dc=" + part for part in domain.split("."))
 
     # Everything below comes from the committed manifests.
-    kanidm_pod = manifest("identity", "Deployment-kanidm.yaml")["spec"]["template"]["spec"]
+    inputs = resources(args.manifests)
+    kanidm_pod = inputs["Deployment", "kanidm"]["spec"]["template"]["spec"]
     config_mount, = (mount for mount in container(kanidm_pod, "kanidm")["volumeMounts"]
                      if mount["mountPath"] in container(kanidm_pod, "kanidm")["args"])
     config_volume, = (volume for volume in kanidm_pod["volumes"] if volume["name"] == config_mount["name"])
-    config_map = manifest("identity", f"ConfigMap-{config_volume['configMap']['name']}.yaml")
+    config_map = inputs["ConfigMap", config_volume["configMap"]["name"]]
     kanidm_config = config_map["data"][config_mount["subPath"]]
-    kanidm_service = manifest("identity", "Service-kanidm.yaml")["spec"]
-    provision_data = manifest("identity", "ConfigMap-kanidm-provision.yaml")["data"]
-    provision_job = container(manifest("identity", "Job-kanidm-provision.yaml")["spec"]["template"]["spec"], "provision")
-    jellyfin_pod = manifest("jellyfin", "Deployment-jellyfin.yaml")["spec"]["template"]["spec"]
+    kanidm_service = inputs["Service", "kanidm"]["spec"]
+    provision_data = inputs["ConfigMap", "kanidm-provision"]["data"]
+    provision_job = container(inputs["Job", "kanidm-provision"]["spec"]["template"]["spec"], "provision")
+    jellyfin_pod = inputs["Deployment", "jellyfin"]["spec"]["template"]["spec"]
     provisioner = container(jellyfin_pod, "provision", init=True)
     local_admin = next(item["value"] for item in provisioner["env"] if item["name"] == "JELLYFIN_ADMINISTRATOR")
-    jellarr_data = manifest("jellyfin-configuration", "ConfigMap-jellarr-configuration.yaml")["data"]
-    jellarr_pod = manifest("jellyfin-configuration", "Job-jellyfin-configuration.yaml")["spec"]["template"]["spec"]
-    seerr_image = container(manifest("seerr", "StatefulSet-seerr.yaml")["spec"]["template"]["spec"], "main")["image"]
+    jellarr_data = inputs["ConfigMap", "jellarr-configuration"]["data"]
+    jellarr_pod = inputs["Job", "jellyfin-configuration"]["spec"]["template"]["spec"]
+    seerr_image = container(inputs["StatefulSet", "seerr"]["spec"]["template"]["spec"], "main")["image"]
     ldaps = next(port for port in kanidm_service["ports"] if port["name"] == "ldaps")
     listen = tomllib.loads(kanidm_config)["ldapbindaddress"]
     require(listen.endswith(f":{ldaps['port']}"), "Kanidm listens for LDAPS on its Service port", listen)

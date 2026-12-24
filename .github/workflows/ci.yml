@@ -290,7 +290,7 @@ jobs:
         id: failed-inputs
         name: Record failed declarations, never setup or queue failures
         if: >-
-          failure() && github.run_attempt == '1' &&
+          failure() &&
           (github.event_name == 'push' || github.event_name == 'schedule') &&
           (steps.execute.outcome == 'failure' || (github.job == 'native-applications' && steps.execute.outcome == 'success'))
         run: |
@@ -302,7 +302,7 @@ jobs:
         if: failure() && steps.failed-inputs.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: ci-failure-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}
+          name: ci-failure-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/failed.json
           if-no-files-found: ignore
           retention-days: 90
@@ -330,10 +330,13 @@ jobs:
           jq -n --slurpfile build "$RUNNER_TEMP/build.json" \
             '{role: "bootstrap", system: "aarch64-linux", group: "darwinLinuxBuilder", check: "", build: $build[0], checks: []}' \
             > "$RUNNER_TEMP/ci-receipt.json"
+      # One temporary slot per worker, including partial reruns. Archived
+      # failures and independent proofs stay immutable and attempt-specific.
       - name: Save Darwin decisions and bootstrap receipt
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ci-receipt-bootstrap-${{ github.run_id }}
+          overwrite: true
           path: |
             ${{ runner.temp }}/groups.json
             ${{ runner.temp }}/ci-receipt.json
@@ -475,12 +478,6 @@ jobs:
           if [[ "$GROUP" != checks && "$GROUP" != runtime ]]; then
             exec python3 .github/ci/plan_outputs.py
           fi
-          if [ -n "$CHECK" ]; then
-            check_attr=$(jq -rn --arg check "$CHECK" '$check | @json')
-            artifact_attr="checks.$check_attr"
-          else
-            artifact_attr="groups.$GROUP"
-          fi
           build_args=(--keep-going)
           if [ "$GROUP" = runtime ]; then
             # One runtime suite on this runner, never competing test heaps.
@@ -500,7 +497,7 @@ jobs:
                 python3 .github/ci/plan_runtime.py --inventory > "$RUNNER_TEMP/runtime-inventory.json"
               fi
               nix eval --json ".#hostedCiArtifacts.$SYSTEM" \
-                --apply 'p: { inventory = { inherit (p.inventory) fast unsupported; }; artifact = p.groups.checks; }' \
+                --apply 'p: { inventory = { inherit (p.inventory) fast unsupported; }; inherit (p) fast; }' \
                 > "$RUNNER_TEMP/check-projection.json"
               if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
                 jq --slurpfile runtime "$RUNNER_TEMP/runtime-inventory.json" '
@@ -511,16 +508,18 @@ jobs:
               fi
             else
               python3 .github/ci/nix_timing.py nix eval --json ".#hostedCiArtifacts.$SYSTEM" \
-                --apply 'p: { inherit (p) inventory; artifact = p.groups.checks; }' \
+                --apply 'p: { inherit (p) inventory fast; }' \
                 > "$RUNNER_TEMP/check-projection.json"
             fi
             jq -c .inventory "$RUNNER_TEMP/check-projection.json" > "$RUNNER_TEMP/check-inventory.json"
-            jq -c .artifact "$RUNNER_TEMP/check-projection.json" > "$RUNNER_TEMP/artifact.json"
             cat "$RUNNER_TEMP/check-inventory.json"
-          elif [ -n "${REWIND_VENDOR:-}" ]; then
+            exec python3 .github/ci/plan_outputs.py
+          fi
+          check_attr=$(jq -rn --arg check "$CHECK" '$check | @json')
+          if [ -n "${REWIND_VENDOR:-}" ]; then
             nix eval --json ".#hostedRewind.$REWIND_VENDOR.tests.$check_attr" > "$RUNNER_TEMP/artifact.json"
           else
-            nix eval --json ".#hostedCiArtifacts.$SYSTEM.$artifact_attr" > "$RUNNER_TEMP/artifact.json"
+            nix eval --json ".#hostedCiArtifacts.$SYSTEM.checks.$check_attr" > "$RUNNER_TEMP/artifact.json"
           fi
           jq -n --arg system "$SYSTEM" --arg group "$GROUP" --arg check "$CHECK" \
             --slurpfile artifact "$RUNNER_TEMP/artifact.json" \
@@ -540,6 +539,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: check-inventory-${{ matrix.system }}-${{ matrix.artifact || matrix.group }}-${{ github.run_id }}
+          overwrite: true
           path: |
             ${{ runner.temp }}/check-inventory.json
             ${{ runner.temp }}/evaluation-paths
@@ -554,27 +554,19 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -s "$RUNNER_TEMP/ci-receipt.json" || -s "$RUNNER_TEMP/groups.json" ]]; then exit 0; fi
-          bindings='{}'
-          if [ "$GROUP" = checks ] && [ -z "$CHECK" ]; then
-            python3 .github/ci/verify.py --record-checks "$RUNNER_TEMP" "$SYSTEM"
-            bindings=$(cat "$RUNNER_TEMP/bindings.json")
-          elif [ -n "$CHECK" ]; then
-            jq --arg name "$CHECK" '[{name: $name, drvPath: .[0].drvPath}]' "$RUNNER_TEMP/build.json" > "$RUNNER_TEMP/executed-checks.json"
-          else
-            printf '[]\n' > "$RUNNER_TEMP/executed-checks.json"
-          fi
           jq -n --arg system "$SYSTEM" --arg group "$GROUP" --arg check "$CHECK" \
-            --argjson bindings "$bindings" --arg vendor "${REWIND_VENDOR:-}" \
+            --arg vendor "${REWIND_VENDOR:-}" \
             --argjson fresh "$FRESH_RUNTIME" \
-            --slurpfile build "$RUNNER_TEMP/build.json" --slurpfile checks "$RUNNER_TEMP/executed-checks.json" \
+            --slurpfile build "$RUNNER_TEMP/build.json" \
             '{role: "build", system: $system, group: $group, check: $check, build: $build[0],
-              checks: $checks[0], bindings: $bindings, vendor: $vendor, fresh: $fresh}' \
+              checks: [{name: $check, drvPath: $build[0][0].drvPath}], vendor: $vendor, fresh: $fresh}' \
             > "$RUNNER_TEMP/ci-receipt.json"
 
       - name: Upload successful build receipt
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ci-receipt-${{ matrix.system }}-${{ matrix.group }}-${{ matrix.artifact || 'group' }}-${{ github.run_id }}
+          overwrite: true
           path: |
             ${{ runner.temp }}/ci-receipt.json
             ${{ runner.temp }}/ci-artifact.json
@@ -668,6 +660,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: ci-receipt-${{ github.job }}-${{ runner.arch }}-${{ github.run_id }}
+          overwrite: true
           path: ${{ runner.temp }}/groups.json
           if-no-files-found: error
 
@@ -1058,6 +1051,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-${{ matrix.system }}-${{ matrix.name }}-${{ github.run_id }}
+          overwrite: true
           path: ${{ runner.temp }}/native-evidence
           if-no-files-found: error
 
@@ -1080,12 +1074,17 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ci-receipt-native-${{ matrix.system }}-${{ matrix.name }}-${{ github.run_id }}
+          overwrite: true
           path: |
             ${{ runner.temp }}/ci-receipt.json
             ${{ runner.temp }}/ci-artifact.json
           if-no-files-found: error
 
   required-ci:
+    permissions:
+      actions: read
+      checks: read
+      contents: read
     # Even a skipped manual job must never satisfy branch protection.
     name: ${{ github.event_name == 'workflow_dispatch' && 'Manual CI (diagnostic only)' || github.event_name == 'schedule' && 'Nightly independent CI' || 'Required CI' }}
     needs:
@@ -1180,33 +1179,75 @@ jobs:
           PYTHONPATH: modules/tests/_kubernetes-api
         run: python3 .github/ci/verify.py "$RUNNER_TEMP"
       - name: Check out verifier after independent executor failure
-        if: &failed-main failure() && !cancelled() && github.repository == 'dvicory/homelab' && (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && github.sha == github.workflow_sha && github.run_attempt == '1'
+        id: failure-checkout
+        if: &failed-main failure() && !cancelled() && github.repository == 'dvicory/homelab' && (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && github.sha == github.workflow_sha
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Collect only observed failures, never queued work
+        id: failure-download
         if: *failed-main
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          pattern: ci-failure-*-${{ github.run_id }}
+          pattern: ci-failure-*-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/failures
       - name: Record failed recipes without granting successful receipts
+        id: failure-record
         if: *failed-main
         run: python3 .github/ci/evidence.py --failures
-      - name: Bind independent observations to the main verifier
-        id: verified
-        if: ${{ !cancelled() && github.repository == 'dvicory/homelab' && (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && github.sha == github.workflow_sha && github.run_attempt == '1' }}
+      - name: Confirm only unassigned Macs prevented independent verification
+        id: capacity
+        if: >-
+          !cancelled() &&
+          ((failure() && github.run_attempt == '1' &&
+            steps.failure-checkout.outcome == 'success' &&
+            steps.failure-download.outcome == 'success' &&
+            steps.failure-record.outcome == 'success') ||
+           (success() && github.run_attempt != '1')) &&
+          github.repository == 'dvicory/homelab' && (github.event_name == 'push' || github.event_name == 'schedule') &&
+          github.ref == 'refs/heads/main' && github.sha == github.workflow_sha
+        continue-on-error: true
         env:
-          FAILED: ${{ job.status == 'failure' }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/ci/evidence.py --capacity
+      - name: Account for independent Linux work without passing the gate
+        id: linux
+        if: failure() && github.run_attempt == '1' && steps.capacity.outcome == 'success' && steps.capacity.outputs.eligible == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+          TOPOLOGY: ${{ needs.plan.outputs.topology }}
+          PYTHONPATH: modules/tests/_kubernetes-api
         run: |
           set -euo pipefail
-          if [[ "$FAILED" == true ]]; then
+          test ! -e "$RUNNER_TEMP/failure.json"
+          gh run download "$RUN_ID" -n "required-check-inventory-$RUN_ID" -D "$RUNNER_TEMP/required-plan"
+          gh run download "$RUN_ID" -p "check-inventory-*-checks-$RUN_ID" -D "$RUNNER_TEMP/required-inventories"
+          gh run download "$RUN_ID" -p "ci-receipt-*-$RUN_ID" -D "$RUNNER_TEMP/required-receipts"
+          gh run download "$RUN_ID" -p "native-*-$RUN_ID" -D "$RUNNER_TEMP/required-native"
+          python3 .github/ci/verify.py "$RUNNER_TEMP" --linux-only
+      - name: Bind independent observations to the main verifier
+        id: verified
+        if: >-
+          !cancelled() && github.repository == 'dvicory/homelab' &&
+          (github.event_name == 'push' || github.event_name == 'schedule') &&
+          github.ref == 'refs/heads/main' && github.sha == github.workflow_sha &&
+          (failure() || github.run_attempt == '1' ||
+           (steps.capacity.outcome == 'success' && steps.capacity.outputs.eligible == 'true'))
+        env:
+          FAILED: ${{ job.status == 'failure' }}
+          LINUX_ONLY: ${{ steps.linux.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          tree=$(git rev-parse HEAD:.github)
+          if [[ "$FAILED" == true && "$LINUX_ONLY" != true ]]; then
             test -s "$RUNNER_TEMP/failure.json" || exit 0
             mv "$RUNNER_TEMP/failure.json" "$RUNNER_TEMP/proof.json"
           fi
-          tree=$(git rev-parse HEAD:.github)
-          echo "name=ci-proof-$tree" >> "$GITHUB_OUTPUT"
-          echo "pack=ci-pack-$tree" >> "$GITHUB_OUTPUT"
+          echo "name=ci-proof-$tree-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          if [[ "$FAILED" != true ]]; then
+            echo "pack=ci-pack-$tree" >> "$GITHUB_OUTPUT"
+          fi
       - name: Save independent observations for matching future PR inputs
         if: ${{ !cancelled() && steps.verified.outputs.name != '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

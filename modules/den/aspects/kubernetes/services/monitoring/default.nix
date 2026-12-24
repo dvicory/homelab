@@ -59,7 +59,7 @@ in
     all.monitoring-contracts = "fast";
     all.monitoring-rules = "fast";
     all.monitoring-alertmanager = "fast";
-    all.monitoring-secret-scan = "fast";
+    all.monitoring-secret-scan = "portable";
     x86_64-linux.monitoring-k3s-runtime = "vm";
     x86_64-linux.monitoring-grafana-runtime = "vm";
     x86_64-linux.monitoring-heartbeat-ingestion-stop = "vm";

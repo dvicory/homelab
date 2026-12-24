@@ -40,13 +40,53 @@ def _timestamp(value):
     return date.timestamp()
 
 
+def _capacity_only(jobs, run, attempt, gate, unassigned):
+    """Only the gate and never-started Mac jobs may be outstanding."""
+    gates = []
+    missed = False
+    for job in jobs:
+        if job['run_id'] != run or job['run_attempt'] != attempt:
+            return False
+        if job['name'] == gate:
+            gates.append(job)
+        elif job['conclusion'] not in ('success', 'skipped'):
+            if not (job['conclusion'] == 'cancelled' and job['name'].endswith(' (aarch64-darwin)')
+                    and job['runner_id'] == 0 and job['runner_name'] == '' and job['steps'] == []
+                    and unassigned(job['id'])):
+                return False
+            missed = True
+    if not missed or len(gates) != 1:
+        return False
+    check = gates[0]
+    return ((check['status'] == 'in_progress' or check['conclusion'] == 'failure')
+            and [s['name'] for s in check['steps'] if s['conclusion'] == 'failure']
+            == ['Require full successful executor roles'])
+
+
+def _capacity(attempts):
+    run = int(os.environ['GITHUB_RUN_ID'])
+    gate = 'Required CI' if os.environ['GITHUB_EVENT_NAME'] == 'push' else 'Nightly independent CI'
+
+    def unassigned(job):
+        notes = subprocess.check_output(['gh', 'api', f'repos/{REPO}/check-runs/{job}/annotations'])
+        return any(n['annotation_level'] == 'failure' and
+                   n['message'] == 'The job was not acquired by Runner of type hosted even after multiple attempts'
+                   for n in json.loads(notes))
+
+    for attempt in attempts:
+        jobs = _pages(f'runs/{run}/attempts/{attempt}/jobs?', 'jobs')
+        if not _capacity_only(jobs, run, attempt, gate, unassigned):
+            return False
+    return True
+
+
 def _trusted(run, now):
     try:
         return (type(run['id']) is int and re.fullmatch('[0-9a-f]{40}', run['head_sha'])
                 and run['event'] in ('push', 'schedule') and run['head_branch'] == 'main'
                 and run['path'] == '.github/workflows/ci.yml'
                 and run['repository']['full_name'] == REPO and run['head_repository']['full_name'] == REPO
-                and type(run['run_attempt']) is int and run['run_attempt'] == 1
+                and type(run['run_attempt']) is int and run['run_attempt'] > 0
                 and run['status'] == 'completed' and run['conclusion'] in ('success', 'failure')
                 and 0 <= now - _timestamp(run['created_at']) < HISTORY)
     except (AttributeError, KeyError, TypeError, ValueError):
@@ -74,23 +114,36 @@ def _checked(item, data):
     return ZipFile(BytesIO(data))
 
 
-def _proof(run, item, data):
+def _proof(run, item, data, *, superseded=False):
     with _checked(item, data) as archive:
         proof = json.loads(archive.read('proof.json'))
     if (proof['run'], proof['source'], proof['event']) != (str(run['id']), run['head_sha'], run['event']):
         raise ValueError('wrong main proof origin')
-    if run['conclusion'] == 'failure':
+    attempt = proof['attempt']
+    if type(attempt) is not int or attempt != run['run_attempt']:
+        raise ValueError('invalid proof attempt')
+    # Superseded attempts may invalidate other evidence, never authorize reuse.
+    if superseded and 'failed' not in proof:
+        return None
+    if proof.get('linuxOnly'):
+        if (attempt != 1 or run['conclusion'] != 'failure' or 'failed' in proof
+                or any(r['role'] != 'build' or not r['system'].endswith('-linux') for r in proof['builds'])
+                or any(not r['application']['system'].endswith('-linux') for r in proof['results'].values())):
+            raise ValueError('invalid partial proof')
+    elif run['conclusion'] == 'failure':
         # Release or qualification can fail after Required CI wrote a
         # success. That run supplies neither a pass nor a failed recipe.
         if 'failed' not in proof:
             return None
         if not isinstance(proof['failed'], list) or not proof['failed']:
             raise ValueError('missing failed declarations')
-    elif ('failed' in proof or not isinstance(proof['plan'], dict) or not proof['plan']
+    if 'failed' not in proof and (not isinstance(proof['plan'], dict) or not proof['plan']
           or not isinstance(proof['results'], dict) or not isinstance(proof['builds'], list)
           or any(r['role'] not in ('build', 'bootstrap') or r.get('reusedFrom') is not None
                  or len(r['build']) != 1 for r in proof['builds'])):
         raise ValueError('invalid independent proof')
+    if 'failed' in proof and run['conclusion'] != 'failure':
+        raise ValueError('failure does not match attempt')
     proof['created'] = _timestamp(run['created_at'])
     return proof
 
@@ -101,34 +154,46 @@ def _history(tree, now, pack=None):
     # against its own live artifact digest, run, attempt and source every time.
     since = datetime.fromtimestamp(now - HISTORY, timezone.utc).date()
     with ThreadPoolExecutor(max_workers=8) as pool:
-        originals = pool.submit(_artifacts, f'ci-proof-{tree}')
+        originals = {1: pool.submit(_artifacts, f'ci-proof-{tree}-1')}
         packs = pool.submit(_artifacts, f'ci-pack-{tree}')
         runs = _pages(f'workflows/ci.yml/runs?branch=main&created=%3E%3D{since}', 'workflow_runs')
         runs = {r['id']: r for r in runs}
-        items = originals.result()
-        for rid in items.keys() & runs.keys():
-            if runs[rid]['run_attempt'] != 1:
-                # Rerunning must neither qualify a success nor erase a failure.
-                first = json.loads(api(f'runs/{rid}/attempts/1'))
-                if first['id'] == rid and first['conclusion'] == 'failure':
-                    runs[rid] = first
-        trusted = {rid: r for rid, r in runs.items() if _trusted(r, now)}
+        # One inventory per attempt number, not one query per historical run.
+        for attempt in range(2, max((r['run_attempt'] for r in runs.values()), default=0) + 1):
+            originals[attempt] = pool.submit(_artifacts, f'ci-proof-{tree}-{attempt}')
+        items = {}
+        trusted = {}
+        for attempt, inventory in originals.items():
+            for rid, item in inventory.result().items():
+                if rid not in runs or attempt > runs[rid]['run_attempt']:
+                    continue
+                run = runs[rid]
+                if attempt < run['run_attempt']:
+                    run = json.loads(api(f'runs/{rid}/attempts/{attempt}'))
+                    if run['id'] != rid or run['head_sha'] != runs[rid]['head_sha']:
+                        raise ValueError('wrong attempt origin')
+                    # The attempts API dates the retry, not the original run.
+                    run['created_at'] = runs[rid]['created_at']
+                if run['run_attempt'] == attempt and _trusted(run, now):
+                    items[rid, attempt] = item
+                    trusted[rid, attempt] = run
         caches = [item for rid, item in packs.result().items()
-                  if rid in trusted and trusted[rid]['conclusion'] == 'success']
+                  if rid in runs and _trusted(runs[rid], now) and runs[rid]['conclusion'] == 'success']
         cached = {}
         if caches:
             latest = max(caches, key=lambda item: item['id'])
             with _checked(latest, _archive(latest)) as archive:
-                for rid in items.keys() & trusted.keys():
-                    filename = f"{items[rid]['id']}.zip"
+                for key, item in items.items():
+                    filename = f"{item['id']}.zip"
                     if filename in archive.NameToInfo:
-                        cached[rid] = archive.read(filename)
-        pending = {rid: pool.submit(_archive, items[rid]) for rid in (items.keys() & trusted.keys()) - cached.keys()}
+                        cached[key] = archive.read(filename)
+        pending = {key: pool.submit(_archive, item) for key, item in items.items() if key not in cached}
         # Publication order, not base preference, resolves conflicting observations.
-        for rid in sorted(items.keys() & trusted.keys(), key=lambda i: items[i]['id'], reverse=True):
-            item = items[rid]
-            data = cached.pop(rid) if rid in cached else pending.pop(rid).result()
-            proof = _proof(trusted[rid], item, data)
+        for key in sorted(items, key=lambda i: items[i]['id'], reverse=True):
+            item = items[key]
+            data = cached.pop(key) if key in cached else pending.pop(key).result()
+            rid, attempt = key
+            proof = _proof(trusted[key], item, data, superseded=attempt != runs[rid]['run_attempt'])
             if proof is None:
                 continue
             if pack is not None:
@@ -226,7 +291,8 @@ def _failures(root):
     for path in (root / 'failures').glob('*/failed.json'):
         failed.extend(json.loads(path.read_bytes()))
     if failed:
-        proof = dict(run=os.environ['GITHUB_RUN_ID'], source=os.environ['GITHUB_SHA'],
+        proof = dict(run=os.environ['GITHUB_RUN_ID'], attempt=int(os.environ['GITHUB_RUN_ATTEMPT']),
+                     source=os.environ['GITHUB_SHA'],
                      event=os.environ['GITHUB_EVENT_NAME'], failed=failed)
         (root / 'failure.json').write_text(json.dumps(proof))
 
@@ -239,7 +305,7 @@ def _self_test():
                created_at='2026-01-01T23:00:00Z')
     base = 'b' * 40
     assert _trusted(run, now) and _trusted(run | dict(event='schedule'), now)
-    for change in (dict(event='pull_request'), dict(head_branch='topic'), dict(run_attempt=2),
+    for change in (dict(event='pull_request'), dict(head_branch='topic'), dict(run_attempt=0),
                    dict(head_repository=None), dict(conclusion='cancelled'), dict(path='other.yml'),
                    dict(status='queued'), dict(created_at='2026-01-02T00:00:01Z')):
         assert not _trusted(run | change, now)
@@ -249,7 +315,7 @@ def _self_test():
     declaration = identity | dict(artifact=artifact)
     native = declaration | dict(role='native', group='app', check='')
     prior = dict(artifact=artifact, application={'system': identity['system']})
-    proof = dict(run='123', source=run['head_sha'], event='push', plan={'x86_64-linux': {}},
+    proof = dict(run='123', attempt=1, source=run['head_sha'], event='push', plan={'x86_64-linux': {}},
                  results={'app': prior}, builds=[identity | dict(build=[artifact])])
 
     def packed(value):
@@ -285,7 +351,7 @@ def _self_test():
         assert not lookup(proofs, declaration | change)
     assert not _select([good | dict(created=now - HISTORY)], base, now)
     assert _proof(run | dict(conclusion='failure'), item, data) is None
-    failure = dict(run='123', event='push', source=run['head_sha'], failed=[declaration, native])
+    failure = dict(run='123', attempt=1, event='push', source=run['head_sha'], failed=[declaration, native])
     failed = _proof(run | dict(conclusion='failure'), *packed(failure))
     assert lookup(_select([failed | dict(failed=[native]), good], base, now), declaration)
     assert not _select([failed, good], base, now)
@@ -295,6 +361,42 @@ def _self_test():
     bad = failed | dict(failed=[vm])
     assert failed_runtime(_select([bad, passed], base, now), vm)
     assert not failed_runtime(_select([passed, bad], base, now), vm)
+    missed = dict(run_id=123, run_attempt=1, id=4, name='checks (aarch64-darwin)', runner_id=0,
+                  runner_name='', steps=[], conclusion='cancelled')
+    gate = missed | dict(name='Required CI', status='completed', conclusion='failure',
+                         steps=[dict(name='Require full successful executor roles', conclusion='failure')])
+    def capacity(*jobs, confirmed=True):
+        return _capacity_only([gate, *jobs], 123, 1, gate['name'], lambda _: confirmed)
+    assert capacity(missed) and not capacity(missed, confirmed=False) and not capacity()
+    active = gate | dict(status='in_progress', conclusion=None)
+    assert _capacity_only([missed, active], 123, 1, gate['name'], lambda _: True)
+    extra = active | dict(steps=active['steps'] + [dict(name='Download failures', conclusion='failure')])
+    assert not _capacity_only([missed, extra], 123, 1, gate['name'], lambda _: True)
+    for change in (dict(steps=[{}]), dict(runner_id=12), dict(conclusion='failure'),
+                   dict(run_attempt=2), dict(name='checks (x86_64-linux)')):
+        assert not capacity(missed, missed | change)
+    partial = proof | dict(linuxOnly=True)
+    red = run | dict(conclusion='failure')
+    assert lookup([_proof(red, *packed(partial))], declaration)
+    retry = run | dict(run_attempt=2)
+    assert _proof(red, *packed(partial), superseded=True) is None
+    first = _proof(red, *packed(failure), superseded=True)
+    second = _proof(red | dict(run_attempt=2), *packed(failure | dict(attempt=2, failed=[vm])))
+    history = _select([second, first, good, passed], base, now)
+    assert failed_runtime(history, vm) and not lookup(history, declaration)
+    try:
+        _proof(retry, *packed(partial))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('proof assigned to another attempt')
+    assert _proof(retry, *packed(proof | dict(attempt=2)))['builds'] == proof['builds']
+    for row in (dict(system='aarch64-darwin'), dict(role='bootstrap')):
+        try:
+            _proof(red, *packed(partial | dict(builds=[proof['builds'][0] | row])))
+        except ValueError:
+            continue
+        raise AssertionError('non-Linux evidence in a partial result')
     print('Main proof origin, age limits, failure precedence and exact build identity controls passed.')
 
 
@@ -303,6 +405,13 @@ if __name__ == '__main__':
         _self_test()
         sys.exit()
     root = Path(os.environ['RUNNER_TEMP'])
+    if sys.argv[1:] == ['--capacity']:
+        current = int(os.environ['GITHUB_RUN_ATTEMPT'])
+        attempts = [1] if current == 1 else range(1, current)
+        if _capacity(attempts):
+            with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+                print('eligible=true', file=output)
+        sys.exit()
     if sys.argv[1:] == ['--failures']:
         _failures(root)
         sys.exit()

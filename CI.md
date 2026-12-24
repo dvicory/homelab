@@ -89,8 +89,29 @@ hosted executor uses. Run them only on their named native platform with
 an exclusive disposable Docker daemon. Cleanup failure is a failure;
 scoped, skipped or mutated runs are not full acceptance.
 Kubernetes acceptance requires all three families on separate fixtures.
-A family report alone is diagnostic. Omit `--family` from both local
-commands to run and check the entire suite on one disposable cluster.
+A family report alone is diagnostic. To run and check the entire suite
+on one disposable cluster, use `.#verify-kubernetes-api` instead of the
+family app and omit `--family` and its value from both local commands.
+
+### `household-sign-in-runtime` on `x86_64-linux`
+
+Executor requirements: `docker`, `ownedStorage`, `root`.
+The disposable executor must resolve `id.bzfx.net` to
+`127.0.0.1`; the application does not edit host resolution.
+Use an exclusive disposable runner with owned Docker and scratch storage,
+never a shared daemon or a production host. Prefer the hosted executor,
+which prepares this storage, over running the command on a workstation.
+
+
+```sh
+nix run .#household-sign-in-runtime --
+```
+
+To use the hosted executor for a reviewed ref instead:
+
+```sh
+gh workflow run ci.yml --ref "$REF" -f system=x86_64-linux -f check=household-sign-in-runtime
+```
 
 ### `media-live-acceptance-configuration` on `x86_64-linux`
 
@@ -152,26 +173,6 @@ To use the hosted executor for a reviewed ref instead:
 gh workflow run ci.yml --ref "$REF" -f system=x86_64-linux -f check=media-live-acceptance-recovery
 ```
 
-### `household-sign-in-runtime` on `x86_64-linux`
-
-Executor requirements: `docker`, `ownedStorage`, `root`.
-The disposable executor must resolve `id.bzfx.net` to
-`127.0.0.1`; the application does not edit host resolution.
-Use an exclusive disposable runner with owned Docker and scratch storage,
-never a shared daemon or a production host. Prefer the hosted executor,
-which prepares this storage, over running the command on a workstation.
-
-
-```sh
-nix run .#household-sign-in-runtime --
-```
-
-To use the hosted executor for a reviewed ref instead:
-
-```sh
-gh workflow run ci.yml --ref "$REF" -f system=x86_64-linux -f check=household-sign-in-runtime
-```
-
 ### `verify-kubernetes-api-argo` on `x86_64-linux`
 
 Executor requirements: `docker`.
@@ -181,8 +182,8 @@ or raw logs.
 
 
 ```sh
-nix run .#verify-kubernetes-api -- --docker-context default --family argo --report kubernetes-api-result.json
-nix run .#verify-kubernetes-api -- --check-report kubernetes-api-result.json --family argo
+nix run .#verify-kubernetes-api-argo -- --docker-context default --family argo --report kubernetes-api-result.json
+nix run .#verify-kubernetes-api-argo -- --check-report kubernetes-api-result.json --family argo
 ```
 
 To use the hosted executor for a reviewed ref instead:
@@ -200,8 +201,8 @@ or raw logs.
 
 
 ```sh
-nix run .#verify-kubernetes-api -- --docker-context default --family gateway --report kubernetes-api-result.json
-nix run .#verify-kubernetes-api -- --check-report kubernetes-api-result.json --family gateway
+nix run .#verify-kubernetes-api-gateway -- --docker-context default --family gateway --report kubernetes-api-result.json
+nix run .#verify-kubernetes-api-gateway -- --check-report kubernetes-api-result.json --family gateway
 ```
 
 To use the hosted executor for a reviewed ref instead:
@@ -219,8 +220,8 @@ or raw logs.
 
 
 ```sh
-nix run .#verify-kubernetes-api -- --docker-context default --family secret --report kubernetes-api-result.json
-nix run .#verify-kubernetes-api -- --check-report kubernetes-api-result.json --family secret
+nix run .#verify-kubernetes-api-secret -- --docker-context default --family secret --report kubernetes-api-result.json
+nix run .#verify-kubernetes-api-secret -- --check-report kubernetes-api-result.json --family secret
 ```
 
 To use the hosted executor for a reviewed ref instead:
@@ -243,10 +244,13 @@ Set `check` and `system` only to diagnose a selected registration. Manual
 runs are diagnostic: they do not replace a PR's final required status or
 publish helpers, even when every selected job passes.
 
-A PR can reuse an exact Nix build from a successful first-attempt main
-push or nightly run for up to 90 days. The workflow tree, platform,
-derivation and outputs must match. CI checks each package, development
-tool and configuration separately, even when one runner builds several.
+A PR can reuse an exact Nix build from independent main or nightly
+verification for up to 90 days. If GitHub never assigns a Mac, CI can
+keep fully verified Linux results while the gate stays red. A successful
+retry qualifies only if every earlier attempt was blocked solely by
+unassigned Macs, not failed tests. The workflow tree, platform,
+derivation and outputs must match. CI tracks fast checks, packages,
+development tools and configurations individually, even in a batch.
 A newer recorded failure blocks the older result. Native acceptance
 also requires a result less than 24 hours old and matching arguments,
 image, kernel, Docker and checked reports. PRs and manual runs cannot
@@ -262,6 +266,10 @@ A heartbeat test can use a qualified Rewind driver on compatible hardware.
 Otherwise CI selects QEMU before execution. Failures are never retried
 with a different driver. To qualify without publishing, dispatch with
 `check=rewind-heartbeat` and `system=x86_64-linux`.
+
+The monitoring credential scan runs once on x86 Linux over the same
+manifests and documentation. The gate rejects different portable
+commands or inputs. Unmarked checks still run on their native platforms.
 
 Each platform renders and
 validates its own manifests and schemas. Hosted Kyverno scenarios run
@@ -302,7 +310,8 @@ for broader scope. `nix eval --json .#verification` shows how selected
 hosts and clusters contribute obligations. For independently registered
 checks, removing the last obligation does not remove the check.
 Use `perSystem.verificationRequirements` for independent fleet guarantees.
-The supported kinds are `fast`, `vm`, `container` and `native`.
+Use `portable` only for a `perSystem.portableChecks` script over common
+repository inputs. Use `fast`, `vm`, `container` or `native` otherwise.
 
 ## How the jobs fit together
 

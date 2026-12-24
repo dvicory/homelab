@@ -19,6 +19,7 @@ let
     builtins.getAttr key computeResources.retainedPaths;
 in
 {
+  den.aspects.kubernetes.services.seerr.verification.artifacts.seerr = [ "seerr" ];
   den.aspects.kubernetes.services.seerr.settings.integration = lib.mkOption {
     type = lib.types.attrs;
     readOnly = true;

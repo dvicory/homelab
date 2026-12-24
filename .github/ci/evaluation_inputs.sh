@@ -33,7 +33,7 @@ if [[ $1 == import ]]; then
   jq -er '.paths[]' "$work/batch.json" |
     nix copy --stdin --from "file://$work/graph" --option require-sigs true
   if [[ $GROUP == checks ]]; then
-    jq -e '{artifact: .members.checks[""], inventory}' "$work/batch.json" > "$RUNNER_TEMP/check-projection.json"
+    jq -e '{fast: .members.checks, inventory}' "$work/batch.json" > "$RUNNER_TEMP/check-projection.json"
   else
     jq -e .members "$work/batch.json" > "$RUNNER_TEMP/output-projection.json"
   fi

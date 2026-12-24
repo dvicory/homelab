@@ -9,7 +9,7 @@ from urllib.parse import quote
 
 from evidence import load, lookup
 from plan_runtime import nix
-from verify import matches, runners
+from verify import matches, runners, shared_checks
 
 X86 = 'x86_64-linux'
 DARWIN = 'aarch64-darwin'
@@ -31,21 +31,37 @@ def declared(system, categories):
 
 
 def resolve_outputs(declarations, proofs):
-    bundle = dict(receipts=[], artifacts=[], inventories={})
+    bundle = dict(receipts=[], artifacts=declarations, inventories={})
     misses = []
     for declaration in declarations:
         receipt = lookup(proofs, declaration)
         if receipt:
             bundle['receipts'].append(receipt)
-            bundle['artifacts'].append(declaration)
         else:
             misses.append(declaration)
     return bundle, misses
 
 
+def record_builds(bundle, misses, results, bindings):
+    for d in misses:
+        result = results[d['artifact']['drvPath']]
+        receipt = {k: d[k] for k in ('system', 'role', 'group', 'check')}
+        receipt.update(build=[result], checks=[])
+        if d['group'] == 'checks':
+            receipt['checks'] = [dict(name=d['check'], drvPath=result['drvPath'])]
+            if d['check'] in bindings:
+                receipt['binding'] = Path(result['outputs']['out']).read_text().strip()
+        bundle['receipts'].append(receipt)
+
+
 def build_outputs(root, system, batch=None):
     projection = root / 'output-projection.json'
-    if projection.exists():
+    bindings = ()
+    if batch == 'checks':
+        graph = json.loads((root / 'check-projection.json').read_bytes())
+        declarations = declared(system, {'checks': graph['fast']})
+        bindings = set(shared_checks(graph['inventory']).values())
+    elif projection.exists():
         categories = json.loads(projection.read_bytes())
         declarations = declared(system, categories)
     else:
@@ -60,7 +76,7 @@ def build_outputs(root, system, batch=None):
         # failed. Bound concurrency and keep one exit status per derivation.
         with ThreadPoolExecutor(max_workers=2) as pool:
             jobs = {
-                path: pool.submit(nix, 'build', '--json', '--max-jobs', '1',
+                path: pool.submit(nix, 'build', '-L', '--json', '--max-jobs', '1',
                                   '--out-link', str(root / f'result-{i}'), path + '^*')
                 for i, path in enumerate(paths)
             }
@@ -75,11 +91,7 @@ def build_outputs(root, system, batch=None):
                 raise ValueError('Nix returned a different derivation')
             results[path] = result
         (root / 'build.json').write_text(json.dumps(list(results.values())))
-        for d in misses:
-            result = results[d['artifact']['drvPath']]
-            bundle['artifacts'].append(d)
-            bundle['receipts'].append({k: d[k] for k in ('system', 'role', 'group', 'check')}
-                                      | dict(build=[result], checks=[]))
+        record_builds(bundle, misses, results, bindings)
     (root / 'groups.json').write_text(json.dumps(bundle))
 
 
@@ -127,15 +139,15 @@ def darwin(root):
     queries = ['p: { inherit (p) source outputs; }']
     if os.environ['GITHUB_EVENT_NAME'] == 'pull_request':
         groups['checks'] = None
-        queries.append('p: { inherit (p) inventory source; checks = p.groups.checks; }')
+        queries.append('p: { inherit (p) inventory source fast; }')
     for expr in queries:
         try:
             graph.update(nix('eval', '--json', '--max-jobs', '0', '--builders', '', target, '--apply', expr))
         except subprocess.CalledProcessError:
             print('Unresolved Darwin outputs will be evaluated on macOS.', file=sys.stderr)
     groups.update(graph.get('outputs', {}))
-    if 'checks' in graph:
-        groups['checks'] = {'checks': {'': graph['checks']}}
+    if 'fast' in graph:
+        groups['checks'] = {'checks': graph['fast']}
     builder = dict(system='aarch64-linux', role='bootstrap', group='darwinLinuxBuilder', check='',
                    artifact=topology['builder'])
     bundle, rows, transfer = darwin_plan(groups, graph, builder, proofs)

@@ -335,7 +335,6 @@ let
     };
   };
   helper = pkgs.writeShellScriptBin "gateway-case" (builtins.readFile ./case.sh);
-  manifests = ../../../.. + "/generated/manifests/prod-home";
 in
 {
   images = [
@@ -367,9 +366,9 @@ in
       helper
       pkgs.coreutils
     ];
-    retained = "${manifests}/gateway-retained";
-    crds = "${manifests}/gateway-crds";
-    controller = "${manifests}/gateway-controller";
+    retained = ../../../../generated/manifests/prod-home/gateway-retained;
+    crds = ../../../../generated/manifests/prod-home/gateway-crds;
+    controller = ../../../../generated/manifests/prod-home/gateway-controller;
     direct = toString (list "native-gateway-direct" (entranceObjects fixtureCluster));
     trusted = toString (list "native-gateway-trusted" (entranceObjects trustedCluster));
     identity = toString (list "native-gateway-identity" identityObjects);
