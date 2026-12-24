@@ -65,34 +65,41 @@
                 ]
               ) hostConfig.networking.nftables.tables
             );
-        fixture = pkgs.writeText "prod-home-replacement-fixture.json" (
-          builtins.toJSON {
-            inherit
-              descriptor
-              nftables
-              bridgeAddress
-              ;
-            jellyfinAdministrator = cluster.settings.kubernetes.services.jellyfin.administrator;
-            preseedCommand = hostConfig.systemd.services.incus-preseed.serviceConfig.ExecStart;
-            preseedPath = lib.makeBinPath hostConfig.systemd.services.incus-preseed.path;
-            mediaPool = {
-              path = mediaPoolPath;
-              # A subtree branch (a disk's pool/) lives below its mount point.
-              branches = map (branch: {
-                inherit (branch) path;
-                mount = if (branch.mountPoint or null) == null then branch.path else branch.mountPoint;
-              }) mediaPoolBranches;
-              start = mediaPoolUnit.serviceConfig.ExecStart;
-              stop = mediaPoolUnit.serviceConfig.ExecStop;
-            };
-            mediaRootScript = hostConfig.systemd.services.media-namespace.script;
-            stateMarkerScript = hostConfig.systemd.services.compute-state-marker.script;
-            secretStageScript = hostConfig.systemd.services.compute-stage-secrets.script;
-            secretStagePath = lib.makeBinPath hostConfig.systemd.services.compute-stage-secrets.path;
-            acceleratorSourceCheck =
-              hostConfig.systemd.services.compute-accelerator-source.serviceConfig.ExecStart;
-          }
-        );
+        fixtureFor =
+          family:
+          pkgs.writeText "prod-home-replacement-fixture.json" (
+            builtins.toJSON (
+              {
+                inherit
+                  descriptor
+                  nftables
+                  bridgeAddress
+                  ;
+                jellyfinAdministrator = cluster.settings.kubernetes.services.jellyfin.administrator;
+                preseedCommand = hostConfig.systemd.services.incus-preseed.serviceConfig.ExecStart;
+                preseedPath = lib.makeBinPath hostConfig.systemd.services.incus-preseed.path;
+                mediaPool = {
+                  path = mediaPoolPath;
+                  # A subtree branch (a disk's pool/) lives below its mount point.
+                  branches = map (branch: {
+                    inherit (branch) path;
+                    mount = if (branch.mountPoint or null) == null then branch.path else branch.mountPoint;
+                  }) mediaPoolBranches;
+                  start = mediaPoolUnit.serviceConfig.ExecStart;
+                  stop = mediaPoolUnit.serviceConfig.ExecStop;
+                };
+                mediaRootScript = hostConfig.systemd.services.media-namespace.script;
+                stateMarkerScript = hostConfig.systemd.services.compute-state-marker.script;
+                secretStageScript = hostConfig.systemd.services.compute-stage-secrets.script;
+                secretStagePath = lib.makeBinPath hostConfig.systemd.services.compute-stage-secrets.path;
+              }
+              // lib.optionalAttrs (family == "consumer-resilience") {
+                inherit accelerationCheck;
+                acceleratorSourceCheck =
+                  hostConfig.systemd.services.compute-accelerator-source.serviceConfig.ExecStart;
+              }
+            )
+          );
         scenario = ./prod-home-replacement.py;
         smoke = ./jellyfin_smoke.py;
         # The fixture media is built by Nix so the acceptance never depends on
@@ -245,6 +252,7 @@
         mkTest =
           family:
           let
+            fixture = fixtureFor family;
             guestBundle =
               if family == "replacement" then helperGuestBundle else guest.config.system.build.computeBundle;
           in
@@ -428,9 +436,9 @@
               fixture_host.succeed(f"echo 'Replacement serial output ready' > {console}")
               fixture_host.wait_for_console_text("Replacement serial output ready", timeout=10)
               fixture_host.copy_from_host("${scenario}", "/tmp/prod-home-replacement.py")
+              fixture_host.copy_from_host("${./compute_fixture.py}", "/tmp/compute_fixture.py")
               fixture_host.copy_from_host("${smoke}", "/tmp/jellyfin_smoke.py")
               fixture_host.copy_from_host("${fixtureMedia}", "/tmp/recovery.mkv")
-              fixture_host.copy_from_host("${accelerationCheck}", "/tmp/jellyfin-acceleration-check.sh")
               # The driver streams the VM console while execute waits for exit.
               (status, _) = fixture_host.execute(
                   "python3 -u /tmp/prod-home-replacement.py"
@@ -441,7 +449,6 @@
                   " --seed ${testSeed}"
                   " --smoke /tmp/jellyfin_smoke.py"
                   " --fixture-media /tmp/recovery.mkv"
-                  " --acceleration-check /tmp/jellyfin-acceleration-check.sh"
                   " --bootstrap-host ${bootstrapHost}/bin/household-bootstrap-host"
                   " --helper ${computeGuest}/bin/compute-guest"
                   ${lib.optionalString (family == "replacement") ''
@@ -473,18 +480,19 @@
               nativeBuildInputs = [ pkgs.python3 ];
             }
             ''
-              python3 ${./prod-home-registry-check.py} ${./prod-home-replacement.py}
+              ln -s ${./compute_fixture.py} compute_fixture.py
+              PYTHONPATH="$PWD" python3 ${./prod-home-registry-check.py} ${scenario}
               touch "$out"
             '';
         # Only replacement starts from the frozen 1.35 guest.
         legacyPackages.prod-home-replacement-test = replacementTest // {
           inherit
-            fixture
             testRepo
             testSeed
             baselineBundle
             replacementVersions
             ;
+          fixture = fixtureFor "replacement";
           guestBundle = helperGuestBundle;
         };
         legacyPackages.prod-home-consumer-resilience-test = consumerTest;

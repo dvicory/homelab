@@ -45,7 +45,6 @@ from __future__ import annotations
 
 import argparse
 import base64
-from contextlib import contextmanager
 import copy
 import fcntl
 import grp
@@ -57,7 +56,6 @@ import os
 from pathlib import Path
 import platform
 import re
-import secrets
 import select
 import shlex
 import shutil
@@ -69,14 +67,26 @@ import subprocess
 import sys
 import tempfile
 import time
-import tomllib
 import urllib.parse
+
+from compute_fixture import (
+    COMMAND_TIMEOUT,
+    ComputeGuest,
+    ScenarioError,
+    check,
+    completed,
+    fixture_secret_value,
+    instance_query,
+    phase,
+    query_incus,
+    run,
+    stage_identity,
+    wait_for,
+)
 
 
 TEST_HOSTNAME = "lima-homelab-compute-check"
 SUPPORTED_ARCHITECTURES = {"x86_64", "aarch64"}
-COMMAND_TIMEOUT = 180
-WAIT_TIMEOUT = 240
 
 STOCK_RUNTIME_IMAGE = "docker.io/jellyfin/jellyfin:12.1"
 STOCK_RUNTIME_DIGEST = "sha256:78d3ea1207d1322471fcac39a614f004f2ccf7e878f95ab2977d752f07e4dd7e"
@@ -105,68 +115,13 @@ GPU_RENDER_GID = 506
 CHARACTER_NODE = f"character special file {GPU_RENDER_GID} 660"
 
 
-class ScenarioError(RuntimeError):
-    """A failed runtime assertion or an unavailable disposable prerequisite."""
-
-
 class RegistryPullError(ScenarioError):
     """An online bootstrap refusal classified from native registry diagnostics."""
-
-
-def completed(*command: str, timeout: int = COMMAND_TIMEOUT, input: str | None = None) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        command,
-        input=input,
-        text=True,
-        capture_output=True,
-        timeout=timeout,
-        check=False,
-    )
-
-
-def run(*command: str, timeout: int = COMMAND_TIMEOUT, input: str | None = None) -> str:
-    result = completed(*command, timeout=timeout, input=input)
-    if result.returncode:
-        details = (result.stderr or result.stdout).strip()
-        raise ScenarioError(f"{shlex.join(command)} failed ({result.returncode}): {details}")
-    return result.stdout.strip()
 
 
 def warn_on_failure(action: str, result: subprocess.CompletedProcess[str]) -> None:
     if result.returncode:
         print(f"WARN: {action}: {(result.stderr or result.stdout).strip()}", file=sys.stderr)
-
-
-def check(condition: bool, message: str) -> None:
-    if not condition:
-        raise AssertionError(message)
-    print(f"PASS: {message}", flush=True)
-
-
-def wait_for(label: str, predicate, timeout: int = WAIT_TIMEOUT):
-    print(f"WAIT: {label} (timeout: {timeout}s)", flush=True)
-    deadline = time.monotonic() + timeout
-    last_error: Exception | None = None
-    while time.monotonic() < deadline:
-        try:
-            value = predicate()
-            if value:
-                return value
-        except (OSError, ScenarioError, AssertionError, KeyError, IndexError, json.JSONDecodeError) as error:
-            last_error = error
-        time.sleep(2)
-    suffix = f": {last_error}" if last_error else ""
-    raise ScenarioError(f"timed out waiting for {label}{suffix}")
-
-
-@contextmanager
-def phase(name: str):
-    started = time.monotonic()
-    print(f"PHASE start: {name}", flush=True)
-    try:
-        yield
-    finally:
-        print(f"PHASE elapsed: {name}: {time.monotonic() - started:.2f}s", flush=True)
 
 
 def quote_path(path: str) -> str:
@@ -177,16 +132,6 @@ def json_copy(value):
     return copy.deepcopy(value)
 
 
-def fixture_secret_value(entry: dict) -> bytes:
-    """Return disposable values with the formats Argo validates."""
-    target = (entry["namespace"], entry["name"], entry["key"])
-    if target == ("argocd", "argocd-secret", "admin.password"):
-        return b"$2a$10$7lKraD.Az3/wo2XdoQ4YU.kAeUWu0bC7khAuqmskfCXKg3fRDSKGa"
-    if target == ("argocd", "argocd-secret", "admin.passwordMtime"):
-        return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()).encode()
-    if target == ("argocd", "argocd-secret", "server.secretkey"):
-        return secrets.token_urlsafe(32).encode()
-    return secrets.token_urlsafe(32).encode()
 
 def assert_secret_absent(values: dict[str, bytes], *payloads: bytes | str, context: str) -> None:
     forbidden = tuple(values.values()) + tuple(base64.b64encode(value) for value in values.values())
@@ -220,32 +165,6 @@ def ensure_absolute_paths(descriptor: dict) -> None:
 
 
 
-def instance_query(project: str, name: str) -> dict | None:
-    instances = query_incus("/1.0/instances?recursion=1", project=project)
-    return next((instance for instance in instances if instance["name"] == name), None)
-
-
-def query_incus(path: str, project: str | None = None):
-    parsed = urllib.parse.urlsplit(path)
-    parts = parsed.path.strip("/").split("/")
-    named = len(parts) >= 3
-    if project is not None:
-        projects = json.loads(run("incus", "--force-local", "query", "/1.0/projects?recursion=1"))
-        if not any(item["name"] == project for item in projects):
-            return None if named else []
-    params = dict(urllib.parse.parse_qsl(parsed.query))
-    if project is not None:
-        params["project"] = project
-    if len(parts) > 3:
-        return json.loads(run("incus", "--force-local", "query", parsed.path + "?" + urllib.parse.urlencode(params)))
-    params["recursion"] = "1"
-    collection = "/" + "/".join(parts[:2])
-    items = json.loads(run("incus", "--force-local", "query", collection + "?" + urllib.parse.urlencode(params)))
-    if named:
-        return next((item for item in items if item["name"] == urllib.parse.unquote(parts[2])), None)
-    return items
-
-
 def yaml_config_map(name: str, value: str) -> str:
     return "\n".join(
         [
@@ -261,14 +180,12 @@ def yaml_config_map(name: str, value: str) -> str:
     )
 
 
-class Runtime:
+class Runtime(ComputeGuest):
     def __init__(self, descriptor: dict, spec_path: Path, helper: Path, bundle: Path):
-        self.descriptor = descriptor
+        super().__init__(descriptor)
         self.spec_path = spec_path
         self.helper = helper
         self.bundle = bundle
-        self.project = descriptor["project"]
-        self.instance = descriptor["instance"]
         self.media_path = Path(descriptor["devices"]["media"]["source"]) / "data"
         self.media_branches: list[Path] = []
         self.media_unit = ""
@@ -279,65 +196,6 @@ class Runtime:
         self.created_instance = False
         self.forward_proc: subprocess.Popen | None = None
         self.git_origin: GitOrigin | None = None
-
-    def incus(self, *args: str, timeout: int = COMMAND_TIMEOUT, input: str | None = None) -> str:
-        return run("incus", "--force-local", "--project", self.project, *args, timeout=timeout, input=input)
-
-    def guest(self, *args: str, timeout: int = COMMAND_TIMEOUT, user: int | None = None, check_result: bool = True) -> str:
-        command = ["incus", "--force-local", "--project", self.project, "exec", self.instance]
-        if user is not None:
-            command.extend(["--user", str(user), "--group", str(user)])
-        command.extend(["--mode=non-interactive", "--", *args])
-        result = completed(*command, timeout=timeout)
-        if check_result and result.returncode:
-            details = (result.stderr or result.stdout).strip()
-            raise ScenarioError(f"{shlex.join(command)} failed ({result.returncode}): {details}")
-        return result.stdout.strip()
-
-    def kubectl(self, *args: str, namespace: str | None = None, timeout: int = COMMAND_TIMEOUT) -> str:
-        command = ["k3s", "kubectl"]
-        if namespace:
-            command.extend(["-n", namespace])
-        command.extend(args)
-        return self.guest(*command, timeout=timeout)
-
-    def kubectl_json(self, *args: str, namespace: str | None = None):
-        return json.loads(self.kubectl(*args, namespace=namespace))
-
-    def check_nested_overlay(self) -> None:
-        mapping = [tuple(map(int, row.split())) for row in self.guest("cat", "/proc/self/uid_map").splitlines()]
-        check(mapping == [(0, self.descriptor["idmapBase"], self.descriptor["idmapSize"])],
-              "K3s remains in the declared unprivileged user namespace")
-        config = tomllib.loads(self.guest("cat", "/var/lib/rancher/k3s/agent/etc/containerd/config.toml"))
-        check(config["plugins"]["io.containerd.cri.v1.images"]["snapshotter"] == "overlayfs",
-              "the live CRI configuration uses overlayfs, not a storage fallback")
-        self.guest("sh", "-ec", '''
-            probe=$(mktemp -d /var/lib/rancher/k3s/agent/containerd/overlay-userns-check.XXXXXX)
-            trap 'umount "$probe/merged" 2>/dev/null || :; rm -rf "$probe"' EXIT
-            mkdir "$probe/lower1" "$probe/lower2" "$probe/upper" "$probe/work" "$probe/merged"
-            printf retained-layer > "$probe/lower1/value"
-            mount -t overlay overlay -o "userxattr,lowerdir=$probe/lower2:$probe/lower1,upperdir=$probe/upper,workdir=$probe/work" "$probe/merged"
-            test "$(cat "$probe/merged/value")" = retained-layer
-            printf writable-layer > "$probe/merged/value"
-            test "$(cat "$probe/upper/value")" = writable-layer
-            test "$(cat "$probe/lower1/value")" = retained-layer
-            umount "$probe/merged"
-        ''')
-
-        self.check_rootfs()
-
-    def check_rootfs(self) -> dict:
-        def rootfs_stats():
-            summary = self.kubectl_json("get", "--request-timeout=10s", "--raw",
-                                        f"/api/v1/nodes/{self.instance}/proxy/stats/summary")
-            filesystem = summary["node"]["fs"]
-            return filesystem if filesystem.get("capacityBytes", 0) > 0 else None
-
-        filesystem = wait_for("positive kubelet root filesystem statistics", rootfs_stats, timeout=60)
-        check(0 < filesystem["availableBytes"] <= filesystem["capacityBytes"]
-              and filesystem.get("inodes", 0) > 0,
-              "kubelet reports real usable rootfs capacity and inodes inside the unprivileged guest")
-        return filesystem
 
     def metrics_ready(self) -> bool:
         metrics = self.kubectl_json("get", "--raw", f"/apis/metrics.k8s.io/v1beta1/nodes/{self.instance}")
@@ -605,13 +463,6 @@ class Runtime:
                 assert_secret_absent(values, json.dumps(container), context=f"{name} args/env")
         logs = self.kubectl("logs", "job/jellyfin-configuration", "-c", "bootstrap", "--tail=200", namespace="jellyfin")
         assert_secret_absent(values, logs, context="Jellarr bootstrap logs")
-
-    def node_ready(self) -> bool:
-        nodes = self.kubectl_json("get", "nodes", "-o", "json").get("items", [])
-        return bool(nodes) and all(
-            any(condition.get("type") == "Ready" and condition.get("status") == "True" for condition in node.get("status", {}).get("conditions", []))
-            for node in nodes
-        )
 
     def unrelated_ready(self) -> bool:
         pods = self.kubectl_json("get", "pods", "-l", "k8s-app=kube-dns", "-o", "json", namespace="kube-system")
@@ -1082,20 +933,6 @@ def clear_directory(path: Path) -> None:
             shutil.rmtree(child)
         else:
             child.unlink()
-
-
-def stage_identity(descriptor: dict, identity: Path) -> str:
-    private = identity / "ssh_host_ed25519_key"
-    run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(private), timeout=60)
-    public = (identity / "ssh_host_ed25519_key.pub").read_text().strip()
-    os.chown(identity, descriptor["idmapBase"], descriptor["idmapBase"])
-    os.chmod(identity, 0o700)
-    os.chown(private, descriptor["idmapBase"], descriptor["idmapBase"])
-    os.chmod(private, 0o400)
-    os.chown(identity / "ssh_host_ed25519_key.pub", descriptor["idmapBase"], descriptor["idmapBase"])
-    os.chmod(identity / "ssh_host_ed25519_key.pub", 0o444)
-    descriptor["publicKey"] = public
-    return public
 
 
 def verify_private_endpoints(runtime: Runtime) -> None:
@@ -2216,7 +2053,8 @@ def run_scenario(args: argparse.Namespace) -> None:
             smoke.set_played(base, token, user_id, item_id, True)
             check(smoke.is_played(base, token, user_id, item_id), "Jellyfin records meaningful playback state")
             if args.scenario == "consumer-resilience":
-                verify_accelerator(runtime, kubeconfig, workspace, smoke, base, token, args.acceleration_check, fixture["acceleratorSourceCheck"])
+                verify_accelerator(runtime, kubeconfig, workspace, smoke, base, token,
+                                   Path(fixture["accelerationCheck"]), fixture["acceleratorSourceCheck"])
             marker = Path(descriptor["retainedPaths"]["jellyfin-config"]["path"]) / ".compute-recovery-marker"
             runtime.kubectl("exec", "deployment/jellyfin", "--",
                             "sh", "-ec", "printf 'retained-state\\n' > /config/.compute-recovery-marker",
@@ -2636,7 +2474,6 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--seed", required=True, type=Path, help="bootstrap seed tree; the shipped wrapper is pointed at it")
     result.add_argument("--smoke", required=True, type=Path, help="Jellyfin application smoke helper")
     result.add_argument("--fixture-media", required=True, type=Path, help="Nix-built media fixture placed in the Jellyfin library")
-    result.add_argument("--acceleration-check", required=True, type=Path, help="docs/operations/jellyfin-acceleration-check.sh")
     result.add_argument("--bootstrap-host", required=True, type=Path, help="shipped household-bootstrap-host executable")
     result.add_argument("--helper", type=Path, default=Path("/run/current-system/sw/bin/compute-guest"), help="generic compute lifecycle executable")
     result.add_argument("--helper-image-b", type=Path, help="test-only compiled B archive, published only to the disposable registry")

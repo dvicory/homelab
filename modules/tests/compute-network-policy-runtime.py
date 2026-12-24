@@ -39,7 +39,6 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -72,13 +71,6 @@ WATCH = ("for tool in wget date sleep setsid; do command -v \"$tool\" >/dev/null
          "*) echo \"$(date +%s) error-$status\"; exit 1;; esac; "
          "echo \"$(date +%s) $state\"; sleep 0.5; done' "
          "> /tmp/watch-{name}.log 2>&1 < /dev/null & echo $! > /tmp/watch-{name}.pid")
-
-
-def load_library(path: Path):
-    spec = importlib.util.spec_from_file_location("prod_home_replacement", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 def observe(key: str, value) -> None:
@@ -469,7 +461,7 @@ def create_guest(lib, args, workspace: Path):
     lib.run("systemctl", "start", "incus-preseed.service", timeout=600)
     result = lib.completed(str(args.helper), "--spec", str(spec), "create", "--bundle", str(args.bundle), timeout=3_600)
     lib.check(result.returncode == 0, f"the compute guest is created: {(result.stdout + result.stderr).strip()[-400:]}")
-    runtime = lib.Runtime(descriptor, spec, args.helper, args.bundle)
+    runtime = lib.ComputeGuest(descriptor)
     lib.wait_for("K3s node", runtime.node_ready, timeout=600)
     return runtime
 
@@ -851,7 +843,8 @@ def boot_window(guest: Guest) -> dict:
 
 
 def run_scenario(args) -> None:
-    lib = load_library(args.library)
+    import compute_fixture as lib
+
     workspace = Path(tempfile.mkdtemp(prefix="network-policy-"))
     with lib.phase("create the compute guest"):
         runtime = create_guest(lib, args, workspace)
@@ -917,7 +910,6 @@ def main() -> int:
         self_check()
         return 0
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--library", required=True, type=Path)
     parser.add_argument("--bundle", required=True, type=Path)
     parser.add_argument("--helper", required=True, type=Path)
     parser.add_argument("--image", required=True, type=Path)
