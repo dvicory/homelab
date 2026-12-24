@@ -4,6 +4,7 @@ import heapq
 import json
 import os
 import re
+import resource
 from pathlib import Path
 import subprocess
 import sys
@@ -16,7 +17,7 @@ TOP = 10
 STORE_PATH = re.compile(r"/nix/store/[0-9abcdfghijklmnpqrsvwxyz]{32}-[A-Za-z0-9+._?=-]{1,211}")
 
 
-def consume(lines, stderr, clock=monotonic, builds=None, substitutions=None):
+def consume(lines, stderr, clock=monotonic, builds=None, substitutions=None, sample=None):
     active = {}
     counts = dict.fromkeys(KINDS, 0)
     slowest = {kind: [] for kind in KINDS}
@@ -51,7 +52,14 @@ def consume(lines, stderr, clock=monotonic, builds=None, substitutions=None):
             if substitutions is not None and kind == 108 and STORE_PATH.fullmatch(path) and not path.endswith(".drv"):
                 substitutions.add(path)
             counts[kind] += 1
-            heapq.heappush(slowest[kind], (clock() - start, os.path.basename(path)))
+            elapsed = clock() - start
+            name = os.path.basename(path)
+            if sample is not None:
+                field = "buildSeconds" if kind == 105 else "substitutionSeconds"
+                sample[field] = sample.get(field, 0) + elapsed
+            if sample is not None and kind == 105 and name.endswith(".drv"):
+                sample["drvs"].append((name, round(elapsed, 3)))
+            heapq.heappush(slowest[kind], (elapsed, name))
             if len(slowest[kind]) > TOP:
                 heapq.heappop(slowest[kind])
         elif action == "msg" and isinstance(event.get("msg"), str):
@@ -70,6 +78,10 @@ def consume(lines, stderr, clock=monotonic, builds=None, substitutions=None):
         rows.append("")
     if active:
         rows.append(f"Unfinished activities: {len(active)}")
+    if sample is not None:
+        sample.update(built=counts[105], substituted=counts[108])
+        for field in ("buildSeconds", "substitutionSeconds"):
+            sample[field] = round(sample.get(field, 0), 3)
     return "\n".join(rows)
 
 
@@ -110,9 +122,22 @@ def run(args):
     args[i:i] = ["--log-format", "internal-json"]
     start = monotonic()
     # Inherit stdout directly: callers consume the exact --json build result.
+    sample = {"drvs": []} if os.getenv("NIX_SAMPLE") else None
     with subprocess.Popen(args, stderr=subprocess.PIPE, text=True, errors="replace") as proc:
-        report = consume(proc.stderr, sys.stderr, builds=builds, substitutions=substitutions)
+        report = consume(proc.stderr, sys.stderr, builds=builds, substitutions=substitutions, sample=sample)
         status = proc.wait()
+    if sample is not None:
+        try:
+            if command == "eval":
+                rss = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+                sample.update(evaluation=round(monotonic() - start, 3),
+                              memory=round(rss / (1048576 if sys.platform == "darwin" else 1024), 1),
+                              base=os.getenv("PR_BASE"), cold=not os.getenv("PROOF_DIGEST"))
+            # One append per command; two check workers may finish together.
+            with open(os.environ["NIX_SAMPLE"], "ab", buffering=0) as out:
+                out.write(json.dumps(sample).encode() + b"\n")
+        except OSError:
+            print("Could not save optional Nix activity sample.", file=sys.stderr)
     if status == 0 and builds is not None:
         try:
             paths = realized_outputs(builds)
@@ -123,7 +148,7 @@ def run(args):
             )
         except subprocess.CalledProcessError:
             print("Could not resolve evaluation outputs; skipping cache hints.", file=sys.stderr)
-    if summary := os.getenv("GITHUB_STEP_SUMMARY"):
+    if (summary := os.getenv("GITHUB_STEP_SUMMARY")) and not (sample and command == "build" and not os.getenv("CHECK")):
         try:
             with open(summary, "a", encoding="utf-8") as out:
                 print(f"\n### Nix {command} · {monotonic() - start:.2f}s · exit {status}\n", file=out)

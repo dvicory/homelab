@@ -1,0 +1,442 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Homelab · CI performance</title>
+<style>
+:root{--ink:#132f35;--muted:#52686f;--rule:#dce5e5;--green:#00745f;--blue:#4357bc;--rust:#ac451e;--fog:#f4f7f7}
+*{box-sizing:border-box}
+body{margin:0;background:var(--fog);color:var(--ink);font:14px/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+header,main{max-width:1320px;margin:auto;padding:0 clamp(14px,3.4vw,48px)}
+header,.row,nav,.filters,.range,.brand,.key{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+header,.row{justify-content:space-between}
+header{padding-block:21px 14px}
+.brand{font-weight:660}.brand a{color:inherit;text-decoration:none}
+.brand svg{background:var(--ink);border-radius:9px;padding:5px}
+h1,h2,h3,p{margin:0}
+h1{font-size:clamp(26px,3vw,36px);letter-spacing:-.045em}
+h2{font-size:18px;letter-spacing:-.025em}h3{font-size:14px}
+p,small,label,.key,footer{color:var(--muted);font-size:13px}
+p{margin-top:5px}small{display:block}
+a,.text{color:#006855;text-underline-offset:3px;overflow-wrap:anywhere}
+button,select{cursor:pointer;background:white;color:inherit;border:1px solid #cddada;border-radius:8px;font:inherit;min-height:36px;max-width:100%;padding:6px 10px}
+button{font-weight:600}button:hover,select:hover{border-color:var(--green);color:var(--green)}
+:focus-visible{outline:3px solid #296cd5;outline-offset:2px}
+.range{background:#e3ebeb;border-radius:10px;gap:0;padding:3px}
+.range button,nav button,.text{background:none;border:0;color:var(--muted)}
+.range button{min-height:32px;padding:5px 13px}
+.range [aria-pressed=true]{background:white;box-shadow:0 1px 4px #11293420;color:var(--ink)}
+label{display:flex;align-items:center;gap:6px;min-width:0}select{color:var(--ink);font-weight:500;min-width:0;text-overflow:ellipsis}
+select{appearance:none;padding-right:28px;background:linear-gradient(45deg,transparent 50%,currentColor 50%) right 15px center/5px 5px no-repeat,linear-gradient(-45deg,transparent 50%,currentColor 50%) right 10px center/5px 5px no-repeat white}
+select:disabled{opacity:.55;cursor:default}
+nav{margin:15px 0 18px;gap:clamp(12px,2.3vw,34px);border-bottom:1px solid #cfdbdb}
+nav button{padding:10px 0;border-radius:0;border-bottom:3px solid transparent}
+nav [aria-current=true]{border-color:var(--green);color:var(--green)}
+.grid,.cards,.split{display:grid;gap:16px;grid-template-columns:minmax(0,1fr)}
+.cards{grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+.split{grid-template-columns:minmax(0,2fr) minmax(300px,1fr)}
+article,.card{min-width:0;background:white;border-radius:14px;border:1px solid var(--rule);padding:20px;box-shadow:0 2px 4px #16363a04;overflow-wrap:anywhere}
+.card{padding:16px 19px}.card:first-child{background:var(--ink);border-color:var(--ink);color:white}
+.card:first-child small{color:#cfdfde}.card:first-child strong{color:#93f0cf}
+strong{display:block;font-size:clamp(24px,2.45vw,34px);letter-spacing:-.045em;line-height:1.3;margin:4px 0 7px}
+.good{color:var(--green)}.bad{color:var(--rust)}.card:first-child .good{color:#93f0cf}.card:first-child .bad{color:#ffbe99}
+.key{gap:12px}.key span:before{content:'';display:inline-block;border-top:3px solid;margin:0 5px 3px 0;width:14px}
+.key .tail{color:var(--blue)}.key .point:before{width:6px;height:6px;border:0;border-radius:50%;background:#829498;margin-bottom:1px}
+.chart{display:block;width:100%;height:244px;margin-top:10px;overflow:visible;font:12px system-ui;fill:var(--muted)}
+.chart a{cursor:pointer}.chart a:hover circle,.chart a:focus circle{stroke:var(--ink);stroke-width:3;fill:#a9f5df}
+.text{padding:0;text-decoration:underline;color:var(--green);min-height:28px;text-align:left}
+.rank{margin:16px 0 10px}.rank .row{gap:4px;margin-bottom:5px}.rank b{font-size:13px}
+.track,.stack{background:#eaf0f0;border-radius:5px;overflow:hidden;display:flex;height:8px}.track i{background:var(--green);border-radius:inherit}
+.stack{height:22px;margin:18px 0 8px}.stack>*{box-shadow:inset -1px 0 white}.stack a:hover{opacity:.65}
+.swatch{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:7px}
+.scroll{overflow:auto;margin-top:12px;max-height:460px}
+table{width:100%;border-collapse:collapse;font-size:13px;text-align:right;white-space:nowrap}
+th,td{border-bottom:1px solid var(--rule);padding:10px 12px}th{background:var(--fog);position:sticky;top:0;color:var(--muted);font-weight:600}
+th:first-child,td:first-child{text-align:left;white-space:normal;min-width:115px}tbody tr:hover{background:#f0f9f6}
+article select{max-width:100%}.empty{padding:20px 0;color:var(--muted)}
+article>select{margin-top:12px}.notice{color:#84401b;background:#fff4de;border-radius:6px;padding:3px 8px}
+footer{padding:18px 0 32px}summary{cursor:pointer;font-weight:600}
+@media(max-width:960px){.split{grid-template-columns:minmax(0,1fr)}.cards{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:640px){header{padding-top:14px}.filters{width:100%;gap:6px}.filters label{display:grid;flex:1;gap:2px}.range{width:100%}.range button{flex:1}nav{gap:0 16px;margin:10px 0 14px}nav button{font-size:13px;padding:7px 0}.cards,.grid,.split{gap:10px}article,.card{padding:14px}.card{padding:12px}.card h3,small{font-size:12px}.chart{height:224px}th,td{padding:9px 7px}}
+</style>
+<header>
+  <div class="brand"><svg aria-hidden="true" width="32" height="32" viewBox="0 0 24 24"><path d="M2 17 8 11 13 15 22 5M15 5H22V12" stroke="#93f0cf" fill="none" stroke-width="2.4" stroke-linejoin="round"/></svg><a href="https://github.com/dvicory/homelab">dvicory / homelab</a></div>
+  <small id="updated"></small>
+</header>
+<main>
+  <div class="row"><h1>CI performance</h1>
+    <div class="filters">
+      <label>Workload<select id="work"><option value="">All workloads</option><option value="unchanged">Unchanged</option><option value="narrow">Narrow ≤20%</option><option value="broad">Broad &gt;20%</option><option value="cold">Cold baseline</option><option value="unknown">Unknown</option></select></label>
+      <label>Infrastructure<select id="infra"><option value="">All runs</option><option value="blocked">Mac capacity miss</option><option value="clear">No confirmed miss</option><option value="none">No Mac request</option></select></label>
+      <div class="range" role="group" aria-label="Trailing days"><button value="7" aria-pressed="true">7d</button><button value="30" aria-pressed="false">30d</button><button value="90" aria-pressed="false">90d</button></div>
+    </div>
+  </div>
+  <nav aria-label="Analysis"><button>Overview</button><button>Critical path</button><button>Nix</button><button>Reliability</button><button aria-label="Pull requests">PRs</button></nav>
+  <div id="view" class="grid"></div>
+  <footer><details><summary>Coverage &amp; definitions</summary>
+    <p id="coverage"></p>
+    <p>Completed pull request runs by GitHub creation time, not push time. Green time ends at the final Required CI success, including queues and retries. Both targets count failures against the goal and exclude cancellations. Percentiles use nearest rank; n counts measured samples. A dash means unavailable. No extrapolation for partial history.</p>
+    <p>Workload compares fast and runtime Nix checks against a successful build of the exact PR base. Additions and removals count. Native applications and deployment outputs are outside this comparison. Cold means no selected main proof, not an empty binary cache. Unknown means insufficient evidence. Mac misses require confirmation from GitHub. Runner time sums assigned jobs, including parallel work, not billed minutes.</p>
+  </details></footer>
+  <noscript>Enable JavaScript to explore the embedded GitHub Actions data.</noscript>
+</main>
+<script type="application/json" id="data">__METRICS_DATA__</script>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const {updated, runs, pulls, backfill} = JSON.parse($('data').textContent);
+const oldest = runs.length ? Math.min(...runs.map(r=>r.created)) : null;
+const day = 86400, missing = '—', repo = 'https://github.com/dvicory/homelab/';
+const green = r => r.state === 'success' && r.elapsed != null;
+const workload = r => r.nix?.workload || 'unknown';
+const sum = values => values.reduce((a,b) => a+b, 0);
+const rate = (n,d) => d ? n*100/d : null;
+const pct = n => n == null ? missing : `${+n.toFixed(1)}%`;
+const stamp = t => new Date(t*1000).toISOString().slice(0,16).replace('T',' ');
+const date = t => new Date(t*1000).toLocaleDateString('en-US',{month:'short',day:'numeric',timeZone:'UTC'});
+function duration(t) {
+  if (t == null) return missing;
+  const s = Math.round(t), m = Math.floor(s/60), h = Math.floor(m/60);
+  if (h >= 24) return `${Math.floor(h/24)}d ${h%24}h`;
+  if (h) return `${h}h ${m%60}m`;
+  return m ? `${m}m ${String(s%60).padStart(2,'0')}s` : `${s}s`;
+}
+function stats(values) {
+  const v = values.filter(Number.isFinite).sort((a,b) => a-b);
+  return {n:v.length, median:v[Math.ceil(v.length*.5)-1], tail:v[Math.ceil(v.length*.9)-1], max:v.at(-1)};
+}
+function el(tag, cls, ...children) {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  node.append(...children);
+  return node;
+}
+const row = (...children) => el('div','row',...children);
+const note = text => el('p','',text);
+const empty = text => el('p','empty',text);
+const panel = (title, description, ...content) => el('article','',el('h2','',title),note(description),...content);
+function link(path, text) {
+  const a = el('a','',text);
+  a.href = repo+path;
+  return a;
+}
+const pr = n => n ? link(`pull/${n}`,`#${n}`) : missing;
+const run = (r,text=`${r.id}`) => link(`actions/runs/${r.id}`,text);
+const job = (r,j,text) => j.id ? link(`actions/runs/${r.id}/job/${j.id}`,text) : text;
+function table(head, rows) {
+  if (!rows.length) return empty('No observations in this selection.');
+  const tr = (tag, cells) => el('tr','',...cells.map(v => el(tag,'',v ?? missing)));
+  const box = el('div','scroll',el('table','',el('thead','',tr('th',head)),el('tbody','',...rows.map(c => tr('td',c)))));
+  box.tabIndex = 0;
+  return box;
+}
+function choose(label, pairs, selected, onChange) {
+  const select = el('select','');
+  select.setAttribute('aria-label',label);
+  for (const [value,name] of pairs) select.add(new Option(name,value));
+  select.value = selected;
+  select.onchange = () => onChange(select.value);
+  return select;
+}
+const card = (title,value,...detail) => el('div','card',el('h3','',title),el('strong','',value),el('small','',...detail));
+const cards = (...items) => el('div','cards',...items);
+function delta(a,b,points=false) {
+  if (a == null || b == null) return 'Unavailable';
+  const diff = points ? +(a-b).toFixed(1) : Math.round(a-b);
+  if (!diff) return 'Unchanged';
+  const text = points ? `${diff>0?'+':''}${diff} pp` : `${duration(Math.abs(diff))} ${diff<0?'faster':'slower'}`;
+  return el('b',(diff>0) === points ? 'good' : 'bad',text);
+}
+function metrics(rs) {
+  const timed = rs.filter(green).map(r => r.elapsed);
+  const eligible = rs.filter(r => r.state !== 'cancelled').length;
+  const target = s => rate(timed.filter(t => t<=s).length,eligible);
+  return {...stats(timed),runs:rs.length,eligible,five:target(300),ten:target(600)};
+}
+const measures = [['Green · P50','median'],['Green · P90','tail'],['Green by 5 min','five',true],['Green by 10 min','ten',true]];
+let days = 7, selectedRun, selectedChange, tab = 0;
+const tabs = [...document.querySelectorAll('nav button')];
+function show(i) {
+  tab = i;
+  render();
+  tabs[i].focus({preventScroll:true});
+  window.scrollTo(0,0);
+}
+function drill(r) {
+  selectedRun = r.id;
+  show(1);
+}
+function action(text,handler) {
+  const button = el('button','text',text);
+  button.onclick = handler;
+  return button;
+}
+function trend(rs, history, changes, start) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg','svg');
+  svg.classList.add('chart');
+  svg.setAttribute('aria-label','Green gate durations and trailing seven-day percentiles');
+  const legend = el('div','key',el('span','good','P50'),el('span','tail','P90'),el('span','point','Green run'));
+  const box = el('article','',row(el('h2','','Time to green'),legend),note('Trailing 7 days, sampled daily · select a run to inspect its path.'),svg);
+  const points = rs.filter(green);
+  if (!points.length) { svg.replaceWith(empty('No timed green gates in this selection.')); return box; }
+  const sample = history.filter(r => green(r) && r.created > start-7*day);
+  const daily = Array.from({length:days+1},(_,i) => {
+    const end = start+i*day;
+    return stats(sample.filter(r => r.created>end-7*day && r.created<=end).map(r => r.elapsed));
+  });
+  const max = Math.max(720,...points.map(r=>r.elapsed),...daily.map(d=>d.tail||0));
+  const log = max>1500;
+  const scale = t => log ? Math.log1p(t/180) : t;
+  box.append(note(`${points.length} runs · ${changes.length} CI merges (dotted)${log?' · logarithmic scale (3m offset)':''}`));
+  function draw() {
+    svg.replaceChildren();
+    const right = svg.clientWidth-12, bottom = svg.clientHeight-27;
+    const x = t => 44+(right-44)*(t-start)/(updated-start);
+    const y = t => bottom-(bottom-16)*scale(t)/scale(max);
+    function shape(tag,attrs,title,parent=svg) {
+      const node = document.createElementNS(svg.namespaceURI,tag);
+      for (const [name,value] of Object.entries(attrs)) node.setAttribute(name,value);
+      if (title) shape('title',{},null,node).textContent = title;
+      parent.append(node);
+      return node;
+    }
+    const ticks = [0,300,600];
+    for (const t of [1200,1800,3600,7200,14400,28800,86400]) {
+      if (y(t)-y(max)>22 && y(ticks.at(-1))-y(t)>22) ticks.push(t);
+    }
+    if (y(ticks.at(-1))-y(max)>20) ticks.push(max);
+    for (const t of ticks) {
+      const goal = t===300 || t===600;
+      shape('line',{x1:44,x2:right,y1:y(t),y2:y(t),stroke:goal?'#8ca5a3':'#e6ecec','stroke-dasharray':goal?'5 4':'none'});
+      shape('text',{x:38,y:y(t)+4,'text-anchor':'end'}).textContent = t>=3600 ? `${+(t/3600).toFixed(1)}h` : `${Math.round(t/60)}m`;
+    }
+    const count = Math.min(days,Math.max(2,Math.floor((right-44)/88)));
+    for (let i=0;i<=count;i++) {
+      const t = start+Math.round(days*i/count)*day;
+      shape('text',{x:x(t),y:bottom+21,'text-anchor':i===count?'end':'middle'}).textContent = date(t);
+    }
+    for (const p of changes) {
+      const a = shape('a',{href:'#change'},`Compare #${p.number} · ${p.title}`);
+      a.onclick = e => {
+        e.preventDefault();
+        selectedChange = p.number;
+        render();
+        $('change').focus();
+      };
+      shape('line',{x1:x(p.merged),x2:x(p.merged),y1:8,y2:bottom,stroke:'#a96d36','stroke-dasharray':'2 4'},null,a);
+      shape('circle',{cx:x(p.merged),cy:7,r:4,fill:'#a96d36'},null,a);
+    }
+    for (const [key,color] of [['tail','#4357bc'],['median','#00745f']]) {
+      let path = '';
+      daily.forEach((d,i) => {
+        if (!d.n) return;
+        const cx=x(start+i*day), cy=y(d[key]);
+        path += `${daily[i-1]?.n?'L':'M'}${cx},${cy}`;
+        shape('circle',{cx,cy,r:2.4,fill:color},`${date(start+i*day)} · ${key==='tail'?'P90':'P50'} ${duration(d[key])} · n=${d.n}`);
+      });
+      shape('path',{d:path,stroke:color,'stroke-width':2.5,fill:'none','stroke-linejoin':'round','pointer-events':'none'});
+    }
+    for (const r of points) {
+      const a = shape('a',{href:`${repo}actions/runs/${r.id}`,tabindex:-1},`${stamp(r.created)} · ${duration(r.elapsed)} · ${workload(r)} · ${r.id}`);
+      a.onclick = e => { if (!e.metaKey && !e.ctrlKey) { e.preventDefault(); drill(r); } };
+      shape('circle',{cx:x(r.created),cy:y(r.elapsed),r:4,fill:'#617c85',opacity:.58},null,a);
+    }
+  }
+  chartObserver = new ResizeObserver(draw);
+  chartObserver.observe(svg);
+  return box;
+}
+let chartObserver;
+function ranking(rs) {
+  const slow = rs.filter(r => green(r) && r.elapsed>300);
+  const paths = slow.filter(r => r.path.length);
+  const totals = new Map();
+  for (const r of paths) for (const p of r.path) totals.set(p.name,(totals.get(p.name)||0)+p.seconds);
+  const all = sum([...totals.values()]);
+  const box = panel('Beyond five minutes',`Estimated share of total path time · ${paths.length} of ${slow.length} slow green runs measured.`);
+  for (const [name,seconds] of [...totals].sort((a,b)=>b[1]-a[1]).slice(0,5)) {
+    const bar = el('i','');
+    bar.style.width = `${rate(seconds,all)}%`;
+    box.append(el('div','rank',row(el('b','',name),el('small','',`${duration(seconds/paths.length)} avg · ${pct(rate(seconds,all))}`)),el('div','track',bar)));
+  }
+  if (!all) box.append(empty('No measured paths above five minutes.'));
+  box.append(action('Inspect critical paths →',()=>show(1)));
+  return box;
+}
+function comparison(history, changes, span) {
+  const box = panel('Before & after a CI change','Equal windows around merge, up to the selected range. Same filters on both sides; overlap with other changes is possible.');
+  if (!changes.length) { box.append(empty('No recorded CI merges in this period.')); return box; }
+  const p = changes.find(p=>p.number===selectedChange) || changes.find(p=>{
+    const width=Math.min(span,updated-p.merged);
+    return history.some(r=>green(r) && r.created>=p.merged-width && r.created<p.merged)
+        && history.some(r=>green(r) && r.created>=p.merged && r.created<p.merged+width);
+  }) || changes[0];
+  const width = Math.min(span,updated-p.merged);
+  const before = metrics(history.filter(r=>r.created>=p.merged-width && r.created<p.merged));
+  const after = metrics(history.filter(r=>r.created>=p.merged && r.created<p.merged+width));
+  const selector = choose('Merged CI change',changes.map(c=>[c.number,`#${c.number} · ${c.title}`]),p.number,value=>{selectedChange=+value;render();$('change').focus({preventScroll:true});});
+  selector.id = 'change';
+  if (!selectedChange && changes[0]!==p) box.append(note(`Latest merge #${changes[0].number} lacks green runs on both sides. Showing the latest measurable change.`));
+  box.append(selector,el('p','',pr(p.number),` merged ${stamp(p.merged)} UTC · ${duration(width)} per side`),
+    table(['Measure','Before','After','Change'],[
+      ['Timed green / eligible',`${before.n} / ${before.eligible}`,`${after.n} / ${after.eligible}`,missing],
+      ...measures.map(([title,key,points])=>[title,(points?pct:duration)(before[key]),(points?pct:duration)(after[key]),delta(after[key],before[key],points)])
+    ]));
+  return box;
+}
+function overview(rs,history,start) {
+  const span = days*day;
+  const now = metrics(rs), prev = metrics(history.filter(r=>r.created>start-span && r.created<=start));
+  const changes = pulls.filter(p=>p.ci && p.merged>start && p.merged<=updated).sort((a,b)=>b.merged-a.merged);
+  return [cards(...measures.map(([title,key,points])=>card(title,(points?pct:duration)(now[key]),delta(now[key],prev[key],points),` · n=${points?now.eligible:now.n} vs ${points?prev.eligible:prev.n}`))),
+    el('div','split',trend(rs,history,changes,start),ranking(rs)),comparison(history,changes,span),
+    panel('Period comparison','Green timing excludes failures. Target rates include every non-cancelled run. pp = percentage points.',
+      table(['Window','Runs','Timed green / eligible','P50','P90','By 5 min','By 10 min'],[now,prev].map((m,i)=>[
+        `${date(start-i*span)} – ${date(updated-i*span)}`,m.runs,`${m.n} / ${m.eligible}`,duration(m.median),duration(m.tail),pct(m.five),pct(m.ten)])))];
+}
+const colors = ['#037865','#4665bb','#cf842d','#834f95','#558792','#9a523b','#616c7f'];
+function paths(rs) {
+  if (!rs.length) return [empty('No runs match this selection.')];
+  const ordered = [...rs].sort((a,b)=>(b.elapsed??-1)-(a.elapsed??-1));
+  const r = rs.find(r=>r.id===selectedRun) || ordered.find(green) || ordered[0];
+  const box = panel('Critical path','Estimated finish chain across attempts. Upstream is time before the last blocking worker was released. Nix + build can include evaluation, downloads and VM tests. Overlapping Nix activities are reported separately.');
+  const selector = choose('Inspect run',ordered.map(t=>[t.id,`${duration(t.elapsed)} · ${t.state} · ${stamp(t.created)} · ${t.id}`]),r.id,id=>{selectedRun=+id;render();$('inspect').focus({preventScroll:true});});
+  selector.id='inspect';
+  box.append(selector,el('p','',run(r,'GitHub run'), ' · PR ',pr(r.number),` · ${workload(r)} · ${r.attempts} attempt(s) · ${duration(r.runner)} assigned runner time`));
+  const stack = el('div','stack');
+  let offset=0;
+  const rows = r.path.map((p,i)=>{
+    const part = job(r,p,el('span',''));
+    const swatch = el('span','swatch');
+    part.style.width = `${rate(p.seconds,r.elapsed)}%`;
+    part.style.background = swatch.style.background = colors[i%colors.length];
+    part.title = `${p.name} · ${duration(p.seconds)}${p.job?' · '+p.job:''}`;
+    part.setAttribute('aria-label',part.title);
+    stack.append(part);
+    const start = offset;
+    offset += p.seconds;
+    return [el('div','',swatch,p.name,p.job?el('small','',job(r,p,p.job)):''),duration(start),duration(p.seconds),pct(rate(p.seconds,r.elapsed))];
+  });
+  if (rows.length) box.append(stack,table(['Phase / job','Start','Duration','Share'],rows));
+  else box.append(empty('No phase breakdown for this run.'));
+  return [box,panel('Run explorer',`${rs.length} completed runs · longest first. Select elapsed time to inspect a run.`,table(['Run','PR','Created UTC','State','Workload','Mac misses','Elapsed'],ordered.map(t=>[
+    run(t),pr(t.number),stamp(t.created),t.state,workload(t),t.capacity,action(duration(t.elapsed),()=>drill(t))])))];
+}
+function nixView(rs) {
+  const observed = rs.filter(r=>r.nix);
+  const outputs = observed.map(r=>r.nix);
+  const totals = ['reused','substituted','built','duplicates'].map((k,i)=>{
+    const v = outputs.map(n=>n[k]).filter(Number.isFinite);
+    const tracked = i===0 ? sum(outputs.filter(n=>n.reused!=null).map(n=>n.total)) : 0;
+    const detail = tracked ? ` · ${pct(rate(sum(v),tracked))} of fast checks` : '';
+    return card(['Fast checks reused','Substitutions','Build activities','Repeat builds'][i],v.length?sum(v):missing,`${v.length} measured runs${detail}`);
+  });
+  const hot = new Map(), invalid = new Map(), platforms = new Map();
+  for (const r of observed) {
+    for (const d of r.nix.expensive) {
+      const item = hot.get(d.name) || {seconds:0,count:0,r};
+      item.seconds += d.seconds; item.count += d.count;
+      hot.set(d.name,item);
+    }
+    for (const name of r.nix.invalidated) invalid.set(name,(invalid.get(name)||0)+1);
+    for (const p of r.nix.platforms) {
+      if (!platforms.has(p.name)) platforms.set(p.name,[]);
+      platforms.get(p.name).push(p);
+    }
+  }
+  const runtime = observed.filter(r=>r.nix.runtime);
+  const samples = observed.filter(r=>r.nix.buildSeconds!=null);
+  return [cards(...totals),
+    panel('Check identities','Changed / compared includes added, removed and replaced fast and runtime checks. Reuse counts fast checks only.',
+      table(['Run','PR','Workload','Changed / compared','Removed','Fast reused / total'],observed.map(r=>{
+        const n=r.nix;
+        return [run(r),pr(r.number),workload(r),n.compared==null?missing:`${n.changed} / ${n.compared}`,n.removed,n.total==null?missing:`${n.reused??missing} / ${n.total}`];
+      }))),
+    panel('Runtime checks','x86_64 Linux. A signed substitution is distinct from reusing a main receipt.',table(['Run','Checks','Reused','Signed substitutions','Dispatched'],runtime.map(r=>{
+      const n=r.nix.runtime;
+      return [run(r),n.total,n.reused,n.substituted,n.total-n.reused-n.substituted];
+    }))),
+    panel('Evaluation & peak memory',`${samples.length} of ${rs.length} runs have timing samples. Evaluation wall times are summed per platform and may overlap. Memory is peak evaluator RSS. Older runs cannot supply these measurements.`,table(['Platform','Eval n','P50','P90','Memory n','Peak MiB'],[...platforms].map(([name,ps])=>{
+    const e=stats(ps.map(p=>p.evaluation)), m=stats(ps.map(p=>p.memory));
+    return [name,e.n,duration(e.median),duration(e.tail),m.n,m.max];
+  }))),el('div','split',panel('Hottest derivations','Sum of reported work from each run’s top ten, grouped by package name. Links open an example run.',table(['Derivation','Count','Total'],[...hot].sort((a,b)=>b[1].seconds-a[1].seconds).map(([name,d])=>[run(d.r,name),d.count,duration(d.seconds)]))),
+    panel('Invalidation candidates','Up to ten changed checks per run, not proven unnecessary rebuilds.',table(['Name','Reports'],[...invalid].sort((a,b)=>b[1]-a[1])))),
+    panel('Nix activities','Summed times can overlap. Timed activities do not prove compilation, VM execution or success. Duplicates count repeat builds of the same derivation across sampled workers. Runtime coverage shows sampled / listed receipts.',table(['Run','Evaluation','Substituted','Substitution time','Built','Build time','Duplicates','VM builds','Runtime coverage'],samples.map(r=>{
+      const n=r.nix;
+      return [run(r),duration(n.evaluationSeconds),n.substituted,duration(n.substitutionSeconds),n.built,duration(n.buildSeconds),n.duplicates,n.vmBuilds,`${n.runtimeSampled??missing} / ${n.runtimeWorkers??missing}`];
+    })))];
+}
+function reliability(rs) {
+  const decided = rs.filter(r=>['success','failure'].includes(r.first));
+  const first = decided.filter(r=>r.first==='success').length;
+  const retries = rs.filter(r=>r.attempts>1);
+  const retry = stats(retries.map(r=>r.retry)), feedback = stats(rs.map(r=>r.feedback));
+  const mac = sum(rs.map(r=>r.mac)), misses=sum(rs.map(r=>r.capacity));
+  const events = rs.flatMap(r=>r.failures.map(f=>[r,f])).sort((a,b)=>Number(b[1].recovered)-Number(a[1].recovered));
+  const cancelled=rs.filter(r=>r.state==='cancelled');
+  const waste=cancelled.filter(r=>r.superseded && r.runner!=null);
+  const groups = new Map();
+  for (const [r,f] of events) {
+    const key=JSON.stringify([f.job,f.step]);
+    const entry=groups.get(key) || {r,f,count:0,recovered:0};
+    entry.count++;
+    entry.recovered+=Number(f.recovered);
+    groups.set(key,entry);
+  }
+  const repeat=[...groups.values()].filter(g=>g.count>1).sort((a,b)=>b.recovered-a.recovered || b.count-a.count);
+  return [cards(card('First attempt green',pct(rate(first,decided.length)),`${first} / ${decided.length} decided · ${rs.length-decided.length} excluded`),
+    card('First failure · P50',duration(feedback.median),`P90 ${duration(feedback.tail)} · n=${feedback.n}`),
+    card('Retry cost · P50',duration(retry.median),`${retry.n} measured / ${retries.length} retried runs`),
+    card('Mac capacity misses',pct(rate(misses,mac)),`${misses} / ${mac} requests`)),
+    panel('Recurring failures','Repeated job and step names, ranked by recoveries and then failures. A matching step does not establish the same root cause.',
+      table(['Example job','Step','Failures','Recovered on retry'],repeat.map(g=>[job(g.r,g.f,g.f.job),g.f.step,g.count,g.recovered]))),
+    panel('Failures & flaky candidates',`${events.filter(([,f])=>f.recovered).length} failed jobs later passed on the same revision. Recovery suggests a possible flake, not proof. First failure ends at the first failing executor, not the gate.`,
+      table(['Job','Step','Recovered','First failure','Run'],events.map(([r,f])=>[job(r,f,f.job),f.step,f.recovered?'Yes':'Not observed',duration(r.feedback),run(r)]))),
+    panel('Retries, capacity & cancellations',`${rs.filter(r=>r.state==='failure').length} final failures · ${cancelled.length} cancelled · ${cancelled.filter(r=>r.superseded).length} superseded. Superseded runner time: ${duration(waste.length?sum(waste.map(r=>r.runner)):null)} (n=${waste.length}). Retry cost spans first to last gate, including human wait.`,
+      table(['Run','PR','Final state','Attempts','Retry cost','Mac misses','Runner time'],rs.filter(r=>r.capacity || r.attempts>1 || r.state!=='success').map(r=>[
+        run(r),pr(r.number),r.superseded?'Superseded':r.state,r.attempts,duration(r.retry),r.capacity,duration(r.runner)])))];
+}
+function pullView(start) {
+  const opened=pulls.filter(p=>p.created>start && p.created<=updated);
+  const merged=pulls.filter(p=>p.merged>start && p.merged<=updated);
+  const counts=new Map();
+  for (const r of runs) if (r.number) counts.set(r.number,(counts.get(r.number)||0)+1);
+  const cycle = p=>p.merged==null?null:p.merged-p.created;
+  const iterations = p=>counts.get(p.number);
+  function summary(label,values,format=duration) {
+    const s=stats(values);
+    return card(label,format(s.median),`P90 ${format(s.tail)} · n=${s.n}`);
+  }
+  return [cards(summary('Merge · P50',opened.map(cycle)),summary('Human review · P50',opened.map(p=>p.review)),summary('Bot review · P50',opened.map(p=>p.bot)),summary('Runs per merge · P50',merged.map(iterations),n=>n??missing)),
+    panel('PR cycles',`${opened.length} opened · ${opened.filter(p=>p.merged).length} merged so far. Clocks start at opening. Reviews use the first submitted non-author review of each type. Missing milestones are excluded.`,
+      table(['PR','Opened UTC','Human review','Bot review','Merge'],opened.map(p=>[pr(p.number),stamp(p.created),duration(p.review),duration(p.bot),duration(cycle(p))]))),
+    panel('Iterations per merged PR',`${merged.length} merged in the window. Counts all retained linked runs, including cancellations, not retry attempts. Missing links or older history can undercount.`,
+      table(['PR','Merged UTC','Observed runs','Cycle'],merged.map(p=>[pr(p.number),stamp(p.merged),iterations(p),duration(cycle(p))])))];
+}
+function render() {
+  chartObserver?.disconnect();
+  tabs.forEach((b,i)=>b.setAttribute('aria-current',i===tab));
+  const start=updated-days*day;
+  const prs=tab===4;
+  $('work').disabled=$('infra').disabled=prs;
+  const history=runs.filter(r=>(!$('work').value || workload(r)===$('work').value) &&
+    ({'':true,blocked:r.capacity>0,clear:r.capacity===0,none:r.mac===0})[$('infra').value]);
+  const rs=history.filter(r=>r.created>start && r.created<=updated);
+  const summary=el('small','',`${date(start)} – ${date(updated)} UTC · ${prs?'PR dates independent of run filters':`${rs.length} completed runs · ${rs.filter(r=>r.state==='cancelled').length} cancelled`}${tab===0?` · vs previous ${days} days`:''}`);
+  const coverage = el('small',backfill?'notice':'',`${backfill?'Partial history · ':''}${oldest?'Oldest run '+date(oldest):'No retained runs'}`);
+  summary.setAttribute('role','status');
+  const views=[overview,paths,nixView,reliability];
+  $('view').replaceChildren(row(summary,coverage),...(prs?pullView(start):views[tab](rs,history,start)));
+}
+$('updated').textContent=`Updated ${stamp(updated)} UTC`;
+$('coverage').textContent=`${runs.length} retained runs${oldest?` since ${stamp(oldest)} UTC`:''} · ${pulls.length} pull requests.`;
+for (const button of document.querySelectorAll('.range button')) button.onclick=()=>{
+  days=+button.value;
+  for (const b of button.parentNode.children) b.setAttribute('aria-pressed',b===button);
+  render();
+};
+$('work').onchange=$('infra').onchange=render;
+tabs.forEach((button,i)=>button.onclick=()=>show(i));
+render();
+</script>
+</html>

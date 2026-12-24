@@ -2,7 +2,7 @@ name: CI and pull request metrics
 
 on:
   schedule:
-    - cron: '27 6 * * *'
+    - cron: '27 */3 * * *'
   workflow_dispatch:
 
 permissions: {}
@@ -12,7 +12,9 @@ jobs:
   build:
     if: github.repository == 'dvicory/homelab' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 20
+    outputs:
+      parent: ${{ steps.history.outputs.parent }}
     permissions:
       actions: read
       checks: read
@@ -23,12 +25,26 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: .github/ci
+      - name: Read the previous snapshot without executing its contents
+        id: history
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          parent=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/heads/ci-metrics" \
+            --jq '.[] | select(.ref == "refs/heads/ci-metrics") | .object.sha')
+          echo "parent=$parent" >> "$GITHUB_OUTPUT"
+          if [[ -n "$parent" ]]; then
+            gh api -H 'Accept: application/vnd.github.raw+json' \
+              "repos/$GITHUB_REPOSITORY/contents/history.json?ref=$parent" > "$RUNNER_TEMP/history.json"
+          fi
       - name: Render GitHub metadata
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           python3 -B .github/ci/test_metrics.py
-          python3 -B .github/ci/metrics.py > "$RUNNER_TEMP/index.html"
+          python3 -B .github/ci/test_nix_metrics.py
+          python3 -B .github/ci/metrics.py "$RUNNER_TEMP"
           tar -C "$RUNNER_TEMP" -cf "$RUNNER_TEMP/artifact.tar" index.html
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -36,6 +52,44 @@ jobs:
           path: ${{ runner.temp }}/artifact.tar
           if-no-files-found: error
           retention-days: 1
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-history
+          path: ${{ runner.temp }}/history.json
+          if-no-files-found: error
+          retention-days: 1
+
+  history:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ci-history
+      - name: Save aggregates on a data-only branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PARENT: ${{ needs.build.outputs.parent }}
+        run: |
+          set -euo pipefail
+          git init -b ci-metrics
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+          gh auth setup-git
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          if [[ -n "$PARENT" ]]; then
+            git fetch --depth=1 origin "$PARENT"
+            git update-ref HEAD "$PARENT"
+          fi
+          git add -- history.json
+          if ! git diff --cached --quiet; then
+            git commit -m 'Refresh CI observations'
+            git push origin HEAD:refs/heads/ci-metrics
+          fi
 
   deploy:
     needs: build

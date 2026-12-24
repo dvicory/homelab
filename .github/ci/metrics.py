@@ -1,163 +1,271 @@
-"""Render public GitHub metadata to stdout. Run with gh authenticated."""
-from datetime import datetime, timezone
+"""Read GitHub metadata on main. Only normalized observations reach Pages."""
 import json
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 import subprocess
+import sys
 
-from evidence import REPO, _capacity_only, _timestamp
+from evidence import REPO, _timestamp
 
 
-PULLS = '''query {
-  repository(owner:"dvicory", name:"homelab") {
-    pullRequests(first:30, orderBy:{field:CREATED_AT, direction:DESC}) {
-      nodes {
-        number createdAt mergedAt author { login }
-        reviews(first:100) {
-          nodes { submittedAt state author { __typename login } }
-          pageInfo { hasNextPage }
-        }
-      }
-    }
+PULLS = '''query($endCursor:String){repository(owner:"dvicory", name:"homelab"){
+  pullRequests(first:25,after:$endCursor,orderBy:{field:CREATED_AT,direction:DESC}){
+    pageInfo{hasNextPage endCursor}
+    nodes{number title createdAt closedAt mergedAt headRefName headRefOid headRepository{nameWithOwner}
+      author{login} reviews(first:100){nodes{submittedAt state author{__typename login}} pageInfo{hasNextPage}}
+      files(first:100){nodes{path}}}
   }
-}'''
+}}'''
+GATE = 'Required CI'
+GATES = ('All required CI', GATE)
+CAPACITY = 'The job was not acquired by Runner of type hosted even after multiple attempts'
 
 
-def gh(*args):
-    return json.loads(subprocess.check_output(['gh', 'api', *args]))
+def api(endpoint, *, binary=False):
+    data = subprocess.check_output(['gh', 'api', f'repos/{REPO}/{endpoint}'])
+    return data if binary else json.loads(data)
 
 
-def reviews(pulls, actor):
-    for pr in pulls:
-        if not pr['author'] or pr['reviews']['pageInfo']['hasNextPage']:
+def stamp(value):
+    return int(_timestamp(value)) if value else None
+
+
+def pull(pr):
+    created = stamp(pr['createdAt'])
+    result = dict(number=pr['number'], created=created, merged=stamp(pr['mergedAt']), review=None, bot=None)
+    if pr['author'] and not pr['reviews']['pageInfo']['hasNextPage']:
+        for review in pr['reviews']['nodes']:
+            author = review['author']
+            if (author and author['login'] != pr['author']['login'] and review['state'] != 'PENDING'
+                    and review['submittedAt'] and author['__typename'] in ('Bot', 'User')):
+                field = 'bot' if author['__typename'] == 'Bot' else 'review'
+                elapsed = stamp(review['submittedAt']) - created
+                if result[field] is None or result[field] > elapsed:
+                    result[field] = elapsed
+    result['ci'] = bool(result['merged'] and any(f['path'].startswith((
+        '.github/ci/', '.github/workflows/ci.yml', '.github/workflows/runtime.yml',
+        'modules/flake/ci.nix', 'modules/den/policies/verification.nix')) for f in pr['files']['nodes']))
+    if result['ci']:
+        result['title'] = pr['title'][:120]
+    return result
+
+
+def associate(run, pulls):
+    # GitHub may remove the PR link after merge. Do not infer a historical base
+    # SHA from a PR's current base, or match a reused branch across PRs.
+    if len(run['pull_requests']) == 1:
+        return run['pull_requests'][0]['number']
+    matches = [p['number'] for p in pulls if p['headRefName'] == run['head_branch']
+               and p['headRepository'] and run['head_repository']
+               and p['headRepository']['nameWithOwner'] == run['head_repository']['full_name']
+               and (p['headRefOid'] == run['head_sha'] or
+                    p['createdAt'] <= run['created_at'] <= (p['closedAt'] or run['created_at']))]
+    return matches[0] if len(matches) == 1 else None
+
+
+def executions(jobs):
+    # filter=all repeats successful jobs on partial retries under NEW job ids.
+    seen = set()
+    for job in sorted(jobs, key=lambda j: j['run_attempt']):
+        key = (job['name'], job['runner_id'], job['started_at'], job['completed_at'])
+        if job['conclusion'] != 'skipped' and job['completed_at'] and key not in seen:
+            yield job
+            seen.add(key)
+
+
+def phase(name):
+    if name.startswith(('Run complete declared', 'Run native', 'Run acceptance')):
+        return 'Tests'
+    if name.startswith(('Evaluate ', 'Read configured platforms', 'Compare the PR inventory')):
+        return 'Evaluation'
+    if name.startswith(('Build', 'Verify exact hits', 'Verify main receipts', 'Select unresolved Darwin')):
+        return 'Nix + build'
+    if name.startswith(('Install ', 'Configure ', 'Prepare ', 'Set up ', 'Pre ', 'Check out ', 'Enable ')):
+        return 'Setup'
+    return 'Other'
+
+
+def finish_path(created, attempts, capacity):
+    """Partition elapsed time, not runner-seconds. Do not invent upstream DAG edges."""
+    path = []
+    cursor = created
+
+    def until(end, name, job=None):
+        nonlocal cursor
+        if end > cursor:
+            ident = job['id'] if job else None
+            if path and (path[-1]['name'], path[-1]['id']) == (name, ident):
+                path[-1]['seconds'] += end - cursor
+            else:
+                path.append(dict(name=name, seconds=end - cursor, id=ident,
+                                 job=job['name'][:120] if job else None))
+            cursor = end
+
+    for i, jobs in enumerate(attempts):
+        if not jobs:
             continue
-        times = [r['submittedAt'] for r in pr['reviews']['nodes']
-                 if r['submittedAt'] and r['state'] != 'PENDING' and r['author']
-                 and r['author']['__typename'] == actor
-                 and r['author']['login'] != pr['author']['login']]
-        if times:
-            yield _timestamp(min(times)) - _timestamp(pr['createdAt']), pr['number']
+        if i:
+            until(min(stamp(j['created_at']) for j in jobs), 'Retry wait')
+        # Older runs had a second, serial accounting job before Required CI.
+        gates = sorted((j for j in jobs if j['name'] in GATES), key=lambda j: j['completed_at'])
+        end = stamp(gates[0]['created_at']) if gates else max(stamp(j['completed_at']) for j in jobs)
+        worker = max((j for j in jobs if j['name'] not in GATES and stamp(j['completed_at']) <= end),
+                     key=lambda j: j['completed_at'], default=None)
+        if worker:
+            stop = stamp(worker['completed_at'])
+            until(min(stop, stamp(worker['created_at'])), 'Upstream')
+            if worker['runner_id'] and worker['started_at']:
+                until(min(stop, stamp(worker['started_at'])), 'Queue', worker)
+                for step in worker['steps']:
+                    if step['conclusion'] == 'skipped' or not step['started_at'] or not step['completed_at']:
+                        continue
+                    until(min(stop, stamp(step['started_at'])), 'Other', worker)
+                    until(min(stop, stamp(step['completed_at'])), phase(step['name']), worker)
+            until(stop, 'Capacity' if worker['id'] in capacity else 'Other', worker)
+        for gate in gates:
+            end = stamp(gate['completed_at'])
+            until(min(end, stamp(gate['created_at'])), 'Upstream')
+            if gate['started_at']:
+                until(min(end, stamp(gate['started_at'])), 'Queue', gate)
+            until(end, 'Gate', gate)
+    return path
 
 
-def unassigned(job):
-    notes = gh(f'repos/{REPO}/check-runs/{job}/annotations')
-    return any(n['annotation_level'] == 'failure' and n['message'] ==
-               'The job was not acquired by Runner of type hosted even after multiple attempts'
-               for n in notes)
-
-
-def measure(run, jobs):
-    first = [j for j in jobs if j['run_attempt'] == 1]
-    capacity = _capacity_only(first, run['id'], 1, 'Required CI', unassigned)
-    gate = next((j for j in jobs if j['run_attempt'] == run['run_attempt']
-                 and j['name'] == 'Required CI' and j['conclusion'] == 'success'), None)
-    if not gate or run['conclusion'] != 'success':
-        return capacity, None
-    durations = [_timestamp(j['completed_at']) - _timestamp(j['started_at']) for j in jobs
-                 if j['runner_id'] and j['conclusion'] != 'skipped' and j['started_at'] and j['completed_at']]
-    return capacity, (_timestamp(gate['completed_at']) - _timestamp(run['created_at']),
-                      sum(durations), max(durations, default=None))
-
-
-def duration(seconds):
-    minutes, seconds = divmod(int(seconds), 60)
-    hours, minutes = divmod(minutes, 60)
-    return f'{hours}h {minutes:02}m' if hours else f'{minutes}m {seconds:02}s'
-
-
-def row(label, samples, path='actions/runs'):
-    samples = sorted(samples)
-    n = len(samples)
-    if not n:
-        return f'<tr><th>{label}</th><td>0</td><td>—</td><td>—</td><td>—</td></tr>'
-    median = duration(samples[(n - 1) // 2][0])
-    tail = duration(samples[(9 * n - 1) // 10][0])
-    slow, number = samples[-1]
-    return (f'<tr><th>{label}</th><td>{n}</td><td>{median}</td><td>{tail}</td>'
-            f'<td><a href="https://github.com/{REPO}/{path}/{int(number)}">{duration(slow)}</a></td></tr>')
-
-
-def rate(count, total):
-    return f'{count / total:.0%}' if total else '—'
-
-
-def render(runs, pulls):
-    timings = [[], [], []]
-    capacity, failures, retries = [], [], []
-    cancelled = 0
-    for run in runs:
-        number = int(run['id'])
-        if run['run_attempt'] > 1:
-            retries.append(number)
-        if run['conclusion'] == 'cancelled':
-            cancelled += 1
+def measure(run, jobs, number, capacity):
+    created = stamp(run['created_at'])
+    attempts = [[] for _ in range(run['run_attempt'])]
+    runner = mac = 0
+    failures = []
+    feedback = None
+    for j in executions(jobs):
+        attempts[j['run_attempt'] - 1].append(j)
+        mac += j['name'].endswith(' (aarch64-darwin)')
+        if j['runner_id'] and j['started_at']:
+            runner += max(0, stamp(j['completed_at']) - stamp(j['started_at']))
+        if j['conclusion'] not in ('failure', 'timed_out') or j['name'] in GATES:
             continue
-        pages = gh(f'repos/{REPO}/actions/runs/{number}/jobs?filter=all&per_page=50',
-                   '--paginate', '--slurp')
-        jobs = [job for page in pages for job in page['jobs']]
-        if len(jobs) != pages[0]['total_count']:
-            raise ValueError(f'Incomplete job history for run {number}')
-        missed, green = measure(run, jobs)
-        if missed:
-            capacity.append(number)
-        if green:
-            for series, value in zip(timings, green):
-                if value is not None:
-                    series.append((value, number))
-        elif run['conclusion'] in ('failure', 'timed_out'):
-            failures.append(number)
+        step = next((s for s in j['steps'] if s['conclusion'] in ('failure', 'timed_out')), {})
+        when = stamp(step.get('completed_at') or j['completed_at']) - created
+        feedback = when if feedback is None else min(feedback, when)
+        recovered = any(k['name'] == j['name'] and k['conclusion'] == 'success'
+                        and k['run_attempt'] > j['run_attempt'] for k in jobs)
+        failures.append(dict(job=j['name'][:120], step=step.get('name', 'Job failed')[:100],
+                             id=j['id'], recovered=recovered))
+    gates = [next((j for j in group if j['name'] == GATE), None) for group in attempts]
+    path = finish_path(created, attempts, capacity)
+    elapsed = sum(p['seconds'] for p in path)
+    state = (gates[-1] or {}).get('conclusion', 'other')
+    first = (gates[0] or {}).get('conclusion', 'other')
+    if run['conclusion'] == 'cancelled':
+        state = 'cancelled'
+        if len(attempts) == 1:
+            first = 'cancelled'
+    if state == 'timed_out':
+        state = 'failure'
+    retry = created + elapsed - stamp(gates[0]['completed_at']) if len(gates) > 1 and gates[0] else None
+    return dict(id=run['id'], number=number, created=created, state=state, attempts=len(attempts),
+                first=first, elapsed=elapsed, feedback=feedback,
+                retry=retry, runner=runner, mac=mac, capacity=len(capacity), superseded=False,
+                failures=failures, path=path, nix=None)
 
-    def examples(label, ids):
-        links = ' '.join(f'<a href="https://github.com/{REPO}/actions/runs/{i}">#{i}</a>' for i in ids[:2])
-        return f'<li><b>{len(ids)}</b> {label} {links}</li>'
 
-    gate, total, longest = timings
-    merged = [(_timestamp(p['mergedAt']) - _timestamp(p['createdAt']), p['number'])
-              for p in pulls if p['mergedAt']]
-    eligible = len(runs) - cancelled
-    return f'''<!doctype html>
-<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Homelab · CI and pull requests</title>
-<style>
-body{{margin:auto;max-width:900px;padding:4vw;color:#19353b;background:#f5f6f0;font:16px/1.5 system-ui;font-variant-numeric:tabular-nums}}
-header,section{{display:flex;gap:1rem;justify-content:space-between;flex-wrap:wrap}}
-header,p{{color:#435d60;font-size:.9rem}}a{{color:#006a61;text-underline-offset:3px}}
-h1{{font-size:clamp(2rem,5vw,3rem);letter-spacing:-.05em;margin:.5em 0}}
-article{{flex:1 1 125px;background:#123e43;color:white;border-radius:14px;padding:1rem}}
-strong{{display:block;color:#aff1ca;font-size:2rem}}div{{overflow:auto}}
-table{{width:100%;border-collapse:collapse;white-space:nowrap;background:white}}
-th,td{{text-align:right;padding:.8rem;border-bottom:1px solid #dbe3dc}}th:first-child{{text-align:left}}
-ul{{padding:0;list-style:none}}li{{padding:.3rem 0}}li a{{font-size:.85rem}}b{{display:inline-block;min-width:2ch}}
-</style>
-<header><a href="https://github.com/{REPO}">{REPO}</a>Updated {datetime.now(timezone.utc):%d %b %Y · %H:%M UTC}</header>
-<h1>CI and pull requests</h1>
-<section>
-<article><strong>{len(gate)} / {eligible}</strong>Green gates</article>
-<article><strong>{rate(sum(t <= 300 for t, _ in gate), eligible)}</strong>Green by 5 min</article>
-<article><strong>{rate(sum(t <= 600 for t, _ in gate), eligible)}</strong>Green by 10 min</article>
-<article><strong>{len(merged)} / {len(pulls)}</strong>PRs merged</article>
-</section>
-<p>Latest {len(runs)} completed Nix CI pull request runs · {cancelled} cancelled runs excluded from gate rates.
-Failures count against both targets. PRs sampled separately by creation date.</p>
-<h2>Where time goes</h2>
-<div><table><thead><tr><th>Elapsed time</th><th>Samples</th><th>P50</th><th>P90</th><th>Slowest ↗</th></tr></thead>
-<tbody>
-{row('Required CI', gate)}
-{row('Runner total', total)}
-{row('Longest job', longest)}
-{row('First human review', reviews(pulls, 'User'), 'pull')}
-{row('First bot review', reviews(pulls, 'Bot'), 'pull')}
-{row('Merge', merged, 'pull')}
-</tbody></table></div>
-<p>Nearest-rank percentiles. Green runs only: creation to final Required CI success, including queues and retries.
-Runner time sums assigned jobs across attempts, including parallel work, not billed minutes.
-PR clocks start at opening and stop at the first submitted non-author review of each type or merge.
-Missing milestones and incomplete review histories are omitted.</p>
-<h2>Retries and failures</h2>
-<ul>{examples('runs retried', retries)}{examples('first attempts blocked only by Mac capacity', capacity)}{examples('final failures or timeouts', failures)}</ul>
-<p>Retries include cancelled runs. For other runs, capacity requires GitHub to confirm that no hosted runner acquired the Mac jobs and no other executor failed. Categories may overlap. Links show recent examples.</p>
-</html>'''
+def capacity_jobs(jobs):
+    return {j['id'] for j in executions(jobs) if j['conclusion'] == 'cancelled'
+            and j['name'].endswith(' (aarch64-darwin)') and j['runner_id'] == 0 and not j['steps']
+            and any(note['annotation_level'] == 'failure' and note['message'] == CAPACITY
+                    for note in api(f"check-runs/{j['id']}/annotations"))}
+
+
+def mark_superseded(runs):
+    latest = {}
+    for run in sorted(runs, key=lambda r: r['created'], reverse=True):
+        number = run['number']
+        if number is not None:
+            run['superseded'] = (run['state'] == 'cancelled' and number in latest
+                                 and latest[number] <= run['created'] + run['elapsed'])
+            latest[number] = run['created']
+
+
+def pages(endpoint, key):
+    # GitHub can reject large job pages, especially on partial retries.
+    count = 0
+    for page in range(1, 21):
+        result = api(f'{endpoint}&per_page=50&page={page}')
+        yield from result[key]
+        count += len(result[key])
+        if count >= result['total_count']:
+            return
+    raise ValueError(f'Incomplete GitHub result: {endpoint}')
+
+
+def recent(now):
+    # Filtered Actions endpoints cap results at 1,000. Split by time rather
+    # than silently dropping older runs. Keep enough for two 90-day windows.
+    start = (now - timedelta(days=180)).date()
+    end = now.date()
+    while end >= start:
+        since = max(start, end - timedelta(days=13))
+        yield from pages('actions/workflows/ci.yml/runs?event=pull_request&status=completed'
+                         f'&created={since}..{end}', 'workflow_runs')
+        end = since - timedelta(days=1)
+
+
+def update(history, pulls, now):
+    from nix_metrics import collect
+
+    runs = {row['id']: row for row in history.get('runs', [])}
+    # Backfill progressively within the repository's Actions API allowance.
+    # A rerun replaces its old observation; never count both as PR iterations.
+    pending = False
+    requests = 0
+
+    def artifact_api(endpoint, **options):
+        nonlocal requests
+        requests += 1
+        return api(endpoint, **options)
+
+    added = 0
+    for run in recent(now):
+        ident = run['id']
+        if ident in runs and runs[ident]['attempts'] == run['run_attempt']:
+            continue
+        if added >= 32 or requests >= 300:
+            pending = True
+            break
+        added += 1
+        try:
+            jobs = list(pages(f'actions/runs/{ident}/jobs?filter=all', 'jobs'))
+            row = measure(run, jobs, associate(run, pulls), capacity_jobs(jobs))
+            if row['state'] != 'cancelled':
+                refs = run['pull_requests']
+                run['base_sha'] = refs[0]['base']['sha'] if len(refs) == 1 else None
+                row['nix'] = collect(run, artifact_api)
+        except (subprocess.CalledProcessError, ValueError) as error:
+            print(f'Incomplete API response for run {ident}: {error}', file=sys.stderr)
+            pending = True
+            continue
+        runs[ident] = row
+    rows = sorted(runs.values(), key=lambda r: r['created'], reverse=True)
+    mark_superseded(rows)
+    return dict(runs=rows, pulls=list(map(pull, pulls)), backfill=pending)
+
+
+def render(history, now):
+    template = Path(__file__).with_name('dashboard.html').read_text()
+    # Job names and PR titles are untrusted, including in a JSON script tag.
+    data = json.dumps(dict(history, updated=int(now.timestamp())), separators=(',', ':'), allow_nan=False)
+    return template.replace('__METRICS_DATA__', data.replace('<', r'\u003c'))
 
 
 if __name__ == '__main__':
-    runs = gh(f'repos/{REPO}/actions/workflows/ci.yml/runs?event=pull_request&status=completed&per_page=30')
-    pulls = gh('graphql', '-f', f'query={PULLS}')['data']['repository']['pullRequests']
-    print(render(runs['workflow_runs'], pulls['nodes']))
+    directory = Path(sys.argv[1])
+    directory.mkdir(exist_ok=True)
+    archive = directory / 'history.json'
+    previous = json.loads(archive.read_bytes()) if archive.exists() else {}
+    now = datetime.now(timezone.utc)
+    records = json.loads(subprocess.check_output(
+        ['gh', 'api', 'graphql', '--paginate', '--slurp', '-f', f'query={PULLS}']))
+    pulls = [pr for page in records for pr in page['data']['repository']['pullRequests']['nodes']]
+    history = update(previous, pulls, now)
+    archive.write_text(json.dumps(history, separators=(',', ':'), allow_nan=False) + '\n')
+    (directory / 'index.html').write_text(render(history, now))
