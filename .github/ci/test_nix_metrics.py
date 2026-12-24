@@ -29,12 +29,13 @@ def test_nix_metrics():
         files[aid] = data
         runs[run].append(dict(name=name, id=aid, size_in_bytes=len(data), expired=False))
 
+    conclusion = 'success'
     def api(path, binary=False):
         if binary:
             return files[int(path.split('/')[2])]
         if path.startswith('actions/workflows/'):
             assert f'head_sha={base}' in path
-            return dict(workflow_runs=[dict(id=2, head_sha=base, conclusion='success')])
+            return dict(workflow_runs=[dict(id=2, head_sha=base, conclusion=conclusion)])
         rows = runs[int(path.split('/')[2])]
         offset = 100 * (int(path.rsplit('=', 1)[1]) - 1)
         return dict(total_count=len(rows), artifacts=rows[offset:offset + 100])
@@ -77,6 +78,16 @@ def test_nix_metrics():
     assert data['platforms'] == [dict(name=SYSTEMS[0], evaluation=3, memory=256)]
     assert data['expensive'] == [dict(name='tool', seconds=3, count=3)]
     assert 'private' not in json.dumps(data) and '/nix/store' not in json.dumps(data)
+    conclusion = None
+    assert collect(dict(id=1), api)['pendingBase']
+    conclusion = 'success'
+    original = files.copy()
+    for aid, system in zip((1, 3, 5), SYSTEMS):
+        clean = dict(role='build', group='checks', system=system, check=name, checks=[dict(name=name, drvPath=drv)])
+        files[aid] = archive(**{'groups.json': dict(receipts=[clean]), 'nix.jsonl': sample | dict(cold=True)})
+    cold = collect(dict(id=1), api)
+    assert cold['workload'] == 'cold' and cold['changed'] == 1 and not cold.get('pendingBase')
+    files.update(original)
     # Removing a check is a workload change even when all survivors match.
     plan[SYSTEMS[0]]['inventory']['fast'].append(dict(name='old', hosted=True))
     files[9] = archive(**{'check-inventory.json': plan})

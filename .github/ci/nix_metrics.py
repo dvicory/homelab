@@ -272,17 +272,21 @@ def collect(run, api):
     # Only compare with the actual PR base, not a nearby run or today's main.
     endpoint = f'actions/workflows/ci.yml/runs?branch=main&event=push&head_sha={base}&per_page=3'
     for prior in api(endpoint)['workflow_runs']:
+        if prior['head_sha'] == base and prior['conclusion'] is None:
+            result['pendingBase'] = True
         if prior['head_sha'] == base and prior['conclusion'] == 'success':
             artifacts = _artifacts(api, prior['id'])
             expected, vms = _inventory(api, prior['id'], artifacts)
             previous, _ = _checks(api, prior['id'], artifacts, expected)
             previous = _complete(api, prior['id'], artifacts, previous, vms, {})
             if previous:
+                result.pop('pendingBase', None)
                 keys = checks.keys() | previous.keys()
                 changed = sorted(key for key in keys if previous.get(key) != checks.get(key))
                 result.update(changed=len(changed), compared=len(keys), removed=len(keys) - len(checks),
                               invalidated=[f'{s}: {name}' + (' (removed)' if (s, name) not in checks else '')
-                                           for s, name in changed[:10]],
-                              workload='unchanged' if not changed else 'narrow' if len(changed) * 5 <= len(keys) else 'broad')
+                                           for s, name in changed[:10]])
+                if result['workload'] != 'cold':
+                    result['workload'] = 'unchanged' if not changed else 'narrow' if len(changed) * 5 <= len(keys) else 'broad'
             break
     return result

@@ -13,8 +13,11 @@ PULLS = '''query($endCursor:String){repository(owner:"dvicory", name:"homelab"){
     pageInfo{hasNextPage endCursor}
     nodes{number title createdAt closedAt mergedAt headRefName headRefOid headRepository{nameWithOwner}
       author{login} reviews(first:100){nodes{submittedAt state author{__typename login}} pageInfo{hasNextPage}}
-      files(first:100){nodes{path}}}
+      files(first:100){nodes{path} pageInfo{hasNextPage endCursor}}}
   }
+}}'''
+FILES = '''query($number:Int!, $after:String!){repository(owner:"dvicory", name:"homelab"){
+  pullRequest(number:$number){files(first:100,after:$after){nodes{path} pageInfo{hasNextPage endCursor}}}
 }}'''
 GATE = 'Required CI'
 GATES = ('All required CI', GATE)
@@ -30,6 +33,17 @@ def stamp(value):
     return int(_timestamp(value)) if value else None
 
 
+def changed_paths(pr):
+    page = pr['files']
+    while True:
+        yield from (f['path'] for f in page['nodes'])
+        if not page['pageInfo']['hasNextPage']:
+            return
+        result = subprocess.check_output(['gh', 'api', 'graphql', '-f', f'query={FILES}',
+                                          '-F', f"number={pr['number']}", '-f', f"after={page['pageInfo']['endCursor']}"])
+        page = json.loads(result)['data']['repository']['pullRequest']['files']
+
+
 def pull(pr):
     created = stamp(pr['createdAt'])
     result = dict(number=pr['number'], created=created, merged=stamp(pr['mergedAt']), review=None, bot=None)
@@ -42,9 +56,9 @@ def pull(pr):
                 elapsed = stamp(review['submittedAt']) - created
                 if result[field] is None or result[field] > elapsed:
                     result[field] = elapsed
-    result['ci'] = bool(result['merged'] and any(f['path'].startswith((
+    result['ci'] = bool(result['merged'] and any(path.startswith((
         '.github/ci/', '.github/workflows/ci.yml', '.github/workflows/runtime.yml',
-        'modules/flake/ci.nix', 'modules/den/policies/verification.nix')) for f in pr['files']['nodes']))
+        'modules/flake/ci.nix', 'modules/den/policies/verification.nix')) for path in changed_paths(pr)))
     if result['ci']:
         result['title'] = pr['title'][:120]
     return result
@@ -151,7 +165,14 @@ def measure(run, jobs, number, capacity):
                         and k['run_attempt'] > j['run_attempt'] for k in jobs)
         failures.append(dict(job=j['name'][:120], step=step.get('name', 'Job failed')[:100],
                              id=j['id'], recovered=recovered))
-    gates = [next((j for j in group if j['name'] == GATE), None) for group in attempts]
+    # Carried gates still decide the verdict, but do not consume runner time.
+    gates = [None] * len(attempts)
+    for j in jobs:
+        if j['name'] == GATE and j['conclusion'] != 'skipped' and j['completed_at']:
+            gates[j['run_attempt'] - 1] = j
+    end = gates[-1]['completed_at'] if gates[-1] else None
+    if end:
+        attempts = [[j for j in group if j['completed_at'] <= end] for group in attempts]
     path = finish_path(created, attempts, capacity)
     elapsed = sum(p['seconds'] for p in path)
     def outcome(gate):
@@ -228,7 +249,9 @@ def update(history, pulls, now):
     added = 0
     for run in recent(now):
         ident = run['id']
-        if ident in runs and runs[ident]['attempts'] == run['run_attempt']:
+        previous = runs.get(ident)
+        if (previous and previous['attempts'] == run['run_attempt']
+                and not (previous['nix'] or {}).get('pendingBase')):
             continue
         if added >= 32 or requests >= 300:
             pending = True

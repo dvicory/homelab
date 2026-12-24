@@ -37,6 +37,11 @@ recovered = measure(run, [timeout, last], 9, set())
 assert recovered['first'] == 'failure' and recovered['state'] == 'success'
 single = measure(run | dict(run_attempt=1, conclusion='timed_out'), [timeout], 9, set())
 assert single['first'] == single['state'] == 'failure'
+passed = gate | dict(conclusion='success')
+copied = passed | dict(id=8, run_attempt=2, created_at=at(300))
+late = measure(run, [linux, passed, carried, copied, retry], 9, set())
+assert late['state'] == 'success' and late['elapsed'] == 210 and late['runner'] == 185
+assert measure(run, [passed, copied | dict(conclusion='skipped')], 9, set())['state'] == 'other'
 
 legacy = job(9, 'All required CI', 170, 177, 180, 'failure')
 old_path = measure(run, [linux, legacy, gate, carried, retry, last], 9, set())
@@ -63,7 +68,7 @@ items = [review, dict(review, author=dict(login='bot', __typename='Bot')),
          dict(review, submittedAt=at(300), author=dict(login='peer', __typename='User'))]
 pr = dict(number=9, createdAt=at(0), closedAt=at(400), mergedAt=at(400), author=owner,
           headRepository=dict(nameWithOwner='owner/repo'), headRefName='feature', headRefOid='abc',
-          title='</script><img src=x>', files=dict(nodes=[dict(path='.github/workflows/ci.yml')]),
+          title='</script><img src=x>', files=dict(nodes=[dict(path='.github/workflows/ci.yml')], pageInfo=dict(hasNextPage=False)),
           reviews=dict(nodes=items, pageInfo=dict(hasNextPage=False)))
 summary = pull(pr)
 assert summary['review'] == 300 and summary['bot'] == 10 and summary['ci']
