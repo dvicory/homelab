@@ -1,17 +1,21 @@
 """Read optional CI observations, never execution evidence for the verifier."""
 from collections import Counter
+from functools import cache
 from io import BytesIO
 import json
 import re
 from zipfile import BadZipFile, ZipFile, ZIP_DEFLATED, ZIP_STORED
 import zlib
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
+from evidence import proof_name
 from verify import executed
 
 DRV = re.compile(r'[0-9abcdfghijklmnpqrsvwxyz]{32}-([A-Za-z0-9+._?=-]{1,207})\.drv')
-CHECK_NAME = re.compile(r'(?!.*nix/store/)[A-Za-z0-9+._@=-][A-Za-z0-9+._@=/:-]{0,127}')
+CHECK_NAME = re.compile(r'(?!.*nix/store/)(?!.*\.\.)(?!.*//)[A-Za-z0-9+._@=-][A-Za-z0-9+._@=/:-]{0,127}')
 INVALID = (AttributeError, KeyError, TypeError, ValueError, RecursionError, IndexError)
+INVALID_ARCHIVE = INVALID + (BadZipFile, RuntimeError, EOFError, zlib.error)
+MAX_DRVS = 512
 
 
 def _artifacts(api, rid):
@@ -27,13 +31,13 @@ def _artifacts(api, rid):
     raise ValueError(f'Incomplete artifact history for {rid}')
 
 
-def _read(api, aid, filename):
+def _read(api, aid, filename, *, sidecar=True):
     if not aid:
         return None, []
     data = api(f'actions/artifacts/{aid}/zip', binary=True)
     if len(data) > 262144:
         return None, []
-    result = None
+    lines = []
     try:
         with ZipFile(BytesIO(data)) as archive:
             names = archive.namelist()
@@ -44,19 +48,20 @@ def _read(api, aid, filename):
                 if info.file_size > 1048576 or info.compress_type not in (ZIP_DEFLATED, ZIP_STORED):
                     raise ValueError('unexpected artifact member')
                 return archive.read(info)
+            if sidecar and filename == 'groups.json' and 'nix.jsonl' in names:
+                try:
+                    raw = member('nix.jsonl')
+                    lines = list(BytesIO(raw)) if raw.count(b'\n') + (not raw.endswith(b'\n')) <= 2048 else None
+                except INVALID_ARCHIVE:
+                    lines = None
             if filename == 'groups.json' and filename not in names:
                 # Older group receipts recorded individual identities under checks.
                 result = {'receipts': [json.loads(member('ci-receipt.json'))]}
             else:
                 result = json.loads(member(filename))
-            lines = []
-            if filename == 'groups.json' and 'nix.jsonl' in names:
-                raw = member('nix.jsonl')
-                if raw.count(b'\n') <= 2048:
-                    lines = list(BytesIO(raw))
             return result, lines
-    except INVALID + (BadZipFile, RuntimeError, EOFError, zlib.error):
-        return result, []  # A damaged optional sidecar doesn't erase the receipt.
+    except INVALID_ARCHIVE:
+        return None, lines  # A partial worker may have uploaded only the sidecar.
 
 
 def _inventory(api, rid, artifacts):
@@ -78,18 +83,16 @@ def _inventory(api, rid, artifacts):
         return {}, {}
 
 
-def _checks(api, rid, artifacts, expected, samples=None):
+def _checks(api, rid, artifacts, expected, *, current=False):
     # A fully reused Darwin group is recorded by the bootstrap planner instead.
     checks = {}
     misses = set()
     for system in expected:
         names = [f'ci-receipt-{system}-checks-group-{rid}']
-        if system == 'aarch64-darwin' and (samples is not None or names[0] not in artifacts):
+        if system == 'aarch64-darwin' and (current or names[0] not in artifacts):
             names.append(f'ci-receipt-bootstrap-{rid}')
         for name in names:
-            bundle, lines = _read(api, artifacts.get(name), 'groups.json')
-            if samples is not None:
-                samples.extend((system, row) for row in valid_samples(lines))
+            bundle, _ = _read(api, artifacts.get(name), 'groups.json', sidecar=False)
             if not bundle:
                 continue
             try:
@@ -168,22 +171,97 @@ def _complete(api, rid, artifacts, checks, expected, resolved):
     return checks | resolved if checks and checks.keys().isdisjoint(resolved) else {}
 
 
-def _workers(api, rid, artifacts, runtime, samples):
-    workers = set()
-    sampled = 0
-    for system, names in runtime.items():
-        for name in sorted(names):
-            aid = artifacts.get(f'ci-receipt-{system}-runtime-{quote(name, safe="")}-{rid}')
-            if not aid:
+def job_id(jobs, system, group, check, attempt):
+    if type(attempt) is not int or attempt <= 0:
+        return None
+    def matches(name):
+        if group == 'bootstrap':
+            return system in ('aarch64-darwin', 'aarch64-linux') and name == 'Resolve Darwin outputs and prepare the builder'
+        if group == 'checks':
+            return name in (f'checks ({system})', f'Checks and outputs ({system})')
+        if group == 'runtime' and check:
+            return re.fullmatch(r'(?:runtime \([0-9]+\) / )?' + re.escape(f'{check} ({system})'), name)
+        return False
+
+    candidates = [j.get('id') for j in jobs if type(j.get('run_attempt')) is int
+                  and j['run_attempt'] == attempt and j.get('conclusion') != 'skipped'
+                  and isinstance(j.get('name'), str) and matches(j['name'])]
+    if len(candidates) == 1 and type(candidates[0]) is int and candidates[0] > 0:
+        return candidates[0]
+
+
+def _attempt(bundle, system, group, check, latest):
+    # Reused receipts carry the source run's attempt, not this worker's.
+    if type(latest) is not int or latest < 1:
+        return None
+    receipts = bundle.get('receipts', []) if isinstance(bundle, dict) else []
+    attempt = None
+    if not isinstance(receipts, list):
+        return None
+    for row in receipts:
+        if not isinstance(row, dict):
+            return None
+        if row.get('reusedFrom') is not None or 'attempt' not in row:
+            continue
+        if group == 'bootstrap':
+            if (row.get('role') != 'bootstrap' or row.get('system') != 'aarch64-linux'
+                    or row.get('group') != 'darwinLinuxBuilder' or row.get('check') != ''):
                 continue
-            workers.add((system, name))
-            if len(workers) <= 32:
-                _, lines = _read(api, aid, 'groups.json')
-                lines = list(valid_samples(lines))
-                if lines:
-                    samples.extend((system, line) for line in lines)
-                    sampled += 1
-    return sampled, workers
+        elif (row.get('role') != 'build' or row.get('system') != system or row.get('group') != group
+              or (group == 'runtime' and row.get('check') != check)):
+            continue
+        value = row['attempt']
+        if type(value) is not int or not 1 <= value <= latest or attempt not in (None, value):
+            return None
+        attempt = value
+    return attempt or (1 if latest == 1 else None)
+
+
+def _workers(api, run, artifacts, jobs, result, runtime, workers):
+    # Read sidecars independently: a failed run may have no complete inventory.
+    rid = run['id']
+    groups = sampled = 0
+    for name, aid in sorted(artifacts.items()):
+        if name == f'ci-receipt-bootstrap-{rid}':
+            system, group, check = 'aarch64-darwin', 'bootstrap', None
+        else:
+            match = re.fullmatch(fr'ci-receipt-([a-z0-9_]+-[a-z0-9_]+)-(checks-group|runtime-(.+))-{rid}', name)
+            if not match or len(match[1]) > 48:
+                continue
+            system, group, check = match[1], 'checks', None
+            if match[3]:
+                group, check = 'runtime', unquote(match[3])
+                if not CHECK_NAME.fullmatch(check) or quote(check, safe='') != match[3]:
+                    continue
+                if runtime and check not in runtime.get(system, ()):
+                    continue
+                workers.add((system, check))
+            else:
+                groups += 1
+            if (group == 'runtime' and len(workers) > 32) or (group == 'checks' and groups > 8):
+                result['activitiesTruncated'] = True
+                continue
+        bundle, lines = _read(api, aid, 'groups.json')
+        if lines is None:
+            result['activitiesTruncated'] = True
+            continue
+        if group == 'bootstrap' and lines and run.get('run_attempt') != 1:
+            receipt, _ = _read(api, aid, 'ci-receipt.json')
+            if receipt:
+                bundle = {'receipts': [receipt]}
+        activity = None
+        for row in valid_samples(lines):
+            if activity is None:
+                attempt = _attempt(bundle, system, group, check, run.get('run_attempt'))
+                activity = dict(system=system, group=group, check=check, attempt=attempt,
+                                jobId=job_id(jobs, system, group, check, attempt), drvs=[],
+                                built=0, substituted=0, buildSeconds=0, substitutionSeconds=0,
+                                evaluationSeconds=None, memory=None)
+                result['activities'].append(activity)
+                sampled += group == 'runtime'
+            yield activity, row
+    if result['activities'] and (runtime or workers):
+        result.update(runtimeSampled=sampled, runtimeWorkers=len(workers))
 
 
 def valid_samples(lines):
@@ -213,7 +291,8 @@ def validate_sample(row):
         elapsed, rss = row['evaluation'], row['memory']
         if (type(elapsed) not in (int, float) or not 0 <= elapsed <= 21600
                 or type(rss) not in (int, float) or not 0 <= rss <= 1048576
-                or not isinstance(row.get('base', ''), str) or type(row.get('cold', False)) is not bool):
+                or (row.get('base') is not None and not isinstance(row['base'], str))
+                or type(row.get('cold', False)) is not bool):
             raise ValueError('invalid evaluation')
 
 
@@ -223,7 +302,11 @@ def _activities(result, samples):
     bases = set()
     cold = set()
     build_time = substitute_time = 0
-    for system, row in samples:
+    remaining = MAX_DRVS
+    for activity, row in samples:
+        system = activity['system']
+        for field in ('built', 'substituted', 'buildSeconds', 'substitutionSeconds'):
+            activity[field] += row[field]
         built += row['built']
         substituted += row['substituted']
         build_time += row['buildSeconds']
@@ -231,11 +314,24 @@ def _activities(result, samples):
         for drv, duration in row['drvs']:
             counts[drv] += 1
             seconds[drv] += duration
+            if remaining:
+                activity['drvs'].append((drv, duration))
+                remaining -= 1
+            else:
+                result['activitiesTruncated'] = True
         if 'evaluation' in row:
+            activity['evaluationSeconds'] = (activity['evaluationSeconds'] or 0) + row['evaluation']
+            activity['memory'] = max(activity['memory'] or 0, row['memory'])
             evaluations[system] += row['evaluation']
             peaks[system] = max(peaks[system], row['memory'])
             bases.add(row.get('base'))
             cold.add(row.get('cold'))
+    if not result['activities']:
+        return None
+    for activity in result['activities']:
+        for field in ('buildSeconds', 'substitutionSeconds', 'evaluationSeconds'):
+            if activity[field] is not None:
+                activity[field] = round(activity[field], 3)
     result.update(built=built, substituted=substituted,
                   buildSeconds=round(build_time, 3), substitutionSeconds=round(substitute_time, 3),
                   evaluationSeconds=round(sum(evaluations.values()), 3) if evaluations else None,
@@ -249,29 +345,42 @@ def _activities(result, samples):
     return bases.pop() if len(bases) == 1 else None
 
 
-def collect(run, api):
+def collect(run, api, jobs=()):
+    from members import observe
+
+    api = cache(api)  # Share archive downloads across filenames and observers for this run only.
+    def read(aid, filename):
+        return _read(api, aid, filename, sidecar=False)[0]
+
     rid = run['id']
     artifacts = _artifacts(api, rid)
-    samples = []
     expected, vms = _inventory(api, rid, artifacts)
-    checks, misses = _checks(api, rid, artifacts, expected, samples)
+    checks, misses = _checks(api, rid, artifacts, expected, current=True)
     reused = len(checks) - len(misses) if misses is not None else None
     resolved, dispatches = {}, set()
     runtime = _runtime(api, rid, artifacts, vms.get('x86_64-linux'), resolved, dispatches)
-    sampled, workers = _workers(api, rid, artifacts, vms, samples)
-    if not (checks or runtime or samples):
-        return None
     result = dict(workload='unknown', total=len(checks) or None, reused=reused, changed=None, invalidated=[],
                   unchangedMisses=None, repeatDispatches=None,
                   compared=None, removed=None, runtimeSampled=None, runtimeWorkers=None, vmBuilds=None,
                   buildSeconds=None, substitutionSeconds=None, evaluationSeconds=None,
                   built=None, substituted=None, duplicates=None, expensive=[], platforms=[], runtime=runtime)
-    base = run.get('base_sha')
-    if samples:
-        recorded = _activities(result, samples)
-        result.update(runtimeSampled=sampled, runtimeWorkers=len(workers))
-        base = base or recorded
-    if not isinstance(base, str) or not re.fullmatch('[0-9a-f]{40}', base):
+    result.update(activities=[], activitiesTruncated=False, membersTruncated=False)
+    result['members'] = observe(run, artifacts, read, jobs, coverage=result)
+    workers = set()
+    recorded = _activities(result, _workers(api, run, artifacts, jobs, result, vms, workers))
+    if run.get('event') in ('push', 'schedule'):
+        proof = read(artifacts.get(proof_name(run['run_attempt'])), 'proof.json')
+        if (isinstance(proof, dict) and proof.get('run') == str(rid)
+                and proof.get('attempt') == run['run_attempt'] and proof.get('source') == run['head_sha']
+                and proof.get('event') == run['event'] and type(proof.get('partial')) is bool
+                and isinstance(proof.get('builds'), list) and isinstance(proof.get('results'), dict)
+                and isinstance(proof.get('failed'), list)):
+            result['publication'] = dict(partial=proof['partial'], builds=len(proof['builds']),
+                                         native=len(proof['results']), failed=len(proof['failed']))
+    if not (checks or runtime or result['activities'] or result['members'] or result.get('publication')):
+        return None
+    base = run.get('base_sha') or recorded
+    if run.get('event') in ('push', 'schedule') or not isinstance(base, str) or not re.fullmatch('[0-9a-f]{40}', base):
         return result
     result['baseSha'] = base
     if not checks:

@@ -95,6 +95,7 @@ jobs:
           VENDORS: ${{ toJSON(matrix.vendors) }}
         run: bash .github/ci/rewind.sh select
       - name: Build
+        id: execute
         env:
           SYSTEM: ${{ matrix.system }}
           GROUP: ${{ matrix.group }}
@@ -102,6 +103,14 @@ jobs:
           NIX_SAMPLE: ${{ runner.temp }}/nix.jsonl
           FRESH_RUNTIME: ${{ matrix.fresh || false }}
         run: python3 .github/ci/plan_outputs.py
+      - name: Save failed runtime inputs for metrics only
+        if: failure() && steps.execute.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-metrics-failure-execute-${{ inputs.lane }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/failed.json
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Upload successful build receipt
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

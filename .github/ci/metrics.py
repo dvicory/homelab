@@ -1,4 +1,5 @@
 """Read GitHub metadata on main. Only normalized observations reach Pages."""
+from bisect import bisect_left, bisect_right
 import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -21,7 +22,8 @@ FILES = '''query($number:Int!, $after:String!){repository(owner:"dvicory", name:
   pullRequest(number:$number){files(first:100,after:$after){nodes{path} pageInfo{hasNextPage endCursor}}}
 }}'''
 GATE = 'Required CI'
-GATES = ('All required CI', GATE)
+NIGHTLY = 'Nightly independent CI'
+GATES = ('All required CI', GATE, NIGHTLY)
 SCHEMA = 1
 CAPACITY = 'The job was not acquired by Runner of type hosted even after multiple attempts'
 
@@ -185,6 +187,7 @@ def job_times(attempts, created):
 
 def measure(run, jobs, number, capacity):
     created = stamp(run['created_at'])
+    completed = created
     attempts = [[] for _ in range(run['run_attempt'])]
     if any(not 1 <= j['run_attempt'] <= len(attempts) for j in jobs):
         raise ValueError('Workflow attempt changed while fetching jobs')
@@ -192,6 +195,7 @@ def measure(run, jobs, number, capacity):
     failures = []
     feedback = None
     for j in executions(jobs):
+        completed = max(completed, stamp(j['completed_at']))
         attempts[j['run_attempt'] - 1].append(j)
         seconds = 0
         if j['runner_id'] and j['started_at']:
@@ -210,10 +214,11 @@ def measure(run, jobs, number, capacity):
         failures.append(dict(job=job_label(j['name']), step=step.get('name', 'Runner assignment' if unassigned else 'Job failed')[:100],
                              id=j['id'], recovered=recovered, cause=cause, at=when, seconds=seconds,
                              wait=max(0, when + created - stamp(j['created_at'])) if unassigned else 0))
+    verdict = NIGHTLY if run.get('event') == 'schedule' else GATE
     # Carried gates still decide the verdict, but do not consume runner time.
     gates = [None] * len(attempts)
     for j in jobs:
-        if j['name'] == GATE and j['conclusion'] != 'skipped' and j['completed_at']:
+        if j['name'] == verdict and j['conclusion'] != 'skipped' and j['completed_at']:
             gates[j['run_attempt'] - 1] = j
     end = gates[-1]['completed_at'] if gates[-1] else None
     first_green = min((stamp(g['completed_at']) for g in gates if g and g['conclusion'] == 'success'), default=None)
@@ -232,7 +237,7 @@ def measure(run, jobs, number, capacity):
             first = 'cancelled'
     retry = stamp(end) - stamp(gates[0]['completed_at']) if len(gates) > 1 and gates[0] and end else None
     return dict(id=run['id'], number=number, created=created, state=state, attempts=len(attempts),
-                first=first, firstGreenAt=first_green, elapsed=elapsed, feedback=feedback,
+                first=first, firstGreenAt=first_green, elapsed=elapsed, completed=completed, feedback=feedback,
                 retry=retry, runner=runner, superseded=False, timings=job_times(attempts, created),
                 failures=failures, path=path, nix=None)
 
@@ -280,6 +285,38 @@ def pages(endpoint, key):
     raise ValueError(f'Incomplete GitHub result: {endpoint}')
 
 
+def worker_times(jobs):
+    """Step wall times and Nix activity times overlap. Don't add them together."""
+    for job in executions(jobs):
+        assigned = stamp(job['started_at']) if job['runner_id'] else None
+        ready, done = stamp(job['created_at']), stamp(job['completed_at'])
+        phases = {}
+        for step in job['steps']:
+            if step['conclusion'] == 'skipped' or not step['started_at'] or not step['completed_at']:
+                continue
+            key = phase(step['name'])
+            phases[key] = phases.get(key, 0) + max(0, stamp(step['completed_at']) - stamp(step['started_at']))
+        yield dict(id=job['id'], job=job_label(job['name']), attempt=job['run_attempt'],
+                   state=job['conclusion'], ready=ready, started=assigned, completed=done,
+                   queueSeconds=max(0, (assigned or done) - ready), phases=phases)
+
+
+def mark_overlap(rows):
+    # Completed workflow windows only. Queues and retry waits can overlap
+    # without concurrent execution; this is not a runner utilization count.
+    # A carried green gate may precede the last worker on a later attempt.
+    windows = [(r['created'], r['completed']) for r in rows
+               if r.get('completed') is not None and r['completed'] > r['created']]
+    starts = sorted(t for t, _ in windows)
+    ends = sorted(t for _, t in windows)
+    for r in rows:
+        t, end = r['created'], r.get('completed')
+        if end is None:
+            r['overlappingRuns'] = None
+        else:
+            r['overlappingRuns'] = bisect_left(starts, end) - bisect_right(ends, t) - 1 if end > t else 0
+
+
 def recent(now):
     # Filtered Actions endpoints cap results at 1,000. Split by time rather
     # than silently dropping older runs. Keep enough for two 90-day windows.
@@ -287,8 +324,9 @@ def recent(now):
     end = now.date()
     while end >= start:
         since = max(start, end - timedelta(days=13))
-        yield from pages('actions/workflows/ci.yml/runs?event=pull_request&status=completed'
-                         f'&created={since}..{end}', 'workflow_runs')
+        for run in pages(f'actions/workflows/ci.yml/runs?status=completed&created={since}..{end}', 'workflow_runs'):
+            if run['event'] == 'pull_request' or (run['event'] in ('push', 'schedule') and run['head_branch'] == 'main'):
+                yield run
         end = since - timedelta(days=1)
 
 
@@ -299,7 +337,7 @@ def provenance(run, previous):
                if w['path'] == f"{REPO}/.github/workflows/security.yml@{w['sha']}"
                and re.fullmatch('[0-9a-f]{40}', w['sha'])]
     workflow = locals_[0] if len(locals_) == 1 else {}
-    refs = run['pull_requests']
+    refs = run['pull_requests'] if run['event'] == 'pull_request' else []
     base = refs[0]['base']['sha'] if len(refs) == 1 else None
     if not base and previous and previous['baseSource'] == 'github':
         base = previous['baseSha']
@@ -340,12 +378,13 @@ def diagnose(rows):
     return pending
 
 
-def update(history, pulls, now):
+def update(history, pulls, now, directory):
     if history and history.get('schemaVersion') != SCHEMA:
         raise ValueError('Incompatible CI history schema')
     from nix_metrics import collect, refresh_comparison
 
-    runs = {row['id']: row for row in history.get('runs', [])}
+    runs = {row['id']: row for key in ('runs', 'independent') for row in history.get(key, [])}
+    (directory / 'runs').mkdir(exist_ok=True)
     # Backfill progressively within the repository's Actions API allowance.
     # A rerun replaces its old observation; never count both as PR iterations.
     pending = False
@@ -361,46 +400,70 @@ def update(history, pulls, now):
         ident = run['id']
         previous = runs.get(ident)
         same_attempt = previous and previous['attempts'] == run['run_attempt']
-        if same_attempt and not (previous['nix'] or {}).get('pendingBase'):
+        indexed = same_attempt and previous.get('detail') and previous.get('completed') is not None
+        if indexed and not (previous['nix'] or {}).get('pendingBase'):
             continue
         if added >= 32 or requests >= 300:
             pending = True
             break
         added += 1
         try:
-            if same_attempt:
+            if indexed:
                 runs[ident] = previous | {'nix': refresh_comparison(previous['nix'], artifact_api)}
                 continue
             jobs = list(pages(f'actions/runs/{ident}/jobs?filter=all', 'jobs'))
-            row = measure(run, jobs, associate(run, pulls), capacity_jobs(run, jobs))
+            number = associate(run, pulls) if run['event'] == 'pull_request' else None
+            row = measure(run, jobs, number, capacity_jobs(run, jobs))
             row.update(provenance(run, previous if previous and previous['headSha'] == run['head_sha'] else None))
             if row['state'] != 'cancelled':
-                row['nix'] = collect(run | dict(base_sha=row['baseSha']), artifact_api)
+                row['nix'] = collect(run | dict(base_sha=row['baseSha']), artifact_api, list(executions(jobs)))
+                if same_attempt and previous['nix']:
+                    # Adding worker details to a pre-existing history row
+                    # must not replace measured values with partial samples.
+                    row['nix'] = (row['nix'] or {}) | previous['nix']
                 if row['nix']:
                     row['nix']['scope'] = 'run'
                 if not row['baseSha'] and (row['nix'] or {}).get('baseSha'):
                     row.update(baseSha=row['nix']['baseSha'], baseSource='telemetry')
+            row['detail'] = f'runs/{ident}.json'
+            nix = row['nix'] or {}
+            # Deferred base comparisons update only the index. Old receipts
+            # may have expired by then; never overwrite this attempt's detail.
+            if not same_attempt or not previous.get('detail'):
+                detail = dict(schemaVersion=SCHEMA, id=ident, attempts=run['run_attempt'],
+                              jobs=list(worker_times(jobs)), members=nix.get('members'),
+                              activities=nix.get('activities'), activitiesTruncated=nix.get('activitiesTruncated'),
+                              membersTruncated=nix.get('membersTruncated'))
+                (directory / row['detail']).write_text(json.dumps(detail, separators=(',', ':'), allow_nan=False) + '\n')
+            nix.pop('members', None)
+            nix.pop('activities', None)
         except (subprocess.CalledProcessError, ValueError) as error:
             print(f'Incomplete API response for run {ident}: {error}', file=sys.stderr)
             pending = True
             continue
         runs[ident] = row
-    rows = sorted(runs.values(), key=lambda r: r['created'], reverse=True)
+    all_rows = sorted(runs.values(), key=lambda r: r['created'], reverse=True)
+    mark_overlap(all_rows)
+    rows = [r for r in all_rows if r['event'] == 'pull_request']
+    independent = [r for r in all_rows if r['event'] != 'pull_request']
     mark_superseded(rows)
-    coverage = dict(runs=len(rows), withBase=sum(r['baseSha'] is not None for r in rows),
-                    pendingDiagnoses=diagnose(rows),
+    coverage = dict(runs=len(rows), independent=len(independent),
+                    withDetail=sum(bool(r.get('detail')) for r in all_rows),
+                    withBase=sum(r['baseSha'] is not None for r in rows),
+                    pendingDiagnoses=diagnose(all_rows),
                     withWorkflow=sum(r['workflowSha'] is not None for r in rows),
                     withNix=sum(r['nix'] is not None for r in rows),
                     withTimings=sum((r['nix'] or {}).get('buildSeconds') is not None for r in rows),
                     pendingBase=sum(bool((r['nix'] or {}).get('pendingBase')) for r in rows))
     return dict(schemaVersion=SCHEMA, updated=int(now.timestamp()), coverage=coverage,
-                runs=rows, pulls=list(map(pull, pulls)), backfill=pending)
+                runs=rows, independent=independent, pulls=list(map(pull, pulls)), backfill=pending)
 
 
 def render(history, now):
     template = Path(__file__).with_name('dashboard.html').read_text()
     # Job names and PR titles are untrusted, including in a JSON script tag.
-    data = json.dumps(dict(history, updated=int(now.timestamp())), separators=(',', ':'), allow_nan=False)
+    data = json.dumps({**history, 'independent': [], 'updated': int(now.timestamp())},
+                      separators=(',', ':'), allow_nan=False)
     return template.replace('__METRICS_DATA__', data.replace('<', r'\u003c'))
 
 
@@ -413,6 +476,6 @@ if __name__ == '__main__':
     records = json.loads(subprocess.check_output(
         ['gh', 'api', 'graphql', '--paginate', '--slurp', '-f', f'query={PULLS}']))
     pulls = [pr for page in records for pr in page['data']['repository']['pullRequests']['nodes']]
-    history = update(previous, pulls, now)
+    history = update(previous, pulls, now, directory)
     archive.write_text(json.dumps(history, separators=(',', ':'), allow_nan=False) + '\n')
     (directory / 'index.html').write_text(render(history, now))
