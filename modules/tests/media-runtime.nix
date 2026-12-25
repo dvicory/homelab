@@ -238,9 +238,17 @@ in
                 assert acquire() == {primary: mirror}
                 assert [call.args[0][-3:] for call in run.call_args_list if call.args[0][1] == "pull"] == [
                     ["--platform", "linux/amd64", primary], ["--platform", "linux/amd64", mirror]]
+                assert "DOCKER_CONFIG" not in run.call_args_list[2].kwargs["env"]
+                assert run.call_args_list[3].kwargs["env"]["DOCKER_CONFIG"]
             wrong = subprocess.CompletedProcess(["docker", "image", "inspect"], 0, stdout="linux/arm64")
+            # A mixed-architecture legacy store can keep reporting its default
+            # architecture after pulling the requested manifest successfully.
+            with patch("subprocess.run", side_effect=[wrong, pulled, wrong]) as run:
+                assert acceptance["ensure_image"](("docker",), {}, image, "linux/amd64", platform_inspect=False) == image
+                assert run.call_args_list[1].args[0][-3:] == ["--platform", "linux/amd64", image]
+                assert all("--platform" not in c.args[0] for c in run.call_args_list if c.args[0][1] == "image")
             denied = subprocess.CompletedProcess(["docker", "pull"], 1, stderr="unauthorized")
-            for replies, failure in (([denied], "image pull failed"), ([limited, pulled, wrong, wrong], "unavailable")):
+            for replies, failure in (([denied], "image pull failed"), ([limited, pulled, wrong], "unavailable")):
                 with patch("subprocess.run", side_effect=[missing, missing, *replies]), patch("time.sleep"):
                     try:
                         acquire()
