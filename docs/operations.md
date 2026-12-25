@@ -392,4 +392,5 @@ over the replacement.
 - [`luks-storage-migration`](operations/luks-storage-migration.md)
 - [`media`](operations/media.md)
 - [`monitoring`](operations/monitoring.md)
+- [`preserve`](operations/preserve.md)
 

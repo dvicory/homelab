@@ -16,6 +16,8 @@ in
     artifacts.kanidm = [ "identity" ];
   };
 
+  den.lib.homelab.kanidmImage = "docker.io/kanidm/server:1.11.2@sha256:d87475bf9c9cfd24872d8b25957c9fc13fc090ace09ddc37c3b25fe394b397ac";
+
   den.aspects.kubernetes.services.identity.settings.phase = lib.mkOption {
     type = lib.types.enum [
       "initial"
@@ -72,6 +74,11 @@ in
       !activated || builtins.pathExists idmAdminAge
     ) "Identity phases provisioning and normal require ${toString idmAdminAge}";
     {
+      preserve.identity-kanidm = {
+        state = "identity/kanidm";
+        consistency = "application";
+        version = lib.last (lib.splitString ":" (builtins.head (lib.splitString "@" flakeConfig.den.lib.homelab.kanidmImage)));
+      };
       retainedPaths.identity-kanidm = {
         uid = 1000;
         gid = 1000;
@@ -367,7 +374,7 @@ in
         "app.kubernetes.io/name" = "kanidm";
       };
       gatewaySelector.matchLabels."gateway.envoyproxy.io/owning-gateway-name" = "household";
-      image = "docker.io/kanidm/server:1.11.2@sha256:d87475bf9c9cfd24872d8b25957c9fc13fc090ace09ddc37c3b25fe394b397ac";
+      image = flakeConfig.den.lib.homelab.kanidmImage;
       # Kanidm's retained path and native export support are facts for Preserve.
       # Capture cadence, retention, targets, and restore policy belong there.
       serverConfig = ''
