@@ -224,6 +224,14 @@ def account(plan, inventories, receipts, reports, artifacts, *, prior=None, reus
     return verified
 
 
+def current_observations(receipts, artifacts, attempt):
+    # A retry can overwrite diagnostics without replacing the old success.
+    # Exclude those stale pairs before matching reports, never at the full gate.
+    carried = {key(r) for r in receipts if r.get("attempt") != attempt}
+    return ([r for r in receipts if r.get("attempt") == attempt],
+            [a for a in artifacts if key(a) not in carried])
+
+
 def fresh_results(receipts, verified, attempt):
     # GitHub carries untouched jobs through a partial rerun. They can satisfy
     # this run's gate, but must not supersede a later failure in another run.
@@ -407,6 +415,9 @@ if __name__ == "__main__":
         observations = sys.argv[2:] == ["--observations"]
         if observations:
             require(os.environ["GITHUB_EVENT_NAME"] in ("push", "schedule"), "not independent CI")
+            attempt = int(os.environ["GITHUB_RUN_ATTEMPT"])
+            if attempt > 1:
+                receipts, artifacts = current_observations(receipts, artifacts, attempt)
         verified = account(plan, inventories, receipts, reports, artifacts, proofs=proofs, observations=observations,
                            prior=selected_prior(proofs, reuse, runners(root)), reuse=reuse, preflight=preflight)
         families = {}

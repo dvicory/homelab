@@ -248,7 +248,8 @@ A PR can reuse an exact Nix build from independent main or nightly
 verification for up to 90 days. Each verified result remains useful
 even if a sibling fails or never gets a runner. CI still requires
 every declared result to pass. A retry cannot clear an observed
-failure for future PRs. The workflow tree, platform,
+failure for future PRs. Workflow edits alone do not invalidate
+results. The evidence format, platform, check or output name,
 derivation and outputs must match. CI tracks fast checks, packages,
 development tools and configurations individually, even in a batch.
 A newer recorded failure blocks the older result. Native acceptance
