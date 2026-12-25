@@ -317,11 +317,33 @@ def provenance(run, previous):
                 baseSha=base, baseSource='github' if base else None)
 
 
+def diagnose(rows):
+    from diagnosis import cause
+
+    # Independent of artifact backfill: a deferred log read doesn't require
+    # another jobs download or a new Nix comparison.
+    budget = 24
+    pending = 0
+    for row in rows:
+        for event in row['failures']:
+            if event['cause'] != 'Unknown' or not event.get('diagnosesLeft', 2):
+                continue
+            remaining = event.get('diagnosesLeft', 2)
+            if budget:
+                budget -= 1
+                label = cause(event['id'], event['step'])
+                if label is not None:
+                    event['cause'] = label
+                remaining = remaining - 1 if label is None else 0
+            event['diagnosesLeft'] = remaining
+            pending += remaining > 0
+    return pending
+
+
 def update(history, pulls, now):
     if history and history.get('schemaVersion') != SCHEMA:
         raise ValueError('Incompatible CI history schema')
     from nix_metrics import collect, refresh_comparison
-    from diagnosis import cause
 
     runs = {row['id']: row for row in history.get('runs', [])}
     # Backfill progressively within the repository's Actions API allowance.
@@ -335,7 +357,6 @@ def update(history, pulls, now):
         return api(endpoint, **options)
 
     added = 0
-    diagnostics = 0
     for run in recent(now):
         ident = run['id']
         previous = runs.get(ident)
@@ -353,12 +374,10 @@ def update(history, pulls, now):
             jobs = list(pages(f'actions/runs/{ident}/jobs?filter=all', 'jobs'))
             row = measure(run, jobs, associate(run, pulls), capacity_jobs(run, jobs))
             row.update(provenance(run, previous if previous and previous['headSha'] == run['head_sha'] else None))
-            for event in row['failures']:
-                if event['cause'] == 'Unknown' and diagnostics < 24:
-                    diagnostics += 1
-                    event['cause'] = cause(event['id'], event['step'])
             if row['state'] != 'cancelled':
                 row['nix'] = collect(run | dict(base_sha=row['baseSha']), artifact_api)
+                if row['nix']:
+                    row['nix']['scope'] = 'run'
                 if not row['baseSha'] and (row['nix'] or {}).get('baseSha'):
                     row.update(baseSha=row['nix']['baseSha'], baseSource='telemetry')
         except (subprocess.CalledProcessError, ValueError) as error:
@@ -369,6 +388,7 @@ def update(history, pulls, now):
     rows = sorted(runs.values(), key=lambda r: r['created'], reverse=True)
     mark_superseded(rows)
     coverage = dict(runs=len(rows), withBase=sum(r['baseSha'] is not None for r in rows),
+                    pendingDiagnoses=diagnose(rows),
                     withWorkflow=sum(r['workflowSha'] is not None for r in rows),
                     withNix=sum(r['nix'] is not None for r in rows),
                     withTimings=sum((r['nix'] or {}).get('buildSeconds') is not None for r in rows),

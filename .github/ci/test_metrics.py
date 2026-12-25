@@ -2,7 +2,7 @@
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
-from metrics import CAPACITY, associate, capacity_jobs, mark_superseded, measure, provenance, pull, render, update
+from metrics import CAPACITY, associate, capacity_jobs, diagnose, mark_superseded, measure, provenance, pull, render, update
 
 
 start = datetime(2026, 1, 1, tzinfo=timezone.utc)
@@ -140,3 +140,10 @@ with patch('metrics.recent', return_value=[source]), patch('metrics.pages', retu
     source['run_attempt'] = 2
     retried, = update(refreshed, [pr], start)['runs']
     assert retried['nix'] is None and retried['baseSha'] is None
+
+failures = [dict(id=i, step='Build', cause='Unknown') for i in range(25)]
+with patch('diagnosis.cause', side_effect=[None, None] + ['Unknown']*22 + ['Build', None, 'Tests']) as fetch:
+    assert diagnose([dict(failures=failures)]) == 3 and fetch.call_count == 24
+    assert diagnose([dict(failures=failures)]) == 0
+    assert [failures[i]['cause'] for i in (0, 1, 24)] == ['Build', 'Unknown', 'Tests']
+    assert diagnose([dict(failures=failures)]) == 0 and fetch.call_count == 27

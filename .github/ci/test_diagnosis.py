@@ -39,8 +39,9 @@ def run(script):
 
 
 assert run("print('AssertionError: private')") == 'Tests'
-assert run("print('AssertionError: private'); raise SystemExit('expired')") == 'Unknown'
+assert run("print('Unclassified')") == 'Unknown'
+assert run("print('AssertionError: private'); raise SystemExit('expired')") is None
 with patch('diagnosis._LIMIT', 32):
     assert run("print('AssertionError: ' + 'x' * 100)") == 'Unknown'
 with patch('diagnosis._TIMEOUT', 0.05):
-    assert run("import time; time.sleep(1); print('AssertionError')") == 'Unknown'
+    assert run("import time; time.sleep(1); print('AssertionError')") is None

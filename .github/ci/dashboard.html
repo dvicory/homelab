@@ -247,18 +247,18 @@ function trend(rs, earlier, changes) {
   const step=[300,900,3600,21600,day,2*day,7*day].find(s=>span<=16*s) || Math.ceil(span/(16*day))*day;
   const unit=step>=day?`${step/day}d`:step>=3600?`${step/3600}h`:`${step/60}m`;
   const box = el('article','',row(el('h2','','Time to green'),legend),note(`Medians by ${unit} interval, aligned from each period’s start. Target: 10 min. Stretch: 5 min.`),svg);
-  const points = rs.filter(green);
-  if (!points.length) { svg.replaceWith(empty('No timed green gates in this selection.')); return box; }
+  const points=rs.filter(green), previous=earlier.filter(green);
+  if (!points.length && !previous.length) { svg.replaceWith(empty('No timed green gates in either period.')); return box; }
   function buckets(rows,base) {
     const bins=Array.from({length:Math.ceil(span/step)},()=>[]);
     for (const r of rows) bins[Math.floor((r.created-base)/step)].push(r.elapsed);
     return bins.map(stats);
   }
-  const prior=buckets(earlier.filter(green),start-span), current=buckets(points,start);
+  const prior=buckets(previous,start-span), current=buckets(points,start);
   const max = Math.max(720,...points.map(r=>r.elapsed),...prior.map(d=>d.median || 0));
   const log = max>1500;
   const scale = t => log ? Math.log1p(t/180) : t;
-  box.append(note(`${points.length} current green runs · select a dot to inspect · ${changes.length} CI merges (dotted)${log?' · logarithmic scale (3m offset)':''}`));
+  box.append(note(`${points.length} current · ${previous.length} previous green runs · ${changes.length} CI merges (dotted)${log?' · logarithmic scale (3m offset)':''}`));
   function draw() {
     svg.replaceChildren();
     const right = svg.clientWidth-12, bottom = svg.clientHeight-27;
@@ -322,12 +322,12 @@ let chartObserver;
 function timings(rs) {
   const jobs = new Map();
   for (const r of rs) {
-    if (r.state==='cancelled') continue;
+    if (!green(r)) continue;
     for (const t of r.timings || []) {
       if (!jobs.has(t.job)) jobs.set(t.job,{name:t.job,times:[],delays:[],total:0,queue:0,example:r,worker:t});
       const j=jobs.get(t.job);
       j.times.push(t.seconds);
-      if (!green(r) || !t.delay) continue;
+      if (!t.delay) continue;
       j.delays.push(t.delay);
       j.total+=t.delay;
       j.queue+=t.queued;
@@ -368,7 +368,7 @@ function opportunities(rs,earlier) {
       table(['Last job','Runs held up','Median wait','Of total, queued','Total wait','Longest example'],delays.map(j=>[
         j.name,j.delays.length,duration(stats(j.delays).median),duration(j.queue),duration(j.total),
         action(`${duration(j.worker.delay)} · ${j.example.id}`,()=>drill(j.example))]))),
-    panel('Jobs getting slower','Median execution up by ≥20% and ≥30s vs the previous period. At least three successful samples per window. One per job per run, excluding queues and cancelled runs. Workload changes can affect the comparison.',
+    panel('Jobs getting slower','Median execution up by ≥20% and ≥30s vs the previous period. At least three green runs per job in each period. Excludes queue time. Workload changes can affect the comparison.',
       changes.length ? table(['Job','Previous P50','Current P50','Increase','Runs before / now','Current P90'],changes.map(({j,now,before})=>[
         job(j.example,j.worker,j.name),duration(before.median),duration(now.median),delta(now.median,before.median),`${before.n} / ${now.n}`,duration(now.tail)]))
         : empty('No comparable job crossed both thresholds.'))
@@ -478,7 +478,7 @@ function nixView(rs) {
   const runtime = observed.filter(r=>r.nix.runtime);
   const samples = observed.filter(r=>r.nix.buildSeconds!=null);
   return [cards(...totals),missedReuse(observed),
-    panel('Check identities','Changed / compared includes added, removed and replaced fast and runtime checks. Reuse counts fast checks only.',
+    panel('Check identities','Nix data covers the run, not a single attempt. Retries can mix carried and new artifacts. Changed / compared includes added, removed and replaced checks. Reuse counts fast checks only.',
       table(['Run','PR','Workload','Changed / compared','Removed','Fast reused / total'],observed.map(r=>{
         const n=r.nix;
         return [run(r),pr(r.number),workload(r),n.compared==null?missing:`${n.changed} / ${n.compared}`,n.removed,n.total==null?missing:`${n.reused??missing} / ${n.total}`];

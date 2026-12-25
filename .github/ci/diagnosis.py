@@ -68,11 +68,13 @@ def cause(job_id, step_name):
                             return _classify(log, step_name)
                         break
                     log.write(chunk)
-                    if log.tell() > _LIMIT or time.monotonic() >= deadline:
+                    if log.tell() > _LIMIT:
+                        return 'Unknown'
+                    if time.monotonic() >= deadline:
                         break
             finally:
                 if gh.poll() is None:
                     gh.kill()
     except (OSError, subprocess.TimeoutExpired):
         pass
-    return 'Unknown'
+    return None  # Unavailable, unlike a successful fetch with no recognized signal.
