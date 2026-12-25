@@ -28,6 +28,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+from threading import Lock
 import time
 from urllib.error import HTTPError
 from urllib.parse import urlencode, urlsplit
@@ -36,6 +37,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 SCENARIOS = ("configuration", "authentication", "playback", "recovery")
+DOCKER_HUB_PULL = Lock()
 
 
 def require(condition, label):
@@ -154,28 +156,60 @@ def command(*args, timeout=60, env=None, stdin=None):
     return result.stdout.strip()
 
 
-def ensure_image(docker_prefix, env, image, platform):
+def ensure_image(docker_prefix, env, image, platform, *, platform_inspect=True):
     require(re.fullmatch(r"[A-Za-z0-9./_:-]+@sha256:[a-f0-9]{64}", image),
             "native scenario requires digest-pinned images")
     label = "sha256:" + image[-64:-52]
-    local = subprocess.run([*docker_prefix, "image", "inspect", "--format", "{{.Os}}/{{.Architecture}}", image],
-                           capture_output=True, text=True, timeout=30, env=env)
-    if local.returncode == 0 and local.stdout.strip() == platform:
-        return
+
+    def available(reference, *, pulled=False):
+        options = ("--platform", platform) if platform_inspect else ()
+        local = subprocess.run([*docker_prefix, "image", "inspect", *options, "--format",
+                                "{{.Os}}/{{.Architecture}}", reference],
+                               capture_output=True, text=True, timeout=30, env=env)
+        if local.returncode:
+            return False
+        # Before API 1.49 inspect can show only the daemon's preferred image.
+        # A successful explicit-platform pull, not a cache hit, proves selection.
+        return local.stdout.strip() == platform or (pulled and not platform_inspect)
+
+    if available(image):
+        return image
+    # LinuxServer publishes the same indexes to Docker Hub. Change only
+    # the registry, never the repository or the manifest digest.
+    mirror = None
+    if image.startswith("ghcr.io/linuxserver/"):
+        mirror = "docker.io/" + image.removeprefix("ghcr.io/")
+        if available(mirror):
+            return mirror
     # Only acquisition is idempotent. Never repeat a container or an acceptance assertion.
     for delay in (0, 2, 8, 20):
         if delay:
             print(f"Registry throttled image pull ({label}); waiting {delay}s", file=sys.stderr)
             time.sleep(delay)
-        result = subprocess.run([*docker_prefix, "pull", "--quiet", "--platform", platform, image],
-                                capture_output=True, text=True, timeout=900, env=env)
+        # The GHCR worker can now share a registry with the Docker Hub worker.
+        with ExitStack() as stack:
+            if image.startswith("docker.io/"):
+                stack.enter_context(DOCKER_HUB_PULL)
+            pull_env = env
+            if image == mirror:
+                config = stack.enter_context(tempfile.TemporaryDirectory())
+                # An explicit empty Hub entry also prevents auto-discovery of
+                # a native credential helper by an otherwise empty Docker CLI.
+                Path(config, "config.json").write_text('{"auths":{"https://index.docker.io/v1/":{}}}')
+                pull_env = env | {"DOCKER_CONFIG": config}
+            result = subprocess.run([*docker_prefix, "pull", "--quiet", "--platform", platform, image],
+                                    capture_output=True, text=True, timeout=900, env=pull_env)
         if result.returncode == 0:
-            return
+            require(available(image, pulled=True), f"pulled image unavailable for {platform} ({label})")
+            return image
         require("toomanyrequests:" in result.stderr.lower(), f"image pull failed ({label}, exit {result.returncode})")
+        if mirror and image != mirror:
+            print(f"GHCR throttled {label}; using LinuxServer's Docker Hub digest", file=sys.stderr)
+            image = mirror
     raise AssertionError(f"registry still throttling image pull after four attempts ({label})")
 
 
-def prefetch_images(docker_prefix, env, images, platform):
+def prefetch_images(docker_prefix, env, images, platform, *, platform_inspect=True):
     # Overlap registries, not requests to a throttled registry. Repeated helper
     # images (including a throttled digest) have exactly one acquisition owner.
     registries = {}
@@ -185,7 +219,7 @@ def prefetch_images(docker_prefix, env, images, platform):
 
     def acquire(group):
         for image in group:
-            ensure_image(docker_prefix, env, image, platform)
+            unique[image] = ensure_image(docker_prefix, env, image, platform, platform_inspect=platform_inspect)
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         for pending in [pool.submit(acquire, group) for group in registries.values()]:
@@ -620,8 +654,9 @@ def main():
     docker_env = {key: value for key, value in os.environ.items() if key not in ("DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH")}
     docker_prefix = ("docker", "--host", args.docker_host)
     docker = lambda *items, **kwargs: command(*docker_prefix, *items, env=docker_env, **kwargs)
-    server = json.loads(docker("version", "--format", "{{json .Server}}"))
-    require(tuple(map(int, server["ApiVersion"].split("."))) >= (1, 45), "Docker API 1.45+ is required for Linux volume subpaths")
+    versions = json.loads(docker("version", "--format", "{{json .}}"))
+    api = min(tuple(map(int, versions[side]["ApiVersion"].split("."))) for side in ("Client", "Server"))
+    require(api >= (1, 45), "Docker API 1.45+ is required for Linux volume subpaths")
     fixture = json.loads(args.fixture.read_text())
 
     def manifest(group, name):
@@ -697,7 +732,8 @@ def main():
         gateway_hosts[app] = route["hostnames"][0]
     for item in sab_init["env"]:
         runtime.setdefault(item["valueFrom"]["secretKeyRef"]["key"], "synthetic-provider-credential")
-    prepared = prefetch_images(docker_prefix, docker_env, (c["image"] for c in required), args.platform)
+    prepared = prefetch_images(docker_prefix, docker_env, (c["image"] for c in required), args.platform,
+                               platform_inspect=api >= (1, 49))
     network = "homelab-media-live-" + secrets.token_hex(6)
     volume = network + "-fixture"
     source_network = network + "-sources"
@@ -751,7 +787,7 @@ def main():
                 env = {**docker_env, **(environment or {})}
                 for key in environment or {}:
                     parameters += ["-e", key]
-                result = subprocess.run([*parameters, image, *argv], input=stdin, capture_output=True,
+                result = subprocess.run([*parameters, prepared[image], *argv], input=stdin, capture_output=True,
                                         text=True, timeout=timeout, env=env)
                 require_container_exit(result, failure, name, diagnostic_secrets=diagnostic_secrets)
                 return container if detached else result
