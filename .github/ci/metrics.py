@@ -413,7 +413,17 @@ def update(history, pulls, now, directory):
                 continue
             jobs = list(pages(f'actions/runs/{ident}/jobs?filter=all', 'jobs'))
             number = associate(run, pulls) if run['event'] == 'pull_request' else None
-            row = measure(run, jobs, number, capacity_jobs(run, jobs))
+            # A retry can change recovery status but not the original job's
+            # diagnosis. Its log and runner annotations may have expired.
+            known = {f['id']: f for f in previous['failures']} if previous else {}
+            capacity = {i for i, f in known.items() if f['cause'] == 'Capacity'}
+            row = measure(run, jobs, number, capacity | capacity_jobs(run, jobs))
+            for failure in row['failures']:
+                prior = known.get(failure['id'])
+                if prior and failure['cause'] == 'Unknown':
+                    failure['cause'] = prior['cause']
+                    if 'diagnosesLeft' in prior:
+                        failure['diagnosesLeft'] = prior['diagnosesLeft']
             row.update(provenance(run, previous if previous and previous['headSha'] == run['head_sha'] else None))
             if row['state'] != 'cancelled':
                 row['nix'] = collect(run | dict(base_sha=row['baseSha']), artifact_api, list(executions(jobs)))

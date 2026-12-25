@@ -155,6 +155,15 @@ with patch('diagnosis.cause', side_effect=[None, None] + ['Unknown']*22 + ['Buil
     assert [failures[i]['cause'] for i in (0, 1, 24)] == ['Build', 'Unknown', 'Tests']
     assert diagnose([dict(failures=failures)]) == 0 and fetch.call_count == 27
 
+with TemporaryDirectory() as tmp, patch('metrics.recent', return_value=[source]), \
+        patch('metrics.pages', return_value=[failed, failed | dict(id=99, name='Other'), gate]), \
+        patch('nix_metrics.collect', return_value=None), patch('diagnosis.cause', side_effect=['Tests', 'Unknown']) as fetch:
+    prior = update({}, [pr], start, Path(tmp))
+    prior['runs'][0].pop('detail')
+    backfilled, = update(prior, [pr], start, Path(tmp))['runs']
+    assert [(f['cause'], f['diagnosesLeft']) for f in backfilled['failures']] == [('Tests', 0), ('Unknown', 0)]
+    assert fetch.call_count == 2
+
 periods = [dict(created=t, completed=t+s) for t, s in [(0, 10), (5, 6), (10, 10), (10, 0)]]
 mark_overlap(periods)
 assert [r['overlappingRuns'] for r in periods] == [1, 2, 1, 0]
