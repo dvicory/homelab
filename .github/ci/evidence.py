@@ -97,13 +97,12 @@ def _proof(run, item, data, *, superseded=False):
     failed = proof.get('failed', [])
     if not isinstance(failed, list) or (failed and attempt == 1 and run['conclusion'] != 'failure'):
         raise ValueError('invalid failure observations')
-    if superseded:
-        # Never promote a carried success or lose an earlier failure.
+    if superseded or (run['conclusion'] == 'failure' and not proof.get('partial')):
+        # A superseded attempt or downstream release failure cannot grant
+        # successes, but must not hide failures carried by a retry.
         if not failed:
             return None
         proof.update(builds=[], results={}, plan={})
-    elif run['conclusion'] == 'failure' and not proof.get('partial'):
-        return None
     if (not isinstance(proof['plan'], dict) or (not proof['plan'] and not failed)
           or not isinstance(proof['results'], dict) or not isinstance(proof['builds'], list)
           or any(r['role'] not in ('build', 'bootstrap') or r.get('reusedFrom') is not None

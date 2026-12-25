@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
@@ -14,9 +15,9 @@ from zipfile import ZipFile
 from evidence import (DAY, FORMAT, HISTORY, REPO, failures, _proof, _select, _trusted,
                       failed_runtime, lookup)
 from nix_timing import consume
-from plan_outputs import check_members, darwin_plan, declared, partition, record_builds, resolve_outputs
+from plan_outputs import build_outputs, check_members, darwin_plan, declared, partition, record_builds, resolve_outputs
 from plan_runtime import batches, dispatch, join, resolve
-from verify import account, coverage_summary, key, load, matches, selected_prior
+from verify import account, coverage_summary, current_observations, fresh_results, key, load, matches, selected_prior
 
 
 def metadata_path_self_test():
@@ -438,6 +439,17 @@ def test_verification():
     # The same partial results can seed reuse, never satisfy the full gate.
     observed = (plan, {s: inventories[s] for s in smaller}, receipts[1:], reports, artifacts[1:])
     assert account(*observed, observations=True) == proof
+    retry = [r | {"attempt": 1 if r["role"] == "native" else 2} for r in receipts]
+    current, paired = current_observations(retry, artifacts, 2)
+    overwritten = {report_key: b'failed retry diagnostics'}
+    assert not account(plan, inventories, current, overwritten, paired, observations=True)
+    assert fresh_results(current, {}, 2)["builds"] == [r for r in retry if r["role"] != "native"]
+    try:
+        account(plan, inventories, retry, overwritten, artifacts)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("overwritten report satisfied the full gate")
     for broken in (observed, (plan, inventories, receipts[1:], reports, artifacts[1:])):
         try:
             account(*broken)
@@ -609,7 +621,52 @@ def test_evidence():
     # Retrying a failed member does not erase that failure from this independent run.
     retried = _proof(retry, *packed(proof | dict(attempt=2, failed=[declaration])))
     assert not lookup(_select([retried, good], base, now), declaration)
+    downstream = _proof(retry | dict(conclusion='failure'),
+                        *packed(proof | dict(attempt=2, partial=False, failed=[vm])))
+    assert not downstream['builds'] and not downstream['results'] and not downstream['plan']
+    assert failed_runtime(_select([downstream, passed], base, now), vm)
+    # Run A passes one VM and a native app. B fails them. Retrying only A's
+    # package must not make the old VM or app newer than B's failures.
+    carried = [passed['builds'][0] | dict(attempt=1), native | dict(attempt=1)]
+    current = proof['builds'][0] | dict(attempt=2)
+    fresh = fresh_results([*carried, current], proof['results'], 2)
+    refreshed = _proof(retry, *packed(proof | fresh | dict(attempt=2)))
+    selection = _select([refreshed, bad | dict(failed=[vm, native]), passed], base, now)
+    assert failed_runtime(selection, vm) and not any(p['results'] for p in selection)
+    assert lookup(selection, declaration)['reusedFrom'] == '123'
     print('Main proof origin, age limits, failure precedence and exact build identity controls passed.')
+
+
+def test_mixed_batch():
+    from unittest.mock import patch
+
+    good = dict(drvPath='/nix/store/good.drv', outputs={'out': '/nix/store/good'})
+    bad = dict(drvPath='/nix/store/bad.drv', outputs={'out': '/nix/store/bad'})
+    # Fail the first future in sorted order, regardless of which thread finishes first.
+    for failure in (subprocess.CalledProcessError(1, 'nix'), OSError('exec failed'),
+                    b'invalid JSON', b'[]', json.dumps([good]), json.dumps([bad | {'outputs': {}}])):
+        def build(args):
+            if args[-1] == good['drvPath'] + '^*':
+                return json.dumps([good])
+            assert args[-1] == bad['drvPath'] + '^*'
+            if isinstance(failure, Exception):
+                raise failure
+            return failure
+
+        with TemporaryDirectory() as tmp, patch.dict(os.environ, CHECK='', PROOF_DIGEST=''):
+            root = Path(tmp)
+            (root / 'output-projection.json').write_text(json.dumps({'packages': {'bad': bad, 'good': good}}))
+            with patch('subprocess.check_output', build):
+                try:
+                    build_outputs(root, 'x86_64-linux', 'packages')
+                except SystemExit as error:
+                    assert error.code
+                else:
+                    raise AssertionError('mixed batch passed')
+            bundle = json.loads((root / 'groups.json').read_bytes())
+            assert [d['artifact'] for d in bundle['artifacts']] == [good]
+            assert [r['build'] for r in bundle['receipts']] == [[good]]
+            assert [d['artifact'] for d in json.loads((root / 'failed.json').read_bytes())] == [bad]
 
 
 def test_timing():
@@ -651,4 +708,5 @@ def test_timing():
 if __name__ == "__main__":
     test_verification()
     test_evidence()
+    test_mixed_batch()
     test_timing()

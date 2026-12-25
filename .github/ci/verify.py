@@ -226,6 +226,29 @@ def account(plan, inventories, receipts, reports, artifacts, *, prior=None, reus
     return verified
 
 
+def current_observations(receipts, artifacts, attempt):
+    # A retry can overwrite diagnostics without replacing the old success.
+    # Exclude those stale pairs before matching reports, never at the full gate.
+    carried = {key(r) for r in receipts if r.get("attempt") != attempt}
+    return ([r for r in receipts if r.get("attempt") == attempt],
+            [a for a in artifacts if key(a) not in carried])
+
+
+def fresh_results(receipts, verified, attempt):
+    # GitHub carries untouched jobs through a partial rerun. They can satisfy
+    # this run's gate, but must not supersede a later failure in another run.
+    builds, results = [], {}
+    for receipt in receipts:
+        if attempt != 1 and receipt.get("attempt") != attempt:
+            continue
+        if receipt["role"] == "native":
+            name = receipt["group"]
+            results[name] = verified[name]
+        else:
+            builds.append(receipt)
+    return {"builds": builds, "results": results}
+
+
 def load(root, run_id):
     root = root.resolve()
 
@@ -394,6 +417,9 @@ if __name__ == "__main__":
         observations = sys.argv[2:] == ["--observations"]
         if observations:
             require(os.environ["GITHUB_EVENT_NAME"] in ("push", "schedule"), "not independent CI")
+            attempt = int(os.environ["GITHUB_RUN_ATTEMPT"])
+            if attempt > 1:
+                receipts, artifacts = current_observations(receipts, artifacts, attempt)
         verified = account(plan, inventories, receipts, reports, artifacts, proofs=proofs, observations=observations,
                            prior=selected_prior(proofs, reuse, runners(root)), reuse=reuse, preflight=preflight)
         families = {}
@@ -410,9 +436,7 @@ if __name__ == "__main__":
             check_family_reports(families, *next(iter(targets)))
         if os.environ["GITHUB_EVENT_NAME"] in ("push", "schedule"):
             require(not proofs and not reuse, "main proof must be independent")
-            (root / "proof.json").write_text(json.dumps({
-                "results": verified, "plan": plan, "partial": observations,
-                "builds": [r for r in receipts if r["role"] in ("build", "bootstrap")],
-            }))
+            fresh = fresh_results(receipts, verified, int(os.environ["GITHUB_RUN_ATTEMPT"]))
+            (root / "proof.json").write_text(json.dumps(fresh | {"plan": plan, "partial": observations}))
         print("Independent observations verified; missing work still fails CI." if observations else
               "all required platforms, output groups, runtime/native executions, bootstrap and checked report bytes accounted for")

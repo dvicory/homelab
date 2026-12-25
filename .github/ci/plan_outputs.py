@@ -46,7 +46,7 @@ def record_builds(bundle, misses, results, bindings):
     for d in misses:
         result = results[d['artifact']['drvPath']]
         receipt = {k: d[k] for k in ('system', 'role', 'group', 'check')}
-        receipt.update(build=[result], checks=[])
+        receipt.update(build=[result], checks=[], attempt=int(os.environ.get('GITHUB_RUN_ATTEMPT', '1')))
         if d['group'] in ('checks', 'runtime'):
             receipt['checks'] = [dict(name=d['check'], drvPath=result['drvPath'])]
             if d['group'] == 'checks' and d['check'] in bindings:
@@ -88,7 +88,7 @@ def build_outputs(root, system, batch):
     bundle, misses = resolve_outputs(declarations, load(root))
     failed = []
     if misses:
-        paths = sorted({d['artifact']['drvPath'] for d in misses})
+        expected = {d['artifact']['drvPath']: d['artifact']['outputs'] for d in misses}
         # A failed multi-installable build doesn't identify which member failed.
         def build(i, path):
             args = ['nix', 'build', '-L', '--json', '--max-jobs', '1',
@@ -96,27 +96,33 @@ def build_outputs(root, system, batch):
             if check:
                 args.insert(2, '--keep-going')
                 args = [sys.executable, str(Path(__file__).with_name('nix_timing.py')), *args]
-            return json.loads(subprocess.check_output(args))
+            result, = json.loads(subprocess.check_output(args))
+            if result['drvPath'] != path or result['outputs'] != expected[path]:
+                raise ValueError('Nix returned a different derivation or outputs')
+            return result
 
         with ThreadPoolExecutor(max_workers=2) as pool:
-            jobs = {path: pool.submit(build, i, path) for i, path in enumerate(paths)}
-        errors = {path for path, job in jobs.items() if isinstance(job.exception(), subprocess.CalledProcessError)}
-        failed = [d for d in misses if d['artifact']['drvPath'] in errors]
-        if failed:
-            (root / 'failed.json').write_text(json.dumps(failed))
+            jobs = {path: pool.submit(build, i, path) for i, path in enumerate(sorted(expected))}
         results = {}
         for path, job in jobs.items():
-            if path in errors:
+            error = job.exception()
+            if error is not None:
+                print(f'{path}: {error}', file=sys.stderr)
+            else:
+                results[path] = job.result()
+        for d in misses:
+            if d['artifact']['drvPath'] not in results:
+                failed.append(d)
                 continue
-            result, = job.result()
-            if result['drvPath'] != path:
-                raise ValueError('Nix returned a different derivation')
-            results[path] = result
-        (root / 'build.json').write_text(json.dumps(list(results.values())))
-        successful = [d for d in misses if d['artifact']['drvPath'] in results]
-        record_builds(bundle, successful, results, bindings)
+            try:
+                record_builds(bundle, [d], results, bindings)
+            except (OSError, UnicodeError) as error:
+                print(f"{d['check']}: {error}", file=sys.stderr)
+                failed.append(d)
         if failed:
-            bundle['artifacts'] = [d for d in declarations if d['artifact']['drvPath'] not in errors]
+            (root / 'failed.json').write_text(json.dumps(failed))
+            bundle['artifacts'] = [d for d in declarations if d not in failed]
+        (root / 'build.json').write_text(json.dumps(list(results.values())))
     (root / 'groups.json').write_text(json.dumps(bundle))
     if failed:
         raise SystemExit(f'{len(failed)} declared builds failed')
