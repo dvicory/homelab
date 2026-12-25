@@ -52,7 +52,11 @@ passed = gate | dict(conclusion='success')
 copied = passed | dict(id=8, run_attempt=2, created_at=at(300))
 late = measure(run, [linux, passed, carried, copied, retry], 9, set())
 assert late['state'] == 'success' and late['elapsed'] == 210 and late['runner'] == 185
-assert measure(run, [passed, copied | dict(conclusion='skipped')], 9, set())['state'] == 'other'
+skipped = measure(run, [passed, retry, copied | dict(conclusion='skipped')], 9, set())
+assert skipped['state'] == 'other' and skipped['retry'] is None
+for verdict in ('success', 'failure'):
+    rerun = measure(run, [passed, last | dict(conclusion=verdict)], 9, set())
+    assert rerun['state'] == verdict and rerun['firstGreenAt'] == int(start.timestamp()) + 210
 
 legacy = job(9, 'All required CI', 170, 177, 180, 'failure')
 old_path = measure(run, [linux, legacy, gate, carried, retry, last], 9, set())
@@ -118,8 +122,12 @@ merge = source | dict(pull_requests=[], referenced_workflows=[
 with patch('metrics.api', return_value=dict(parents=[dict(sha='c'*40), dict(sha=sha)])):
     assert provenance(merge, None)['baseSha'] == 'c'*40
     assert provenance(merge | dict(head_sha=revision), None)['baseSha'] is None
+with patch('metrics.recent', return_value=[source]), patch('metrics.pages', return_value=[linux, last]):
+    assert update({}, [], start)['backfill']
+pending = dict(checks=[], misses=None, workers=[], dispatches=[])
 with patch('metrics.recent', return_value=[source]), patch('metrics.pages', return_value=[linux, passed]), \
-        patch('nix_metrics.collect', side_effect=[dict(pendingBase=True, reused=7, baseSha=sha), None, None]):
+        patch('metrics.api', return_value={'workflow_runs': []}), \
+        patch('nix_metrics.collect', side_effect=[dict(pendingBase=pending, reused=7, baseSha=sha), None]):
     snapshot = update({}, [], start)
     assert snapshot['updated'] == int(start.timestamp()) and snapshot['coverage']['pendingBase'] == 1
     saved, = snapshot['runs']

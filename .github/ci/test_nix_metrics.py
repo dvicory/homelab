@@ -3,7 +3,7 @@ from io import BytesIO, StringIO
 import json
 from zipfile import ZIP_DEFLATED, ZipFile
 
-from nix_metrics import collect
+from nix_metrics import collect, refresh_comparison
 from nix_timing import consume
 
 
@@ -87,6 +87,12 @@ def test_nix_metrics():
     pending = collect(dict(id=1), api)
     assert pending['pendingBase'] and pending['unchangedMisses'] is pending['repeatDispatches'] is None
     conclusion = 'success'
+    # The PR's fast receipt disappears while main is building. Retain the
+    # original job measurements and compare the complete saved identities.
+    runs[1][0]['expired'] = True
+    refreshed = refresh_comparison(json.loads(json.dumps(pending)), api)
+    assert refreshed == data
+    runs[1][0]['expired'] = False
     original = files.copy()
     for aid, system in zip((1, 3, 5), SYSTEMS):
         clean = dict(role='build', group='checks', system=system, check=name, checks=[dict(name=name, drvPath=drv)])

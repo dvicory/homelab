@@ -546,8 +546,8 @@ function pullView() {
   const review = (p,key)=>p[key]!=null && p.created+p[key]<end?p[key]:null;
   const iterations = p=>linked.get(p.number)?.length;
   function firstGreen(p) {
-    const times=(linked.get(p.number) || []).filter(green).map(r=>r.created+r.elapsed)
-      .filter(t=>t>=p.created && t<end && t<=(p.merged ?? updated));
+    const times=(linked.get(p.number) || []).map(r=>r.firstGreenAt)
+      .filter(t=>t!=null && t>=p.created && t<end && t<=(p.merged ?? updated));
     return times.length ? Math.min(...times)-p.created : null;
   }
   function summary(label,values,format=duration) {

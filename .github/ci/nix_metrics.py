@@ -279,11 +279,29 @@ def collect(run, api):
     checks = _complete(api, rid, artifacts, checks, vms, resolved)
     if not checks:
         return result
+    return compare(result, api, checks, misses, dispatches, workers)
+
+
+def refresh_comparison(prior, api):
+    # Only the base can change. Never re-read expiring PR artifacts or
+    # replace the original measurements with a later partial sample.
+    result = prior.copy()
+    pending = result.pop('pendingBase')
+    checks = {(s, name): '/nix/store/' + drv for s, name, drv in pending['checks']}
+    misses = {tuple(k) for k in pending['misses']} if pending['misses'] is not None else None
+    return compare(result, api, checks, misses, {tuple(k) for k in pending['dispatches']},
+                   {tuple(k) for k in pending['workers']})
+
+
+def compare(result, api, checks, misses, dispatches, workers):
+    base = result['baseSha']
     # Only compare with the actual PR base, not a nearby run or today's main.
     endpoint = f'actions/workflows/ci.yml/runs?branch=main&event=push&head_sha={base}&per_page=3'
     for prior in api(endpoint)['workflow_runs']:
         if prior['head_sha'] == base and prior['conclusion'] is None:
-            result['pendingBase'] = True
+            result['pendingBase'] = dict(checks=[[s, n, drv[11:]] for (s, n), drv in checks.items()],
+                                         misses=sorted(misses) if misses is not None else None,
+                                         dispatches=sorted(dispatches), workers=sorted(workers))
         if prior['head_sha'] == base and prior['conclusion'] == 'success':
             artifacts = _artifacts(api, prior['id'])
             expected, vms = _inventory(api, prior['id'], artifacts)
@@ -295,8 +313,8 @@ def collect(run, api):
                 if misses is not None:
                     result['unchangedMisses'] = [f'{s}: {name}' for s, name in sorted(misses)
                                                  if prior_fast.get((s, name)) == checks[s, name]]
-                if runtime:
-                    repeats = {key for key in dispatches if prior_runtime.get(key) == resolved[key]}
+                if result['runtime']:
+                    repeats = {key for key in dispatches if prior_runtime.get(key) == checks[key]}
                     # A planned miss alone doesn't confirm that a worker ran.
                     if repeats <= workers:
                         result['repeatDispatches'] = [f'{s}: {name}' for s, name in sorted(repeats)]

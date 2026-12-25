@@ -186,6 +186,8 @@ def job_times(attempts, created):
 def measure(run, jobs, number, capacity):
     created = stamp(run['created_at'])
     attempts = [[] for _ in range(run['run_attempt'])]
+    if any(not 1 <= j['run_attempt'] <= len(attempts) for j in jobs):
+        raise ValueError('Workflow attempt changed while fetching jobs')
     runner = 0
     failures = []
     feedback = None
@@ -214,6 +216,7 @@ def measure(run, jobs, number, capacity):
         if j['name'] == GATE and j['conclusion'] != 'skipped' and j['completed_at']:
             gates[j['run_attempt'] - 1] = j
     end = gates[-1]['completed_at'] if gates[-1] else None
+    first_green = min((stamp(g['completed_at']) for g in gates if g and g['conclusion'] == 'success'), default=None)
     if end:
         attempts = [[j for j in group if j['completed_at'] <= end] for group in attempts]
     path = finish_path(created, attempts, capacity)
@@ -227,9 +230,9 @@ def measure(run, jobs, number, capacity):
         state = 'cancelled'
         if len(attempts) == 1:
             first = 'cancelled'
-    retry = created + elapsed - stamp(gates[0]['completed_at']) if len(gates) > 1 and gates[0] else None
+    retry = stamp(end) - stamp(gates[0]['completed_at']) if len(gates) > 1 and gates[0] and end else None
     return dict(id=run['id'], number=number, created=created, state=state, attempts=len(attempts),
-                first=first, elapsed=elapsed, feedback=feedback,
+                first=first, firstGreenAt=first_green, elapsed=elapsed, feedback=feedback,
                 retry=retry, runner=runner, superseded=False, timings=job_times(attempts, created),
                 failures=failures, path=path, nix=None)
 
@@ -317,7 +320,7 @@ def provenance(run, previous):
 def update(history, pulls, now):
     if history and history.get('schemaVersion') != SCHEMA:
         raise ValueError('Incompatible CI history schema')
-    from nix_metrics import collect
+    from nix_metrics import collect, refresh_comparison
     from diagnosis import cause
 
     runs = {row['id']: row for row in history.get('runs', [])}
@@ -344,20 +347,18 @@ def update(history, pulls, now):
             break
         added += 1
         try:
+            if same_attempt:
+                runs[ident] = previous | {'nix': refresh_comparison(previous['nix'], artifact_api)}
+                continue
             jobs = list(pages(f'actions/runs/{ident}/jobs?filter=all', 'jobs'))
             row = measure(run, jobs, associate(run, pulls), capacity_jobs(run, jobs))
-            row.update(provenance(run, previous if same_attempt else None))
+            row.update(provenance(run, previous if previous and previous['headSha'] == run['head_sha'] else None))
             for event in row['failures']:
                 if event['cause'] == 'Unknown' and diagnostics < 24:
                     diagnostics += 1
                     event['cause'] = cause(event['id'], event['step'])
             if row['state'] != 'cancelled':
                 row['nix'] = collect(run | dict(base_sha=row['baseSha']), artifact_api)
-                if same_attempt and row['nix'] is None:
-                    # Expired receipts cannot answer a deferred comparison.
-                    # Preserve observations, but don't retry this row forever.
-                    row['nix'] = previous['nix'].copy()
-                    row['nix'].pop('pendingBase', None)
                 if not row['baseSha'] and (row['nix'] or {}).get('baseSha'):
                     row.update(baseSha=row['nix']['baseSha'], baseSource='telemetry')
         except (subprocess.CalledProcessError, ValueError) as error:
