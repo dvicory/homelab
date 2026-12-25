@@ -14,7 +14,7 @@ fixture source-line numbers and HTTP status, without exception arguments.
 import argparse
 import base64
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from copy import deepcopy
 from functools import partial
 import hashlib
@@ -28,6 +28,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+from threading import Lock
 import time
 from urllib.error import HTTPError
 from urllib.parse import urlencode, urlsplit
@@ -36,6 +37,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 SCENARIOS = ("configuration", "authentication", "playback", "recovery")
+DOCKER_HUB_PULL = Lock()
 
 
 def require(condition, label):
@@ -158,20 +160,44 @@ def ensure_image(docker_prefix, env, image, platform):
     require(re.fullmatch(r"[A-Za-z0-9./_:-]+@sha256:[a-f0-9]{64}", image),
             "native scenario requires digest-pinned images")
     label = "sha256:" + image[-64:-52]
-    local = subprocess.run([*docker_prefix, "image", "inspect", "--format", "{{.Os}}/{{.Architecture}}", image],
-                           capture_output=True, text=True, timeout=30, env=env)
-    if local.returncode == 0 and local.stdout.strip() == platform:
-        return
+
+    def available(reference, *options):
+        local = subprocess.run([*docker_prefix, "image", "inspect", *options, "--format",
+                                "{{.Os}}/{{.Architecture}}", reference],
+                               capture_output=True, text=True, timeout=30, env=env)
+        if local.returncode:
+            return False
+        if local.stdout.strip() == platform:
+            return True
+        # Multi-platform stores can default to the host architecture. Older
+        # engines lack inspect --platform and report a miss in that case.
+        return not options and available(reference, "--platform", platform)
+
+    if available(image):
+        return image
+    # LinuxServer publishes the same indexes to Docker Hub. Change only
+    # the registry, never the repository or the manifest digest.
+    mirror = None
+    if image.startswith("ghcr.io/linuxserver/"):
+        mirror = "docker.io/" + image.removeprefix("ghcr.io/")
+        if available(mirror):
+            return mirror
     # Only acquisition is idempotent. Never repeat a container or an acceptance assertion.
     for delay in (0, 2, 8, 20):
         if delay:
             print(f"Registry throttled image pull ({label}); waiting {delay}s", file=sys.stderr)
             time.sleep(delay)
-        result = subprocess.run([*docker_prefix, "pull", "--quiet", "--platform", platform, image],
-                                capture_output=True, text=True, timeout=900, env=env)
+        # The GHCR worker can now share a registry with the Docker Hub worker.
+        with DOCKER_HUB_PULL if image.startswith("docker.io/") else nullcontext():
+            result = subprocess.run([*docker_prefix, "pull", "--quiet", "--platform", platform, image],
+                                    capture_output=True, text=True, timeout=900, env=env)
         if result.returncode == 0:
-            return
+            require(available(image), f"pulled image unavailable for {platform} ({label})")
+            return image
         require("toomanyrequests:" in result.stderr.lower(), f"image pull failed ({label}, exit {result.returncode})")
+        if mirror and image != mirror:
+            print(f"GHCR throttled {label}; using LinuxServer's Docker Hub digest", file=sys.stderr)
+            image = mirror
     raise AssertionError(f"registry still throttling image pull after four attempts ({label})")
 
 
@@ -185,7 +211,7 @@ def prefetch_images(docker_prefix, env, images, platform):
 
     def acquire(group):
         for image in group:
-            ensure_image(docker_prefix, env, image, platform)
+            unique[image] = ensure_image(docker_prefix, env, image, platform)
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         for pending in [pool.submit(acquire, group) for group in registries.values()]:
@@ -751,7 +777,7 @@ def main():
                 env = {**docker_env, **(environment or {})}
                 for key in environment or {}:
                     parameters += ["-e", key]
-                result = subprocess.run([*parameters, image, *argv], input=stdin, capture_output=True,
+                result = subprocess.run([*parameters, prepared[image], *argv], input=stdin, capture_output=True,
                                         text=True, timeout=timeout, env=env)
                 require_container_exit(result, failure, name, diagnostic_secrets=diagnostic_secrets)
                 return container if detached else result

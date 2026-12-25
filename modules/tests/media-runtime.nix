@@ -208,22 +208,46 @@ in
             # Replay the registry's pull-only failures, never a failed container.
             from unittest.mock import patch
             image = "example.invalid/app@sha256:" + "a" * 64
+            missing = subprocess.CompletedProcess(["docker", "image", "inspect"], 1)
+            cached = subprocess.CompletedProcess(["docker", "image", "inspect"], 0, stdout="linux/amd64")
             def pull_case(errors, expected, delays):
-                missing = subprocess.CompletedProcess(["docker", "image", "inspect"], 1)
                 pulls = [subprocess.CompletedProcess(["docker", "pull"], int(bool(e)), stderr=e) for e in errors]
-                with patch("subprocess.run", side_effect=[missing, *pulls]) as run, patch("time.sleep") as pause:
+                verified = [] if expected else [cached]
+                with patch("subprocess.run", side_effect=[missing, *pulls, *verified]) as run, patch("time.sleep") as pause:
                     try:
                         acceptance["ensure_image"](("docker",), {}, image, "linux/amd64")
                     except AssertionError as error:
                         assert expected and expected in str(error)
                     else:
                         assert not expected
-                    assert [call.args[0][1] for call in run.call_args_list] == ["image"] + ["pull"] * len(errors)
+                    assert [call.args[0][1] for call in run.call_args_list] == ["image"] + ["pull"] * len(errors) + ["image"] * len(verified)
                     assert [call.args[0] for call in pause.call_args_list] == delays
             throttled = "download failed after attempts=1: toomanyrequests: retry-after: 110.566µs"
             pull_case([throttled, ""], None, [2])
             pull_case(["unauthorized"], "image pull failed", [])
             pull_case([throttled] * 4, "still throttling", [2, 8, 20])
+            primary = image.replace("example.invalid", "ghcr.io/linuxserver")
+            mirror = primary.replace("ghcr.io", "docker.io")
+            def acquire():
+                return acceptance["prefetch_images"](("docker",), {}, [primary, primary], "linux/amd64")
+            with patch("subprocess.run", side_effect=[missing, cached]):
+                assert acquire() == {primary: mirror}
+            limited = subprocess.CompletedProcess(["docker", "pull"], 1, stderr=throttled)
+            pulled = subprocess.CompletedProcess(["docker", "pull"], 0)
+            with patch("subprocess.run", side_effect=[missing, missing, limited, pulled, cached]) as run, patch("time.sleep"):
+                assert acquire() == {primary: mirror}
+                assert [call.args[0][-3:] for call in run.call_args_list if call.args[0][1] == "pull"] == [
+                    ["--platform", "linux/amd64", primary], ["--platform", "linux/amd64", mirror]]
+            wrong = subprocess.CompletedProcess(["docker", "image", "inspect"], 0, stdout="linux/arm64")
+            denied = subprocess.CompletedProcess(["docker", "pull"], 1, stderr="unauthorized")
+            for replies, failure in (([denied], "image pull failed"), ([limited, pulled, wrong, wrong], "unavailable")):
+                with patch("subprocess.run", side_effect=[missing, missing, *replies]), patch("time.sleep"):
+                    try:
+                        acquire()
+                    except AssertionError as error:
+                        assert failure in str(error)
+                    else:
+                        raise AssertionError("unverified image was accepted")
             from threading import Barrier
             other = image.replace("example.invalid", "another.invalid")
             sibling = image.replace("/app", "/sibling")
