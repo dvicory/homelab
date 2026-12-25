@@ -98,13 +98,20 @@ def observe(run, artifacts, read, jobs=None, *, coverage=None):
         if name in artifacts:
             return read(artifacts[name], filename)
 
+    def producer(name):
+        # The collector removes copied jobs. A failed-only retry inherits
+        # the outputs of the last actual producer, not a new archive.
+        return max((j['run_attempt'] for j in jobs or () if j['name'] == name), default=attempt)
+
     inventory = f'required-check-inventory-{rid}'
     plan = _dict(get(inventory, 'check-inventory.json'))
     reuse = _dict(get(inventory, 'reuse.json'))
-    selected = _selected(get(f'ci-base-{attempt}', 'evidence.json')) if event == 'pull_request' else None
+    plan_attempt = producer('Discover platforms and trusted main executions')
+    selected = _selected(get(f'ci-base-{plan_attempt}', 'evidence.json')) if event == 'pull_request' else None
     runners = []
     if selected and any(key[1] == 'native' for key in selected):
-        fingerprints = [n for n in artifacts if re.fullmatch(fr'executor-(inventory|linux)-[0-9]*-{attempt}', n)]
+        inventory_attempt = producer('Inventory checks and resolve native applications')
+        fingerprints = [n for n in artifacts if re.fullmatch(fr'executor-(inventory|linux)-[0-9]*-{inventory_attempt}', n)]
         if len(fingerprints) > 8:
             coverage['membersTruncated'] = True
         elif any(n.startswith('executor-inventory-') for n in fingerprints):
@@ -113,7 +120,7 @@ def observe(run, artifacts, read, jobs=None, *, coverage=None):
     def reason(key, current):
         if event in ('push', 'schedule'):
             return 'independent'
-        if selected is None or current != attempt:
+        if selected is None or current is None or current < plan_attempt:
             return 'unknown'
         system, group, name, drv = key
         candidates = selected.get(key[:3])

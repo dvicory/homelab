@@ -96,6 +96,14 @@ class Members(unittest.TestCase):
         receipt['attempt'] = 2
         self.assertEqual(history({'ci-receipt-x86_64-linux-runtime-vm-42': success}, [worker]), [])
 
+    def test_carried_selection_is_not_a_fallback_for_a_fresh_plan(self):
+        old = dict(drvPath='/nix/store/' + '1' + DRV[1:])
+        files = {'ci-base-1': {'evidence.json': [dict(run='77', builds=[CHECK | dict(build=[old])], results={})]},
+                 'ci-metrics-failure-linux-0-42-2': {'failed.json': [CHECK | dict(artifact=ART)]}}
+        plan = dict(name='Discover platforms and trusted main executions', run_attempt=1)
+        self.assertEqual(history(files, [plan], attempt=2)[0]['missReason'], 'changed-identity')
+        self.assertEqual(history(files, [plan, plan | dict(run_attempt=2)], attempt=2)[0]['missReason'], 'unknown')
+
     def test_missing_evidence_is_not_a_miss_explanation(self):
         files = {GROUP: {'groups.json': dict(receipts=[RECEIPT])}}
         self.assertEqual(history(files)[0]['missReason'], 'unknown')
@@ -119,6 +127,11 @@ class Members(unittest.TestCase):
         self.assertEqual(history(files)[0]['missReason'], 'unknown')
         files['executor-inventory-0-1'] = {'runner.json': runner | dict(image='new')}
         self.assertEqual(history(files)[0]['missReason'], 'runner-mismatch')
+        carried = [dict(name=name, run_attempt=1) for name in
+                   ('Discover platforms and trusted main executions', 'Inventory checks and resolve native applications')]
+        receipt['attempt'] = 2
+        self.assertEqual(history(files, carried, attempt=2)[0]['missReason'], 'runner-mismatch')
+        receipt.pop('attempt')
         files['executor-linux-1-1'] = {'runner.json': runner}
         self.assertEqual(history(files)[0]['missReason'], 'unknown')
 
