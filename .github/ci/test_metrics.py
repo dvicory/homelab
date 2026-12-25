@@ -75,7 +75,9 @@ assert times[1] == dict(job='guest (x86_64-linux)', id=12, seconds=30, delay=50,
 assert 'delay' not in times[0]
 tie = first | dict(completed_at=at(430))
 assert all('delay' not in t for t in measure(one, [tie, tail, finish], 9, set())['timings'])
-assert measure(one, [tail, finish], 9, set())['timings'][0]['delay'] == 130
+assert measure(one, [tail, finish], 9, set())['timings'][0]['delay'] == 330
+quick = measure(one, [linux, passed], 9, set())['timings'][0]
+assert quick['delay'] == 165 and quick['queued'] == 5
 assert measure(one, [first, tail | dict(created_at=at(396)), finish], 9, set())['timings'][1]['delay'] == 34
 cancelled = row | dict(state='cancelled')
 mark_superseded([cancelled, row | dict(number=2), row | dict(created=row['created'] + 500)])

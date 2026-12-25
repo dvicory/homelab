@@ -65,6 +65,7 @@ article>select{margin-top:12px}.notice{color:#84401b;background:#fff4de;border-r
 footer{padding:18px 0 32px}summary{cursor:pointer;font-weight:600}
 @media(max-width:960px){.split{grid-template-columns:minmax(0,1fr)}.cards{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:640px){header{padding-top:14px}.filters{width:100%;gap:6px}.filters label{display:grid;flex:1;gap:2px}.range{width:100%}.range button{flex:1}nav{gap:0 16px;margin:10px 0 14px}nav button{font-size:13px;padding:7px 0}.cards,.grid,.split{gap:10px}article,.card{padding:14px}.card{padding:12px}.card h3,small{font-size:12px}.chart{height:224px}th,td{padding:9px 7px}}
+@media(max-width:520px){.progress{max-height:none}.progress table{table-layout:fixed;font-size:12px}.progress :is(th,td){white-space:normal;min-width:0;padding:8px 3px}.progress th:first-child{width:28%}}
 </style>
 <header>
   <div class="brand"><svg aria-hidden="true" width="32" height="32" viewBox="0 0 24 24"><path d="M2 17 8 11 13 15 22 5M15 5H22V12" stroke="#93f0cf" fill="none" stroke-width="2.4" stroke-linejoin="round"/></svg><a href="https://github.com/dvicory/homelab">dvicory / homelab</a></div>
@@ -74,7 +75,7 @@ footer{padding:18px 0 32px}summary{cursor:pointer;font-weight:600}
   <div class="row"><h1>CI performance</h1>
     <div class="filters">
       <label>Workload<select id="work"><option value="">All workloads</option><option value="unchanged">Unchanged</option><option value="narrow">Narrow ≤20%</option><option value="broad">Broad &gt;20%</option><option value="cold">Cold baseline</option><option value="unknown">Unknown</option></select></label>
-      <label>Signal<select id="signal"><option value="">All runs</option><option value="slow">Green over 5 min</option><option value="infra">Infrastructure</option><option value="checks">Build or test failure</option><option value="retry">Retried</option><option value="flake">Possible flakes</option><option value="waste">Superseded</option><option value="unknown">Unclassified failure</option></select></label>
+      <label>Signal<select id="signal"><option value="">All runs</option><option value="slow">Green over 10 min</option><option value="infra">Infrastructure</option><option value="checks">Build or test failure</option><option value="retry">Retried</option><option value="flake">Possible flakes</option><option value="waste">Superseded</option><option value="unknown">Unclassified failure</option></select></label>
       <div class="range" role="group" aria-label="Trailing days"><button value="7" aria-pressed="true">7d</button><button value="30" aria-pressed="false">30d</button><button value="90" aria-pressed="false">90d</button></div>
     </div>
   </div>
@@ -82,7 +83,7 @@ footer{padding:18px 0 32px}summary{cursor:pointer;font-weight:600}
   <div id="view" class="grid"></div>
   <footer><details><summary>Coverage &amp; definitions</summary>
     <p id="coverage"></p>
-    <p>Completed pull request runs by GitHub creation time, not push time. Green time ends at the final Required CI success, including queues and retries. Both targets count failures against the goal and exclude cancellations. Percentiles use nearest rank; n counts measured samples. A dash means unavailable. No extrapolation for partial history.</p>
+    <p>Completed pull request runs by GitHub creation time, not push time. Green time ends at the final Required CI success, including queues and retries. Cumulative rates include failures and exclude cancellations. Percentiles use nearest rank; n counts measured samples. A dash means unavailable. No extrapolation for partial history.</p>
     <p>Workload compares fast and runtime Nix checks against the successful build of the exact PR base. Native apps and deployment outputs are outside that comparison. Cold means no selected main proof, not an empty cache. Unknown means insufficient evidence.</p>
     <p>First failure runs from workflow creation to the earliest failed worker step, excluding unassigned runners and the final gate. Runner time sums assigned jobs, including parallel work, not billed minutes. Diagnostics use runner annotations and bounded log samples. Only categories, not log text, are retained. Missing signals are not proof of a clean run.</p>
   </details></footer>
@@ -158,17 +159,28 @@ function delta(a,b,points=false) {
 function metrics(rs) {
   const timed = rs.filter(green).map(r => r.elapsed);
   const eligible = rs.filter(r => r.state !== 'cancelled').length;
-  const target = s => rate(timed.filter(t => t<=s).length,eligible);
-  return {...stats(timed),runs:rs.length,eligible,five:target(300),ten:target(600)};
+  return {...stats(timed),eligible,by:minutes=>rate(timed.filter(t=>t<=minutes*60).length,eligible)};
 }
-const measures = [['Green · P50','median'],['Green · P90','tail'],['Green by 5 min','five',true],['Green by 10 min','ten',true]];
+function progress(before,after,labels) {
+  const box=table(['Measure',...labels,'Change'],[
+    ['Timed green / eligible',`${before.n} / ${before.eligible}`,`${after.n} / ${after.eligible}`,missing],
+    ['Green · P50',duration(before.median),duration(after.median),delta(after.median,before.median)],
+    ['Green · P90',duration(before.tail),duration(after.tail),delta(after.tail,before.tail)],
+    ...[5,10,15,30,60,120].map(minutes=>{
+      const a=before.by(minutes), b=after.by(minutes);
+      return [`Green by ${minutes} min`,pct(a),pct(b),delta(b,a,true)];
+    })
+  ]);
+  box.classList.add('progress');
+  return box;
+}
 const infra = f => ['Capacity','Network','Registry','Upstream'].includes(f.cause);
 const check = f => ['Tests','Build'].includes(f.cause);
 const flake = f => f.recovered && check(f);
 const causes = r => [...new Set(r.failures.map(f=>f.cause || 'Unknown'))].join(', ') || (r.state==='failure'?'Unknown':missing);
 function matchesSignal(r) {
   switch ($('signal').value) {
-    case 'slow': return green(r) && r.elapsed>300;
+    case 'slow': return green(r) && r.elapsed>600;
     case 'infra': return r.failures.some(infra);
     case 'checks': return r.failures.some(check);
     case 'flake': return r.failures.some(flake);
@@ -204,9 +216,9 @@ function action(text,handler) {
 function trend(rs, history, changes, start) {
   const svg = document.createElementNS('http://www.w3.org/2000/svg','svg');
   svg.classList.add('chart');
-  svg.setAttribute('aria-label','Green gate durations and trailing seven-day percentiles');
+  svg.setAttribute('aria-label','Green durations and trailing seven-day percentiles. Target: 10 minutes. Stretch goal: 5 minutes.');
   const legend = el('div','key',el('span','good','P50'),el('span','tail','P90'),el('span','point','Green run'));
-  const box = el('article','',row(el('h2','','Time to green'),legend),note('Trailing 7 days, sampled daily · select a run to inspect its path.'),svg);
+  const box = el('article','',row(el('h2','','Time to green'),legend),note('Trailing 7 days, sampled daily · dashed lines: 10 min target, 5 min stretch · select a run to inspect it.'),svg);
   const points = rs.filter(green);
   if (!points.length) { svg.replaceWith(empty('No timed green gates in this selection.')); return box; }
   const sample = history.filter(r => green(r) && r.created > start-7*day);
@@ -298,15 +310,15 @@ function blockers(jobs) {
   return [...jobs.values()].filter(j=>j.total).sort((a,b)=>b.total-a.total || b.delays.length-a.delays.length);
 }
 function ranking(rs) {
-  const slow=rs.filter(r=>green(r) && r.elapsed>300);
-  const rows=blockers(timings(slow));
-  const box=panel('What held up green runs?',`Time spent waiting on the last job alone after 5 min · ${slow.length} slow runs.`);
+  const runs=rs.filter(green);
+  const rows=blockers(timings(runs));
+  const box=panel('What held up green runs?',`Total time waiting on the last job alone · ${runs.length} green runs.`);
   for (const j of rows.slice(0,4)) {
     const bar=el('i','');
     bar.style.width=`${rate(j.total,rows[0].total)}%`;
     box.append(el('div','rank',row(action(j.name,()=>drill(j.example)),el('small','',`${duration(j.total)} · ${j.delays.length}×`)),el('div','track',bar)));
   }
-  if (!rows.length) box.append(empty('No single last job measured beyond five minutes.'));
+  if (!rows.length) box.append(empty('No single last job measured in this selection.'));
   box.append(action('See bottlenecks and regressions →',()=>show(1)));
   return box;
 }
@@ -322,7 +334,7 @@ function opportunities(rs,history,start) {
   }
   changes.sort((a,b)=>b.diff-a.diff);
   return [
-    panel('Where to optimize first','Ranked by total time past five minutes with only this worker left in the final attempt of a green run. Includes its queue, excludes the gate and overlapping work. Not guaranteed savings.',
+    panel('Where to optimize first','Ranked by total time with only this worker left in the final attempt of a green run. Includes its queue, excludes the gate and overlapping work. Not guaranteed savings.',
       table(['Last job','Runs held up','Median wait','Of total, queued','Total wait','Longest example'],delays.map(j=>[
         j.name,j.delays.length,duration(stats(j.delays).median),duration(j.queue),duration(j.total),
         action(`${duration(j.worker.delay)} · ${j.example.id}`,()=>drill(j.example))]))),
@@ -347,10 +359,7 @@ function comparison(history, changes, span) {
   selector.id = 'change';
   if (!selectedChange && changes[0]!==p) box.append(note(`Latest merge #${changes[0].number} lacks green runs on both sides. Showing the latest measurable change.`));
   box.append(selector,el('p','',pr(p.number),` merged ${stamp(p.merged)} UTC · ${duration(width)} per side`),
-    table(['Measure','Before','After','Change'],[
-      ['Timed green / eligible',`${before.n} / ${before.eligible}`,`${after.n} / ${after.eligible}`,missing],
-      ...measures.map(([title,key,points])=>[title,(points?pct:duration)(before[key]),(points?pct:duration)(after[key]),delta(after[key],before[key],points)])
-    ]));
+    progress(before,after,['Before','After']));
   return box;
 }
 function overview(rs,history,start) {
@@ -361,16 +370,15 @@ function overview(rs,history,start) {
   const changes = pulls.filter(p=>p.ci && p.merged>start && p.merged<=updated).sort((a,b)=>b.merged-a.merged);
   return [cards(
     card('Time to green · P50',duration(now.median),delta(now.median,prev.median),` · ${now.n} green runs`),
+    card('Time to green · P90',duration(now.tail),delta(now.tail,prev.tail),` · ${now.n} green runs`),
     card('First failure · P50',duration(feedback.median),delta(feedback.median,prior.median),` · ${feedback.n} runs`),
-    card('First attempt green',pct(first.value),delta(first.value,last.value,true),` · ${first.n} decided`),
-    card('Green by 5 min',pct(now.five),`By 10 min: ${pct(now.ten)} · ${now.eligible} eligible`)),
+    card('First attempt green',pct(first.value),delta(first.value,last.value,true),` · ${first.n} decided`)),
     el('div','split',trend(rs,history,changes,start),ranking(rs)),
+    panel('Progress toward faster CI','Each threshold counts all runs green by that time. Failures count against the rate; cancellations are excluded. pp = percentage points.',
+      progress(prev,now,[`${date(start-span)} – ${date(start)}`,`${date(start)} – ${date(updated)}`])),
     panel('Iteration costs','These measures overlap. Retry time includes waiting between attempts; runner time counts parallel jobs separately.',
       el('div','lead',note(`${rs.filter(r=>r.attempts>1).length} retried · ${duration(sum(rs.map(r=>r.retry || 0)))} from first to final gate. ${rs.filter(r=>r.superseded).length} superseded · ${duration(sum(rs.filter(r=>r.superseded).map(r=>r.runner)))} runner time.`),action('Investigate failures →',()=>show(3)))),
-    comparison(history,changes,span),
-    panel('Period comparison','Green timing excludes failures. Target rates include every non-cancelled run. pp = percentage points.',
-      table(['Window','Runs','Timed green / eligible','P50','P90','By 5 min','By 10 min'],[now,prev].map((m,i)=>[
-        `${date(start-i*span)} – ${date(updated-i*span)}`,m.runs,`${m.n} / ${m.eligible}`,duration(m.median),duration(m.tail),pct(m.five),pct(m.ten)])))];
+    comparison(history,changes,span)];
 }
 const colors = ['#037865','#4665bb','#cf842d','#834f95','#558792','#9a523b','#616c7f'];
 function paths(rs,history,start) {

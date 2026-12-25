@@ -162,7 +162,7 @@ def job_times(attempts, created):
             seconds = max(0, stamp(j['completed_at']) - stamp(j['started_at']))
             if name not in samples or seconds > samples[name]['seconds']:
                 samples[name] = dict(job=name, seconds=seconds, id=j['id'])
-    # Only attribute the time when the final worker was alone past the goal.
+    # Only attribute the time when the final worker was alone.
     # Parallel work, time before release and the gap between attempts do not count.
     final = attempts[-1]
     gates = [stamp(j['created_at']) for j in final if j['name'] in GATES]
@@ -173,7 +173,7 @@ def job_times(attempts, created):
         if workers:
             last = workers[-1]
             if last['conclusion'] == 'success' and last['runner_id'] and last['started_at']:
-                start = max(created + 300, stamp(last['created_at']))
+                start = max(created, stamp(last['created_at']))
                 if len(workers) > 1:
                     start = max(start, stamp(workers[-2]['completed_at']))
                 delay = stamp(last['completed_at']) - start
