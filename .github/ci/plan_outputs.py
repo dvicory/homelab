@@ -46,7 +46,7 @@ def record_builds(bundle, misses, results, bindings):
     for d in misses:
         result = results[d['artifact']['drvPath']]
         receipt = {k: d[k] for k in ('system', 'role', 'group', 'check')}
-        receipt.update(build=[result], checks=[])
+        receipt.update(build=[result], checks=[], attempt=int(os.environ.get('GITHUB_RUN_ATTEMPT', '1')))
         if d['group'] in ('checks', 'runtime'):
             receipt['checks'] = [dict(name=d['check'], drvPath=result['drvPath'])]
             if d['group'] == 'checks' and d['check'] in bindings:
@@ -86,8 +86,9 @@ def build_outputs(root, system, batch):
         target = f'.#hostedCiArtifacts.{system}.outputs'
         declarations = declared(system, nix('eval', '--json', f'{target}.{batch}'))
     bundle, misses = resolve_outputs(declarations, load(root))
+    failed = []
     if misses:
-        paths = sorted({d['artifact']['drvPath'] for d in misses})
+        expected = {d['artifact']['drvPath']: d['artifact']['outputs'] for d in misses}
         # A failed multi-installable build doesn't identify which member failed.
         def build(i, path):
             args = ['nix', 'build', '-L', '--json', '--max-jobs', '1',
@@ -96,23 +97,36 @@ def build_outputs(root, system, batch):
                 args.insert(2, '--keep-going')
             if check or os.getenv('NIX_SAMPLE'):
                 args = [sys.executable, str(Path(__file__).with_name('nix_timing.py')), *args]
-            return json.loads(subprocess.check_output(args))
+            result, = json.loads(subprocess.check_output(args))
+            if result['drvPath'] != path or result['outputs'] != expected[path]:
+                raise ValueError('Nix returned a different derivation or outputs')
+            return result
 
         with ThreadPoolExecutor(max_workers=2) as pool:
-            jobs = {path: pool.submit(build, i, path) for i, path in enumerate(paths)}
-        failed = [d for d in misses if isinstance(jobs[d['artifact']['drvPath']].exception(),
-                                                  subprocess.CalledProcessError)]
-        if failed:
-            (root / 'failed.json').write_text(json.dumps(failed))
+            jobs = {path: pool.submit(build, i, path) for i, path in enumerate(sorted(expected))}
         results = {}
         for path, job in jobs.items():
-            result, = job.result()
-            if result['drvPath'] != path:
-                raise ValueError('Nix returned a different derivation')
-            results[path] = result
+            error = job.exception()
+            if error is not None:
+                print(f'{path}: {error}', file=sys.stderr)
+            else:
+                results[path] = job.result()
+        for d in misses:
+            if d['artifact']['drvPath'] not in results:
+                failed.append(d)
+                continue
+            try:
+                record_builds(bundle, [d], results, bindings)
+            except (OSError, UnicodeError) as error:
+                print(f"{d['check']}: {error}", file=sys.stderr)
+                failed.append(d)
+        if failed:
+            (root / 'failed.json').write_text(json.dumps(failed))
+            bundle['artifacts'] = [d for d in declarations if d not in failed]
         (root / 'build.json').write_text(json.dumps(list(results.values())))
-        record_builds(bundle, misses, results, bindings)
     (root / 'groups.json').write_text(json.dumps(bundle))
+    if failed:
+        raise SystemExit(f'{len(failed)} declared builds failed')
 
 
 def darwin_plan(groups, graph, builder, proofs):
@@ -192,7 +206,7 @@ def check_row(system, entry):
                 artifact=quote(entry['name'], safe=''), requirements=entry['requirements'])
 
 
-def partition(plan, event, proofs=(), native=None, environments=()):
+def partition(plan, event, proofs=(), environments=()):
     rows, applications, reuse = [], [], {}
     for system, platform in plan.items():
         for application in platform['nativeApplications']:
@@ -201,8 +215,8 @@ def partition(plan, event, proofs=(), native=None, environments=()):
             for proof in proofs:
                 prior = proof['results'].get(name)
                 if (system == X86 and prior and prior['runner'] in environments
-                        and matches(prior, declared, native[name], prior['runner'])):
-                    reuse[name] = dict(artifact=native[name], runner=prior['runner'], run=proof['run'])
+                        and matches(prior, declared, platform['nativeArtifacts'][name], prior['runner'])):
+                    reuse[name] = dict(runner=prior['runner'], run=proof['run'])
                     break
             else:
                 applications.append(declared)
@@ -220,8 +234,7 @@ def partition(plan, event, proofs=(), native=None, environments=()):
 def inventory(root):
     plan = json.loads((root / 'check-inventory.json').read_bytes())
     proofs = load(root)
-    native = nix('eval', '--json', f'.#hostedCiArtifacts.{X86}.nativeApplications') if proofs else None
-    rows, apps, reuse = partition(plan, os.environ['GITHUB_EVENT_NAME'], proofs, native, runners(root))
+    rows, apps, reuse = partition(plan, os.environ['GITHUB_EVENT_NAME'], proofs, runners(root))
     if check := os.environ.get('CHECK'):
         system, = plan
         rows = [check_row(system, e) for e in plan[system]['inventory']['inventory'] if e['name'] == check]

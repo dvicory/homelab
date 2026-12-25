@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import argparse
 import errno
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -32,13 +31,6 @@ import time
 LOCK = "/run/lock/compute-{project}-{instance}.lock"
 MEDIA_FILE = "/srv/media/data/library/movies/upgrade-probe.txt"
 RESULTS: dict = {"timings": {}, "observations": {}}
-
-
-def load_library(path: Path):
-    spec = importlib.util.spec_from_file_location("prod_home_replacement", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 def observe(key: str, value) -> None:
@@ -181,7 +173,8 @@ class Availability:
 
 
 def run_scenario(args) -> None:
-    lib = load_library(args.library)
+    import compute_fixture as lib
+
     check = lib.check
     old = json.loads(Path("/etc/homelab/compute.json").read_text())
     new = json.loads((args.upgraded / "etc/homelab/compute.json").read_text())
@@ -266,7 +259,7 @@ def run_scenario(args) -> None:
         check(result.returncode == 0, f"first start resumes: {(result.stdout + result.stderr).strip()}")
         check(volatile(lib, project, name)["volatile.uuid"] == pending["volatile.uuid"],
               "resuming create preserves the initialized root")
-        runtime = lib.Runtime(new, specs["new"], args.helper, args.bundle)
+        runtime = lib.ComputeGuest(new)
         lib.wait_for("pre-capability K3s node", runtime.node_ready)
         observe("before.volatile", volatile(lib, project, name))
         observe("before.guest_gid_map", runtime.guest("cat", "/proc/self/gid_map"))
@@ -496,7 +489,6 @@ def run_scenario(args) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--library", required=True, type=Path)
     parser.add_argument("--bundle", required=True, type=Path)
     parser.add_argument("--helper", required=True, type=Path)
     parser.add_argument("--upgraded", required=True, type=Path)

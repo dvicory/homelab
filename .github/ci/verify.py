@@ -65,7 +65,14 @@ def portable_checks(inventory):
     return {e["name"]: e["portable"] for e in inventory["fast"] if e.get("portable")}
 
 
-def account(plan, inventories, receipts, reports, artifacts, *, prior=None, reuse=None, preflight=None, proofs=()):
+def account(plan, inventories, receipts, reports, artifacts, *, prior=None, reuse=None, preflight=None,
+            proofs=(), observations=False):
+    if observations:
+        # A worker can finish even if a different job never supplied its inventory.
+        # Use the registration for that platform; the worker still has to supply
+        # the exact evaluated declaration, and the next PR must match it again.
+        require(not (proofs or reuse or preflight), "observations must be independent")
+        inventories = {s: p["inventory"] for s, p in plan.items()} | inventories
     require("x86_64-linux" in plan and set(plan) == set(inventories), "missing or unexpected platform inventory")
     expected = {}
     verified = {}
@@ -118,7 +125,7 @@ def account(plan, inventories, receipts, reports, artifacts, *, prior=None, reus
         for entry in inventory["fast"]:
             require(entry["hosted"] and not entry["runtime"], "invalid fast classification")
         for entry in inventory["unsupported"]:
-            require(not entry["hosted"] and entry["drvPath"] is None and entry["reason"], "unsupported check lacks refusal")
+            require(not entry["hosted"] and entry.get("drvPath") is None and entry["reason"], "unsupported check lacks refusal")
         for application in platform["nativeApplications"]:
             identity = ("native", system, application["name"], "")
             name = application["name"]
@@ -126,7 +133,7 @@ def account(plan, inventories, receipts, reports, artifacts, *, prior=None, reus
             declared = application | {"system": system}
             if name in reuse:
                 require(system == "x86_64-linux" and prior and
-                        matches(prior.get(name), declared, reuse[name]["artifact"], reuse[name]["runner"]),
+                        matches(prior.get(name), declared, platform["nativeArtifacts"][name], reuse[name]["runner"]),
                         "unbound prior native execution")
                 verified[name] = prior[name]
             else:
@@ -139,6 +146,9 @@ def account(plan, inventories, receipts, reports, artifacts, *, prior=None, reus
         identity = key(receipt)
         require(identity not in actual, "duplicate execution receipt")
         actual[identity] = receipt
+    if observations:
+        require(actual.keys() <= expected.keys(), "unexpected observation")
+        expected = {identity: expected[identity] for identity in actual}
     require(set(actual) == set(expected), "missing/unexpected CI group, runtime, native or bootstrap execution")
     declared_artifacts = {}
     for declaration in artifacts:
@@ -174,6 +184,8 @@ def account(plan, inventories, receipts, reports, artifacts, *, prior=None, reus
                 source[0].get(k) == receipt.get(k) for k in ("build", "checks", "binding")
             ), "missing or replaced main build evidence")
         if identity[0] == "native":
+            require(artifact == plan[identity[1]]["nativeArtifacts"][identity[2]],
+                    "native execution differs from the planned package")
             require(receipt["application"] == declared and receipt["checks"] == [], "omitted/replaced native execution")
             require(receipt["program"] == artifact["program"], "native program differs from its Nix declaration")
             require(any(receipt["program"].startswith(path + "/") for path in outputs.values()),
@@ -194,7 +206,8 @@ def account(plan, inventories, receipts, reports, artifacts, *, prior=None, reus
             require(not receipt.get("reused"), "unexpected reuse outside the planner")
             verified[identity[2]] = proof
         else:
-            checks = [{"name": entry["name"], "drvPath": entry["drvPath"]} for entry in declared]
+            checks = [{"name": entry["name"], "drvPath": entry.get("drvPath", artifact["drvPath"])
+                       if observations else entry["drvPath"]} for entry in declared]
             if identity[2] == "checks" and identity[3] in policies.values():
                 digest = receipt.get("binding", "")
                 require(re.fullmatch("[0-9a-f]{64}", digest), "missing or invalid policy input digest")
@@ -208,18 +221,32 @@ def account(plan, inventories, receipts, reports, artifacts, *, prior=None, reus
             require(receipt["checks"] == checks, "omitted/replaced check derivation execution")
             if identity[2] in ("runtime", "checks"):
                 require(result["drvPath"] == checks[0]["drvPath"], "check receipt built a replacement derivation")
-    require(set(reports) == expected_reports, "missing/unexpected approved native report")
+    # A failed native job can upload diagnostics but never a success receipt.
+    require(observations or set(reports) == expected_reports, "missing/unexpected approved native report")
     return verified
 
 
-def linux_only(plan, inventories, receipts, reports, artifacts):
-    systems = {s: p for s, p in plan.items() if s.endswith("-linux")}
+def current_observations(receipts, artifacts, attempt):
+    # A retry can overwrite diagnostics without replacing the old success.
+    # Exclude those stale pairs before matching reports, never at the full gate.
+    carried = {key(r) for r in receipts if r.get("attempt") != attempt}
+    return ([r for r in receipts if r.get("attempt") == attempt],
+            [a for a in artifacts if key(a) not in carried])
 
-    def keep(rows):
-        return [r for r in rows if r["system"] in systems and r["role"] != "bootstrap"]
 
-    return (systems, {s: inventories[s] for s in systems}, keep(receipts),
-            {key: data for key, data in reports.items() if key[0] in systems}, keep(artifacts))
+def fresh_results(receipts, verified, attempt):
+    # GitHub carries untouched jobs through a partial rerun. They can satisfy
+    # this run's gate, but must not supersede a later failure in another run.
+    builds, results = [], {}
+    for receipt in receipts:
+        if attempt != 1 and receipt.get("attempt") != attempt:
+            continue
+        if receipt["role"] == "native":
+            name = receipt["group"]
+            results[name] = verified[name]
+        else:
+            builds.append(receipt)
+    return {"builds": builds, "results": results}
 
 
 def load(root, run_id):
@@ -231,16 +258,22 @@ def load(root, run_id):
         require(resolved.is_relative_to(root), "CI metadata path escapes artifact root")
         return resolved
 
-    plan = json.loads(metadata_path(root / "required-plan/check-inventory.json").read_text())
+    plan = json.loads(metadata_path(root / f"required-check-inventory-{run_id}/check-inventory.json").read_text())
     inventories = {}
-    for path in metadata_path(root / "required-inventories").glob("*/check-inventory.json"):
+    for path in root.glob(f"check-inventory-*-checks-{run_id}/check-inventory.json"):
         system = path.parent.name.removeprefix("check-inventory-").removesuffix(f"-checks-{run_id}")
         require(system in plan and system not in inventories, "unexpected/duplicate platform inventory")
         inventories[system] = json.loads(metadata_path(path).read_text())
-    receipts_root = metadata_path(root / "required-receipts")
-    receipts = [json.loads(metadata_path(path).read_text()) for path in receipts_root.glob("*/ci-receipt.json")]
-    artifacts = [json.loads(metadata_path(path).read_text()) for path in receipts_root.glob("*/ci-artifact.json")]
-    for path in receipts_root.glob("*/groups.json"):
+    receipts = []
+    artifacts = []
+    for directory in root.glob(f"ci-receipt-*-{run_id}"):
+        for filename, rows in (("ci-receipt.json", receipts), ("ci-artifact.json", artifacts)):
+            path = metadata_path(directory / filename)
+            if path.is_file():
+                rows.append(json.loads(path.read_bytes()))
+        path = metadata_path(directory / "groups.json")
+        if not path.is_file():
+            continue
         bundle = json.loads(metadata_path(path).read_bytes())
         receipts.extend(bundle["receipts"])
         artifacts.extend(bundle["artifacts"])
@@ -252,7 +285,7 @@ def load(root, run_id):
         for application in platform["nativeApplications"]:
             filename = application.get("reportFile")
             if filename:
-                path = metadata_path(root / "required-native" / f"native-{system}-{application['name']}-{run_id}" / filename)
+                path = metadata_path(root / f"native-{system}-{application['name']}-{run_id}" / filename)
                 if path.is_file():
                     reports[(system, application["name"], filename)] = path.read_bytes()
     return plan, inventories, receipts, reports, artifacts
@@ -370,8 +403,10 @@ if __name__ == "__main__":
         from evidence import load as load_proofs
         root = Path(sys.argv[1])
         proofs = load_proofs(root)
-        reuse = json.loads((root / "required-plan/reuse.json").read_bytes())
-        plan, inventories, receipts, reports, artifacts = load(root, os.environ["RUN_ID"])
+        inputs = root / "observations"
+        run_id = os.environ["RUN_ID"]
+        reuse = json.loads((inputs / f"required-check-inventory-{run_id}/reuse.json").read_bytes())
+        plan, inventories, receipts, reports, artifacts = load(inputs, run_id)
         preflight = None
         if os.environ["GITHUB_EVENT_NAME"] == "pull_request":
             from plan_runtime import join
@@ -379,12 +414,13 @@ if __name__ == "__main__":
             preflight = join(plan["x86_64-linux"], entries)
         require(set(plan) == set(json.loads(os.environ["TOPOLOGY"])["runners"]),
                 "plan differs from the configured flake platforms")
-        linux = sys.argv[2:] == ["--linux-only"]
-        full_plan = plan
-        if linux:
+        observations = sys.argv[2:] == ["--observations"]
+        if observations:
             require(os.environ["GITHUB_EVENT_NAME"] in ("push", "schedule"), "not independent CI")
-            plan, inventories, receipts, reports, artifacts = linux_only(plan, inventories, receipts, reports, artifacts)
-        verified = account(plan, inventories, receipts, reports, artifacts, proofs=proofs,
+            attempt = int(os.environ["GITHUB_RUN_ATTEMPT"])
+            if attempt > 1:
+                receipts, artifacts = current_observations(receipts, artifacts, attempt)
+        verified = account(plan, inventories, receipts, reports, artifacts, proofs=proofs, observations=observations,
                            prior=selected_prior(proofs, reuse, runners(root)), reuse=reuse, preflight=preflight)
         families = {}
         targets = set()
@@ -395,15 +431,12 @@ if __name__ == "__main__":
                 require(name == f"verify-kubernetes-api-{family}" and family not in families, "invalid API family")
                 targets.add((application["expectedImage"], application["expectedServerVersion"]))
                 families[family] = json.loads(result["report"])
-        require(len(targets) == 1, "Kubernetes families must exercise one declared image and version")
-        check_family_reports(families, *next(iter(targets)))
+        if not observations:
+            require(len(targets) == 1, "Kubernetes families must exercise one declared image and version")
+            check_family_reports(families, *next(iter(targets)))
         if os.environ["GITHUB_EVENT_NAME"] in ("push", "schedule"):
             require(not proofs and not reuse, "main proof must be independent")
-            (root / "proof.json").write_text(json.dumps({
-                "run": os.environ["RUN_ID"], "source": os.environ["GITHUB_SHA"],
-                "event": os.environ["GITHUB_EVENT_NAME"], "results": verified,
-                "plan": full_plan, "linuxOnly": linux, "attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
-                "builds": [r for r in receipts if r["role"] in ("build", "bootstrap")],
-            }))
-        print("Independent Linux receipts verified; Darwin is still required." if linux else
+            fresh = fresh_results(receipts, verified, int(os.environ["GITHUB_RUN_ATTEMPT"]))
+            (root / "proof.json").write_text(json.dumps(fresh | {"plan": plan, "partial": observations}))
+        print("Independent observations verified; missing work still fails CI." if observations else
               "all required platforms, output groups, runtime/native executions, bootstrap and checked report bytes accounted for")

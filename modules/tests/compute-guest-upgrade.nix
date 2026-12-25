@@ -72,7 +72,6 @@
         descriptor = builtins.fromJSON hostConfig.environment.etc."homelab/compute.json".text;
         poolPath = descriptor.poolPath;
         scenario = ./compute-guest-upgrade.py;
-        library = ./prod-home-replacement.py;
         # Replace the old map's override with a narrower one so the upgraded
         # declaration wins over the base declaration it inherits.
         upgraded = lib.mkOverride 40;
@@ -252,10 +251,9 @@
             fixture_host.succeed(f"echo 'Upgrade serial output ready' > {console}")
             fixture_host.wait_for_console_text("Upgrade serial output ready", timeout=10)
             fixture_host.copy_from_host("${scenario}", "/tmp/compute-guest-upgrade.py")
-            fixture_host.copy_from_host("${library}", "/tmp/prod_home_replacement.py")
+            fixture_host.copy_from_host("${./compute_fixture.py}", "/tmp/compute_fixture.py")
             (status, _) = fixture_host.execute(
                 "python3 -u /tmp/compute-guest-upgrade.py"
-                " --library /tmp/prod_home_replacement.py"
                 " --bundle ${guestBundle}"
                 " --helper ${computeGuest}/bin/compute-guest"
                 " --upgraded /run/current-system/specialisation/upgraded"

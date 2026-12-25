@@ -7,16 +7,17 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
-from evidence import (DAY, HISTORY, REPO, _capacity_only, _proof, _select, _trusted,
+from evidence import (DAY, FORMAT, HISTORY, REPO, failures, _proof, _select, _trusted,
                       failed_runtime, lookup)
 from nix_timing import consume
-from plan_outputs import check_members, darwin_plan, declared, partition, record_builds, resolve_outputs
+from plan_outputs import build_outputs, check_members, darwin_plan, declared, partition, record_builds, resolve_outputs
 from plan_runtime import batches, dispatch, join, resolve
-from verify import account, coverage_summary, key, linux_only, load, matches, selected_prior
+from verify import account, coverage_summary, current_observations, fresh_results, key, load, matches, selected_prior
 
 
 def metadata_path_self_test():
@@ -29,12 +30,12 @@ def metadata_path_self_test():
         expected = (plan, {"x86_64-linux": inventory}, [receipt],
                     {("x86_64-linux", "proof", "report.json"): report}, [artifact])
         entries = (
-            ("required-plan/check-inventory.json", json.dumps(plan).encode()),
-            (f"required-inventories/check-inventory-x86_64-linux-checks-{run_id}/check-inventory.json",
+            (f"required-check-inventory-{run_id}/check-inventory.json", json.dumps(plan).encode()),
+            (f"check-inventory-x86_64-linux-checks-{run_id}/check-inventory.json",
              json.dumps(inventory).encode()),
-            ("required-receipts/executor/ci-receipt.json", json.dumps(receipt).encode()),
-            ("required-receipts/executor/ci-artifact.json", json.dumps(artifact).encode()),
-            (f"required-native/native-x86_64-linux-proof-{run_id}/report.json", report),
+            (f"ci-receipt-executor-{run_id}/ci-receipt.json", json.dumps(receipt).encode()),
+            (f"ci-receipt-executor-{run_id}/ci-artifact.json", json.dumps(artifact).encode()),
+            (f"native-x86_64-linux-proof-{run_id}/report.json", report),
         )
         outside = base / "metadata-outside"
         outside.mkdir()
@@ -78,8 +79,8 @@ def metadata_path_self_test():
                 target = internal / str(index)
                 path.rename(target)
                 path.symlink_to(target)
-            (root / "required-plan").rename(root / "plan-data")
-            (root / "required-plan").symlink_to(root / "plan-data", target_is_directory=True)
+            (root / f"required-check-inventory-{run_id}").rename(root / "plan-data")
+            (root / f"required-check-inventory-{run_id}").symlink_to(root / "plan-data", target_is_directory=True)
             assert read_metadata(root) == expected
 
         for name, _ in entries:
@@ -195,6 +196,7 @@ def test_verification():
               checks=[], application=application | {"system": "x86_64-linux"}, program="/nix/store/native-proof/bin/native-proof",
               runner={"os": "linux", "image": "1", "kernel": "2", "docker": "3"},
               reportSha256=hashlib.sha256(reports[report_key]).hexdigest())
+    plan["x86_64-linux"]["nativeArtifacts"] = {"native-proof": artifacts[-1]["artifact"].copy()}
     execution("bootstrap", "aarch64-linux", "darwinLinuxBuilder", "", build("darwin-linux-builder"), checks=[])
     proof = account(plan, inventories, receipts, reports, artifacts)
     inputs = proof["native-proof"]
@@ -204,7 +206,7 @@ def test_verification():
         changed = args.copy()
         changed[index] = changed[index] | delta
         assert not matches(inputs, *changed)
-    reuse = {"native-proof": {"artifact": args[1], "runner": args[2]}}
+    reuse = {"native-proof": {"runner": args[2]}}
     def replay(prior, selection):
         return account(plan, inventories, receipts[:-2] + receipts[-1:], {},
                        artifacts[:-2] + artifacts[-1:], prior=prior, reuse=selection)
@@ -219,7 +221,7 @@ def test_verification():
     else:
         raise AssertionError("unobserved runner accepted")
     for prior, selection in (({}, reuse), (proof, {}), (proof, reuse | {"other": {}}),
-                             (proof, {"native-proof": {"artifact": build("wrong"), "runner": args[2]}})):
+                             ({"native-proof": inputs | {"artifact": build("wrong")}}, reuse)):
         try:
             replay(prior, selection)
         except ValueError:
@@ -242,10 +244,12 @@ def test_verification():
         return {a["group"]: {a["group"]: {a["check"]: a["artifact"]}} for a in artifacts
                 if a["system"] == system and a["role"] == "build" and a["group"] != "runtime"}
     arm, mac, x86 = "aarch64-linux", "aarch64-darwin", "x86_64-linux"
-    native = {"native-proof": args[1]}
-    rows, apps, choices = partition(plan, "pull_request", history, native, [args[2]])
+    rows, apps, choices = partition(plan, "pull_request", history, [args[2]])
     assert not apps and {r["system"] for r in rows} == {arm, mac}
-    assert partition(plan, "pull_request", history, native, [])[1] == [args[0]]
+    assert partition(plan, "pull_request", history, [])[1] == [args[0]]
+    new_plan = copy.deepcopy(plan)
+    new_plan[x86]["nativeArtifacts"]["native-proof"]["drvPath"] = "/nix/store/changed.drv"
+    assert partition(new_plan, "pull_request", history, [args[2]])[1] == [args[0]]
     builder = artifacts[-1]
     darwin, rows, transfer = darwin_plan(groups(mac), {"inventory": inventories[mac]}, builder, history)
     assert not rows and not transfer and builder in darwin["artifacts"]
@@ -308,19 +312,19 @@ def test_verification():
             path = root / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(obj if isinstance(obj, bytes) else json.dumps(obj).encode())
-        save("required-plan/check-inventory.json", plan)
-        save("required-receipts/other/groups.json", dict(receipts=other_receipts, artifacts=other, inventories=inventories))
-        save("required-native/native-x86_64-linux-native-proof-1/proof.json", reports[report_key])
+        save("required-check-inventory-1/check-inventory.json", plan)
+        save("ci-receipt-other-1/groups.json", dict(receipts=other_receipts, artifacts=other, inventories=inventories))
+        save("native-x86_64-linux-native-proof-1/proof.json", reports[report_key])
         for known in ([], built[::2], built):
             prior = [{"run": "3", "builds": known}] if known else []
             for lanes in (1, 3):
                 for lane in range(lanes):
                     bundle, missing = resolve_outputs(batch[lane::lanes], prior)
                     record_builds(bundle, missing, results, ())
-                    save(f"required-receipts/{lane}/groups.json", bundle)
+                    save(f"ci-receipt-{lane}-1/groups.json", bundle)
                 assert account(*load(root, "1"), proofs=prior) == proof
                 for lane in range(lanes):
-                    (root / f"required-receipts/{lane}/groups.json").unlink()
+                    (root / f"ci-receipt-{lane}-1/groups.json").unlink()
     mixed = groups(arm)["packages"]
     mixed["packages"]["extra"] = build("changed")
     hits, misses = resolve_outputs(declared(arm, mixed), history)
@@ -432,14 +436,32 @@ def test_verification():
     def keep(rows):
         return [r for r in rows if r["system"] in smaller and r["role"] != "bootstrap"]
     assert account(smaller, {s: inventories[s] for s in smaller}, keep(receipts), reports, keep(artifacts)) == proof
-    partial = linux_only(plan, inventories, receipts, reports, artifacts)
-    assert account(*partial) == proof and partial[0] == smaller and partial[2] == keep(receipts)
+    # The same partial results can seed reuse, never satisfy the full gate.
+    observed = (plan, {s: inventories[s] for s in smaller}, receipts[1:], reports, artifacts[1:])
+    assert account(*observed, observations=True) == proof
+    retry = [r | {"attempt": 1 if r["role"] == "native" else 2} for r in receipts]
+    current, paired = current_observations(retry, artifacts, 2)
+    overwritten = {report_key: b'failed retry diagnostics'}
+    assert not account(plan, inventories, current, overwritten, paired, observations=True)
+    assert fresh_results(current, {}, 2)["builds"] == [r for r in retry if r["role"] != "native"]
     try:
-        account(*linux_only(plan, inventories, keep(receipts)[1:], reports, artifacts))
+        account(plan, inventories, retry, overwritten, artifacts)
     except ValueError:
         pass
     else:
-        raise AssertionError("incomplete Linux receipts accepted")
+        raise AssertionError("overwritten report satisfied the full gate")
+    for broken in (observed, (plan, inventories, receipts[1:], reports, artifacts[1:])):
+        try:
+            account(*broken)
+        except ValueError:
+            continue
+        raise AssertionError("incomplete execution passed the gate")
+    for wrong in (artifacts[2:], [*artifacts[1:], artifacts[1]], artifacts[:-1]):
+        try:
+            account(plan, inventories, receipts[1:], reports, wrong, observations=True)
+        except ValueError:
+            continue
+        raise AssertionError("accepted unpaired evidence")
 
     def refuses(p=plan, i=inventories, r=receipts, b=reports, a=artifacts):
         try:
@@ -447,6 +469,7 @@ def test_verification():
         except (ValueError, KeyError, TypeError):
             return
         raise AssertionError("invalid full CI accounting was accepted")
+    refuses(p=new_plan)
     more = copy.deepcopy(plan)
     more[mac]["outputMembers"]["packages"].append("extra")
     refuses(p=more)
@@ -508,7 +531,7 @@ def test_evidence():
     declaration = identity | dict(artifact=artifact)
     native = declaration | dict(role='native', group='app', check='')
     prior = dict(artifact=artifact, application={'system': identity['system']})
-    proof = dict(run='123', attempt=1, source=run['head_sha'], event='push', plan={'x86_64-linux': {}},
+    proof = dict(format=FORMAT, run='123', attempt=1, source=run['head_sha'], event='push', plan={'x86_64-linux': {}},
                  results={'app': prior}, builds=[identity | dict(build=[artifact])])
 
     def packed(value):
@@ -520,6 +543,15 @@ def test_evidence():
 
     item, data = packed(proof)
     good = _proof(run, item, data)
+    for version in (None, 'incompatible'):
+        try:
+            _proof(run, *packed(proof | dict(format=version)))
+        except ValueError:
+            continue
+        raise AssertionError('accepted evidence from an incompatible verifier')
+    # A different main revision can supply exact outputs but not the base coverage plan.
+    other = _select([good], base, now)
+    assert not other[0]['plan'] and lookup(other, declaration)['reusedFrom'] == '123'
     inherited = proof | dict(builds=[proof['builds'][0] | dict(reusedFrom='99')])
     try:
         _proof(run, *packed(inherited))
@@ -544,7 +576,8 @@ def test_evidence():
         assert not lookup(proofs, declaration | change)
     assert not _select([good | dict(created=now - HISTORY)], base, now)
     assert _proof(run | dict(conclusion='failure'), item, data) is None
-    failure = dict(run='123', attempt=1, event='push', source=run['head_sha'], failed=[declaration, native])
+    failure = dict(format=FORMAT, run='123', attempt=1, event='push', source=run['head_sha'], partial=True,
+                   failed=[declaration, native], builds=[], results={}, plan={})
     failed = _proof(run | dict(conclusion='failure'), *packed(failure))
     assert lookup(_select([failed | dict(failed=[native]), good], base, now), declaration)
     assert not _select([failed, good], base, now)
@@ -554,25 +587,26 @@ def test_evidence():
     bad = failed | dict(failed=[vm])
     assert failed_runtime(_select([bad, passed], base, now), vm)
     assert not failed_runtime(_select([passed, bad], base, now), vm)
-    missed = dict(run_id=123, run_attempt=1, id=4, name='checks (aarch64-darwin)', runner_id=0,
-                  runner_name='', steps=[], conclusion='cancelled')
-    gate = missed | dict(name='Required CI', status='completed', conclusion='failure',
-                         steps=[dict(name='Require full successful executor roles', conclusion='failure')])
-    def capacity(*jobs, confirmed=True):
-        return _capacity_only([gate, *jobs], 123, 1, gate['name'], lambda _: confirmed)
-    assert capacity(missed) and not capacity(missed, confirmed=False) and not capacity()
-    active = gate | dict(status='in_progress', conclusion=None)
-    assert _capacity_only([missed, active], 123, 1, gate['name'], lambda _: True)
-    extra = active | dict(steps=active['steps'] + [dict(name='Download failures', conclusion='failure')])
-    assert not _capacity_only([missed, extra], 123, 1, gate['name'], lambda _: True)
-    for change in (dict(steps=[{}]), dict(runner_id=12), dict(conclusion='failure'),
-                   dict(run_attempt=2), dict(name='checks (x86_64-linux)')):
-        assert not capacity(missed, missed | change)
-    partial = proof | dict(linuxOnly=True)
+    partial = proof | dict(partial=True, failed=[vm])
+    selected = _select([partial | dict(created=now), passed], base, now)
+    assert failed_runtime(selected, vm) and lookup(selected, declaration)
+    with TemporaryDirectory() as scratch:
+        root = Path(scratch)
+        folder = root / 'failures'
+        folder.mkdir()
+        single = folder / 'failed.json'
+        single.write_text(json.dumps([vm]))
+        assert failures(root) == [vm]
+        for i, item in enumerate([vm, native]):
+            path = folder / str(i)
+            path.mkdir()
+            (path / 'failed.json').write_text(json.dumps([item]))
+        single.unlink()
+        assert sorted(failures(root), key=key) == [vm, native]
     red = run | dict(conclusion='failure')
     assert lookup([_proof(red, *packed(partial))], declaration)
     retry = run | dict(run_attempt=2)
-    assert _proof(red, *packed(partial), superseded=True) is None
+    assert not _proof(red, *packed(partial), superseded=True)['builds']
     first = _proof(red, *packed(failure), superseded=True)
     second = _proof(red | dict(run_attempt=2), *packed(failure | dict(attempt=2, failed=[vm])))
     history = _select([second, first, good, passed], base, now)
@@ -584,13 +618,55 @@ def test_evidence():
     else:
         raise AssertionError('proof assigned to another attempt')
     assert _proof(retry, *packed(proof | dict(attempt=2)))['builds'] == proof['builds']
-    for row in (dict(system='aarch64-darwin'), dict(role='bootstrap')):
-        try:
-            _proof(red, *packed(partial | dict(builds=[proof['builds'][0] | row])))
-        except ValueError:
-            continue
-        raise AssertionError('non-Linux evidence in a partial result')
+    # Retrying a failed member does not erase that failure from this independent run.
+    retried = _proof(retry, *packed(proof | dict(attempt=2, failed=[declaration])))
+    assert not lookup(_select([retried, good], base, now), declaration)
+    downstream = _proof(retry | dict(conclusion='failure'),
+                        *packed(proof | dict(attempt=2, partial=False, failed=[vm])))
+    assert not downstream['builds'] and not downstream['results'] and not downstream['plan']
+    assert failed_runtime(_select([downstream, passed], base, now), vm)
+    # Run A passes one VM and a native app. B fails them. Retrying only A's
+    # package must not make the old VM or app newer than B's failures.
+    carried = [passed['builds'][0] | dict(attempt=1), native | dict(attempt=1)]
+    current = proof['builds'][0] | dict(attempt=2)
+    fresh = fresh_results([*carried, current], proof['results'], 2)
+    refreshed = _proof(retry, *packed(proof | fresh | dict(attempt=2)))
+    selection = _select([refreshed, bad | dict(failed=[vm, native]), passed], base, now)
+    assert failed_runtime(selection, vm) and not any(p['results'] for p in selection)
+    assert lookup(selection, declaration)['reusedFrom'] == '123'
     print('Main proof origin, age limits, failure precedence and exact build identity controls passed.')
+
+
+def test_mixed_batch():
+    from unittest.mock import patch
+
+    good = dict(drvPath='/nix/store/good.drv', outputs={'out': '/nix/store/good'})
+    bad = dict(drvPath='/nix/store/bad.drv', outputs={'out': '/nix/store/bad'})
+    # Fail the first future in sorted order, regardless of which thread finishes first.
+    for failure in (subprocess.CalledProcessError(1, 'nix'), OSError('exec failed'),
+                    b'invalid JSON', b'[]', json.dumps([good]), json.dumps([bad | {'outputs': {}}])):
+        def build(args):
+            if args[-1] == good['drvPath'] + '^*':
+                return json.dumps([good])
+            assert args[-1] == bad['drvPath'] + '^*'
+            if isinstance(failure, Exception):
+                raise failure
+            return failure
+
+        with TemporaryDirectory() as tmp, patch.dict(os.environ, CHECK='', PROOF_DIGEST=''):
+            root = Path(tmp)
+            (root / 'output-projection.json').write_text(json.dumps({'packages': {'bad': bad, 'good': good}}))
+            with patch('subprocess.check_output', build):
+                try:
+                    build_outputs(root, 'x86_64-linux', 'packages')
+                except SystemExit as error:
+                    assert error.code
+                else:
+                    raise AssertionError('mixed batch passed')
+            bundle = json.loads((root / 'groups.json').read_bytes())
+            assert [d['artifact'] for d in bundle['artifacts']] == [good]
+            assert [r['build'] for r in bundle['receipts']] == [[good]]
+            assert [d['artifact'] for d in json.loads((root / 'failed.json').read_bytes())] == [bad]
 
 
 def test_timing():
@@ -632,4 +708,5 @@ def test_timing():
 if __name__ == "__main__":
     test_verification()
     test_evidence()
+    test_mixed_batch()
     test_timing()

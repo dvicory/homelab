@@ -20,8 +20,16 @@
       kubernetesVersion = lib.head (lib.splitString "+" k3sPackage.version);
       python = pkgs.python3.withPackages (ps: [ ps.pyyaml ]);
       helper = ./_kubernetes-schema.py;
-      registryRevision = "e62c03bd5a52fd34ff6ac28d083e2a300e0ae7c1";
       schemaInputs = builtins.fromJSON (builtins.readFile ./_kubernetes-schema-inputs.json);
+      # Pin the selected files as one tree instead of making a raw request per schema.
+      registry = pkgs.fetchgit {
+        url = "https://github.com/yannh/kubernetes-json-schema.git";
+        rev = "e62c03bd5a52fd34ff6ac28d083e2a300e0ae7c1";
+        sparseCheckout = map (input: input.path) schemaInputs;
+        nonConeMode = true;
+        fetchSubmodules = false;
+        hash = "sha256-Mm/At4etI81mtkcLmHEVg7GTp81C73g8Ia1diiLF1mE=";
+      };
       converter = pkgs.fetchurl {
         # The commit behind upstream v0.8.0, not a moving tag or local fork.
         url = "https://raw.githubusercontent.com/yannh/kubeconform/02374e583d700721f57300fae78e11acd27ee539/scripts/openapi2jsonschema.py";
@@ -33,10 +41,7 @@
           source =
             assert lib.assertMsg (lib.hasPrefix "v${kubernetesVersion}-" input.path)
               "Pinned Kubernetes schemas must match the selected K3s package.";
-            pkgs.fetchurl {
-              url = "https://raw.githubusercontent.com/yannh/kubernetes-json-schema/${registryRevision}/${input.path}";
-              inherit (input) hash;
-            };
+            "${registry}/${input.path}";
           apiParts = lib.splitString "/" (input.apiVersion or "");
           filename =
             if input ? kind then
@@ -44,7 +49,7 @@
             else
               "_definitions.json";
         in
-        "cp ${source} \"$out/${filename}\"";
+        "cp ${lib.escapeShellArg source} \"$out/${filename}\"";
       schemas =
         pkgs.runCommand "prod-home-kubernetes-schemas-${kubernetesVersion}"
           {

@@ -179,8 +179,7 @@ jobs:
     steps:
       - *checkout
       - *download-proof
-      - &required-plan
-        name: Download required plan
+      - name: Download required plan
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: required-check-inventory-${{ github.run_id }}
@@ -310,7 +309,8 @@ jobs:
         if: steps.darwin.outputs.bootstrap == 'true'
         run: |
           jq -n --slurpfile build "$RUNNER_TEMP/build.json" \
-            '{role: "bootstrap", system: "aarch64-linux", group: "darwinLinuxBuilder", check: "", build: $build[0], checks: []}' \
+            '{role: "bootstrap", system: "aarch64-linux", group: "darwinLinuxBuilder", check: "",
+              attempt: (env.GITHUB_RUN_ATTEMPT | tonumber), build: $build[0], checks: []}' \
             > "$RUNNER_TEMP/ci-receipt.json"
       # One temporary slot per worker, including partial reruns. Archived
       # failures and independent proofs stay immutable and attempt-specific.
@@ -471,7 +471,10 @@ jobs:
             ${{ runner.temp }}/evaluation-paths
           if-no-files-found: error
 
-      - name: Upload successful build receipt
+      - name: Upload receipts for completed members, including mixed batches
+        if: >-
+          success() || (failure() && steps.execute.outcome == 'failure' &&
+          (github.event_name == 'push' || github.event_name == 'schedule'))
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ci-receipt-${{ matrix.system }}-${{ matrix.group }}-${{ matrix.artifact || 'group' }}-${{ github.run_id }}
@@ -851,7 +854,7 @@ jobs:
             --slurpfile runner "$RUNNER_TEMP/runner.json" \
             --slurpfile build "$RUNNER_TEMP/native-evidence/build.json" \
             '{role: "native", system: $application.system, group: $application.name, check: "",
-              runner: $runner[0],
+              attempt: (env.GITHUB_RUN_ATTEMPT | tonumber), runner: $runner[0],
               build: $build[0], checks: [], application: $application, program: $program, reportSha256: $digest}' \
             > "$RUNNER_TEMP/ci-receipt.json"
       - name: Upload successful native receipt
@@ -867,7 +870,6 @@ jobs:
   required-ci:
     permissions:
       actions: read
-      checks: read
       contents: read
     # Even a skipped manual job must never satisfy branch protection.
     name: ${{ github.event_name == 'workflow_dispatch' && 'Manual CI (diagnostic only)' || github.event_name == 'schedule' && 'Nightly independent CI' || 'Required CI' }}
@@ -886,7 +888,21 @@ jobs:
     if: always() && (github.event_name != 'workflow_dispatch' || (inputs.check == '' && inputs.system == 'all'))
     runs-on: ubuntu-24.04
     steps:
+      - *checkout
+      - name: Collect failed declarations from this run, including earlier attempts
+        id: failures
+        if: github.repository == 'dvicory/homelab' && (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && github.sha == github.workflow_sha
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: ci-failure-*-${{ github.run_id }}-*
+          path: ${{ runner.temp }}/failures
+      - name: Download plan, inventories, receipts and reports
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: '{required-check-inventory,check-inventory-*-checks,ci-receipt-*,native-*}-${{ github.run_id }}'
+          path: ${{ runner.temp }}/observations
       - name: Require full successful executor roles
+        id: roles
         env:
           CHECK: ${{ inputs.check }}
           SYSTEM: ${{ inputs.system }}
@@ -904,7 +920,6 @@ jobs:
                 or (.key == "build" and $jobs.inventory.outputs.build == "false")
                 or (.key == "native-applications" and $jobs.inventory.outputs.native == "false")
                 then "skipped" else "success" end))' <<< "$RESULTS"
-      - *checkout
       - name: Verify exact main CI source facts
         if: github.repository == 'dvicory/homelab' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.sha == github.workflow_sha
         env:
@@ -923,99 +938,25 @@ jobs:
         with:
           pattern: runtime-batch-${{ github.run_id }}-*
           path: ${{ runner.temp }}/batches
-      - *required-plan
-      - name: Download evaluated platform inventories
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: check-inventory-*-checks-${{ github.run_id }}
-          path: ${{ runner.temp }}/required-inventories
-      - name: Download successful execution receipts
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: ci-receipt-*-${{ github.run_id }}
-          path: ${{ runner.temp }}/required-receipts
-      - name: Download native evidence and approved reports
-        if: needs.inventory.outputs.native == 'true'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: native-*-${{ github.run_id }}
-          path: ${{ runner.temp }}/required-native
       - name: Reject missing platforms executions or checked report bytes
-        env:
-          RUN_ID: ${{ github.run_id }}
-          TOPOLOGY: ${{ needs.plan.outputs.topology }}
-          PYTHONPATH: modules/tests/_kubernetes-api
-        run: python3 .github/ci/verify.py "$RUNNER_TEMP"
-      - name: Check out verifier after independent executor failure
-        id: failure-checkout
-        if: &failed-main failure() && !cancelled() && github.repository == 'dvicory/homelab' && (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && github.sha == github.workflow_sha
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Collect only observed failures, never queued work
-        id: failure-download
-        if: *failed-main
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          pattern: ci-failure-*-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/failures
-      - name: Record failed recipes without granting successful receipts
-        id: failure-record
-        if: *failed-main
-        run: python3 .github/ci/evidence.py --failures
-      - name: Confirm only unassigned Macs prevented independent verification
-        id: capacity
         if: >-
-          !cancelled() &&
-          ((failure() && github.run_attempt == '1' &&
-            steps.failure-checkout.outcome == 'success' &&
-            steps.failure-download.outcome == 'success' &&
-            steps.failure-record.outcome == 'success') ||
-           (success() && github.run_attempt != '1')) &&
-          github.repository == 'dvicory/homelab' && (github.event_name == 'push' || github.event_name == 'schedule') &&
-          github.ref == 'refs/heads/main' && github.sha == github.workflow_sha
-        continue-on-error: true
+          success() || (!cancelled() && steps.roles.outcome == 'failure' &&
+          steps.failures.outcome == 'success' && needs.workflow-security.result == 'success')
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 .github/ci/evidence.py --capacity
-      - name: Account for independent Linux work without passing the gate
-        id: linux
-        if: failure() && github.run_attempt == '1' && steps.capacity.outcome == 'success' && steps.capacity.outputs.eligible == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ github.run_id }}
           TOPOLOGY: ${{ needs.plan.outputs.topology }}
           PYTHONPATH: modules/tests/_kubernetes-api
+          ROLES: ${{ steps.roles.outcome }}
         run: |
-          set -euo pipefail
-          test ! -e "$RUNNER_TEMP/failure.json"
-          gh run download "$RUN_ID" -n "required-check-inventory-$RUN_ID" -D "$RUNNER_TEMP/required-plan"
-          gh run download "$RUN_ID" -p "check-inventory-*-checks-$RUN_ID" -D "$RUNNER_TEMP/required-inventories"
-          gh run download "$RUN_ID" -p "ci-receipt-*-$RUN_ID" -D "$RUNNER_TEMP/required-receipts"
-          gh run download "$RUN_ID" -p "native-*-$RUN_ID" -D "$RUNNER_TEMP/required-native"
-          python3 .github/ci/verify.py "$RUNNER_TEMP" --linux-only
-      - name: Bind independent observations to the main verifier
+          if [[ "$ROLES" == failure ]]; then
+            python3 .github/ci/verify.py "$RUNNER_TEMP" --observations
+          else
+            python3 .github/ci/verify.py "$RUNNER_TEMP"
+          fi
+      - name: Publish only compatible independent observations
         id: verified
-        if: >-
-          !cancelled() && github.repository == 'dvicory/homelab' &&
-          (github.event_name == 'push' || github.event_name == 'schedule') &&
-          github.ref == 'refs/heads/main' && github.sha == github.workflow_sha &&
-          (failure() || github.run_attempt == '1' ||
-           (steps.capacity.outcome == 'success' && steps.capacity.outputs.eligible == 'true'))
-        env:
-          FAILED: ${{ job.status == 'failure' }}
-          LINUX_ONLY: ${{ steps.linux.outcome == 'success' }}
-        run: |
-          set -euo pipefail
-          tree=$(git rev-parse HEAD:.github)
-          if [[ "$FAILED" == true && "$LINUX_ONLY" != true ]]; then
-            test -s "$RUNNER_TEMP/failure.json" || exit 0
-            mv "$RUNNER_TEMP/failure.json" "$RUNNER_TEMP/proof.json"
-          fi
-          echo "name=ci-proof-$tree-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
-          if [[ "$FAILED" != true ]]; then
-            echo "pack=ci-pack-$tree" >> "$GITHUB_OUTPUT"
-          fi
+        if: ${{ !cancelled() && steps.failures.outcome == 'success' }}
+        run: python3 .github/ci/evidence.py --publish
       - name: Save independent observations for matching future PR inputs
         if: ${{ !cancelled() && steps.verified.outputs.name != '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

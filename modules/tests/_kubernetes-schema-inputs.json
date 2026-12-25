@@ -2,143 +2,119 @@
   {
     "path": "v1.36.7-standalone-strict/mutatingwebhookconfiguration-admissionregistration-v1.json",
     "apiVersion": "admissionregistration.k8s.io/v1",
-    "kind": "MutatingWebhookConfiguration",
-    "hash": "sha256-9ter/wbcGHVRAX0LsYiUD0GudfeGEiEd+VpEfGhrhxE="
+    "kind": "MutatingWebhookConfiguration"
   },
   {
     "path": "v1.36.7-standalone-strict/validatingadmissionpolicy-admissionregistration-v1.json",
     "apiVersion": "admissionregistration.k8s.io/v1",
-    "kind": "ValidatingAdmissionPolicy",
-    "hash": "sha256-b2lOVjewl/eBE5r0/EZq+mO5ktPcVdKICAKMmXRr414="
+    "kind": "ValidatingAdmissionPolicy"
   },
   {
     "path": "v1.36.7-standalone-strict/validatingadmissionpolicybinding-admissionregistration-v1.json",
     "apiVersion": "admissionregistration.k8s.io/v1",
-    "kind": "ValidatingAdmissionPolicyBinding",
-    "hash": "sha256-gptqL6vK1mO6MDwT5JOpuMGKVzewypHEXcDPSaJMOSc="
+    "kind": "ValidatingAdmissionPolicyBinding"
   },
   {
     "path": "v1.36.7-standalone-strict/validatingwebhookconfiguration-admissionregistration-v1.json",
     "apiVersion": "admissionregistration.k8s.io/v1",
-    "kind": "ValidatingWebhookConfiguration",
-    "hash": "sha256-4xGeuFMO3NOxFLZT0ikfnFa9YrpiNJ2yPW5Mj8Hri9o="
+    "kind": "ValidatingWebhookConfiguration"
   },
   {
     "path": "v1.36.7-local/customresourcedefinition-apiextensions-v1.json",
     "apiVersion": "apiextensions.k8s.io/v1",
-    "kind": "CustomResourceDefinition",
-    "hash": "sha256-leEO+BrnDlExhnleIdSycX+7704tTqwwhVec+qDVke0="
+    "kind": "CustomResourceDefinition"
   },
   {
     "path": "v1.36.7-standalone-strict/daemonset-apps-v1.json",
     "apiVersion": "apps/v1",
-    "kind": "DaemonSet",
-    "hash": "sha256-HO6f5Qy8u5HfT6Dq2+8TSRbIZQN6Drp2ddSuTI5Fobk="
+    "kind": "DaemonSet"
   },
   {
     "path": "v1.36.7-standalone-strict/deployment-apps-v1.json",
     "apiVersion": "apps/v1",
-    "kind": "Deployment",
-    "hash": "sha256-NyV4L7AePyfYvi2lZeLWU9e3i/bevlRAgEzqmTyHuPk="
+    "kind": "Deployment"
   },
   {
     "path": "v1.36.7-standalone-strict/statefulset-apps-v1.json",
     "apiVersion": "apps/v1",
-    "kind": "StatefulSet",
-    "hash": "sha256-z6ZXmRb8Khvg3rY3Kjxnw3R6ISEx0Mt7NC1kX2VjmYc="
+    "kind": "StatefulSet"
   },
   {
     "path": "v1.36.7-standalone-strict/cronjob-batch-v1.json",
     "apiVersion": "batch/v1",
-    "kind": "CronJob",
-    "hash": "sha256-rcUG6Xang/9/+cEtFjOhHUCk/2/vZOV25vxCNmjwt8U="
+    "kind": "CronJob"
   },
   {
     "path": "v1.36.7-standalone-strict/job-batch-v1.json",
     "apiVersion": "batch/v1",
-    "kind": "Job",
-    "hash": "sha256-9J/uMDZ4kKSSFG1jw8Qzp4U+kIjr/p4lzHkuxLFADxg="
+    "kind": "Job"
   },
   {
     "path": "v1.36.7-standalone-strict/networkpolicy-networking-v1.json",
     "apiVersion": "networking.k8s.io/v1",
-    "kind": "NetworkPolicy",
-    "hash": "sha256-9jJMxGT2IiiwQY9DjRZyCOT4bH42d7ow9gjnmosmunk="
+    "kind": "NetworkPolicy"
   },
   {
     "path": "v1.36.7-standalone-strict/clusterrole-rbac-v1.json",
     "apiVersion": "rbac.authorization.k8s.io/v1",
-    "kind": "ClusterRole",
-    "hash": "sha256-B3f5HE+gi9OYm224xZ2tBCmmPeyPWeiD/1XJR6FNDV8="
+    "kind": "ClusterRole"
   },
   {
     "path": "v1.36.7-standalone-strict/clusterrolebinding-rbac-v1.json",
     "apiVersion": "rbac.authorization.k8s.io/v1",
-    "kind": "ClusterRoleBinding",
-    "hash": "sha256-5ESY8OrWkzO/HQZt7DVHD4v1SJjsJkfJ5g+Dlqom8Eo="
+    "kind": "ClusterRoleBinding"
   },
   {
     "path": "v1.36.7-standalone-strict/role-rbac-v1.json",
     "apiVersion": "rbac.authorization.k8s.io/v1",
-    "kind": "Role",
-    "hash": "sha256-3+j7A7FkL5hbV7Eu3RcntoZ8E+1LZ2Hvgb3VGx0jZxE="
+    "kind": "Role"
   },
   {
     "path": "v1.36.7-standalone-strict/rolebinding-rbac-v1.json",
     "apiVersion": "rbac.authorization.k8s.io/v1",
-    "kind": "RoleBinding",
-    "hash": "sha256-sS6kFj/DffLgIZK0KRsbfCiDbj52ZdmJ3VOL/P+hAHY="
+    "kind": "RoleBinding"
   },
   {
     "path": "v1.36.7-standalone-strict/storageclass-storage-v1.json",
     "apiVersion": "storage.k8s.io/v1",
-    "kind": "StorageClass",
-    "hash": "sha256-lwS7iOxz7Tf41WXb0tLuHo7mG17GPJalphkm1pce88k="
+    "kind": "StorageClass"
   },
   {
     "path": "v1.36.7-standalone-strict/configmap-v1.json",
     "apiVersion": "v1",
-    "kind": "ConfigMap",
-    "hash": "sha256-4Ord69Z3wIqgkrLaImTYasT8NO7RErn6wpRbPwDB6bE="
+    "kind": "ConfigMap"
   },
   {
     "path": "v1.36.7-standalone-strict/namespace-v1.json",
     "apiVersion": "v1",
-    "kind": "Namespace",
-    "hash": "sha256-Mk+uZ3uY0abVQ0DbDDNNBT6P+6/Os/czJuQd4mENWEM="
+    "kind": "Namespace"
   },
   {
     "path": "v1.36.7-standalone-strict/persistentvolume-v1.json",
     "apiVersion": "v1",
-    "kind": "PersistentVolume",
-    "hash": "sha256-3f9zVyvwllzs+cFglJocQW9Pnoref0amSXZ1iaHieDw="
+    "kind": "PersistentVolume"
   },
   {
     "path": "v1.36.7-standalone-strict/persistentvolumeclaim-v1.json",
     "apiVersion": "v1",
-    "kind": "PersistentVolumeClaim",
-    "hash": "sha256-YTaHGsAzfxGkjaUjGigHQHxzhpZ+NDLzRBQbkC9qU4w="
+    "kind": "PersistentVolumeClaim"
   },
   {
     "path": "v1.36.7-standalone-strict/service-v1.json",
     "apiVersion": "v1",
-    "kind": "Service",
-    "hash": "sha256-i/AZhU2u1RHnwXSJaomBc/pl2I7Fk3xoejcwPUzJNRs="
+    "kind": "Service"
   },
   {
     "path": "v1.36.7-standalone-strict/serviceaccount-v1.json",
     "apiVersion": "v1",
-    "kind": "ServiceAccount",
-    "hash": "sha256-gZPWw1YUdcbT1cROH67bHfU5BTc9kEvBcBVpQybWWc8="
+    "kind": "ServiceAccount"
   },
   {
-    "path": "v1.36.7-local/_definitions.json",
-    "hash": "sha256-qemM3GqwmYDyO16Yel8R0OwfyDgYfvuS80fM847Y/WU="
+    "path": "v1.36.7-local/_definitions.json"
   },
   {
     "path": "v1.36.7-standalone-strict/secret-v1.json",
     "apiVersion": "v1",
-    "kind": "Secret",
-    "hash": "sha256-3nYcywa9HSxkH7Vzl/YbaOf/U6OE8IF85A5d7YzuhvM="
+    "kind": "Secret"
   }
 ]
