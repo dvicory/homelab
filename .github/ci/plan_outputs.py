@@ -203,7 +203,7 @@ def check_row(system, entry):
                 artifact=quote(entry['name'], safe=''), requirements=entry['requirements'])
 
 
-def partition(plan, event, proofs=(), native=None, environments=()):
+def partition(plan, event, proofs=(), environments=()):
     rows, applications, reuse = [], [], {}
     for system, platform in plan.items():
         for application in platform['nativeApplications']:
@@ -212,8 +212,8 @@ def partition(plan, event, proofs=(), native=None, environments=()):
             for proof in proofs:
                 prior = proof['results'].get(name)
                 if (system == X86 and prior and prior['runner'] in environments
-                        and matches(prior, declared, native[name], prior['runner'])):
-                    reuse[name] = dict(artifact=native[name], runner=prior['runner'], run=proof['run'])
+                        and matches(prior, declared, platform['nativeArtifacts'][name], prior['runner'])):
+                    reuse[name] = dict(runner=prior['runner'], run=proof['run'])
                     break
             else:
                 applications.append(declared)
@@ -231,8 +231,7 @@ def partition(plan, event, proofs=(), native=None, environments=()):
 def inventory(root):
     plan = json.loads((root / 'check-inventory.json').read_bytes())
     proofs = load(root)
-    native = nix('eval', '--json', f'.#hostedCiArtifacts.{X86}.nativeApplications') if proofs else None
-    rows, apps, reuse = partition(plan, os.environ['GITHUB_EVENT_NAME'], proofs, native, runners(root))
+    rows, apps, reuse = partition(plan, os.environ['GITHUB_EVENT_NAME'], proofs, runners(root))
     if check := os.environ.get('CHECK'):
         system, = plan
         rows = [check_row(system, e) for e in plan[system]['inventory']['inventory'] if e['name'] == check]

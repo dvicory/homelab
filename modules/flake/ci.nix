@@ -359,6 +359,9 @@ let
         lib.filter (name: priority name > 0) (map (e: e.name) inventories.${system}.runtime)
       );
       inherit nativeApplications;
+      # Registration already forces each native program. Share that evaluation
+      # with the planner instead of reopening the flake for reuse decisions.
+      nativeArtifacts = self.hostedCiArtifacts.${system}.nativeApplications;
     };
 
   artifactFor = package: {
@@ -369,8 +372,7 @@ let
     );
   };
 
-  # Select one leaf on its executor, after platform/bootstrap preparation.
-  # In particular, never serialize foreign or unsupported derivations in the plan.
+  # Build and VM derivations stay lazy until their executor selects them.
   hostedArtifactsFor =
     system:
     let

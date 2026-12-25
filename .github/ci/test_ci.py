@@ -196,6 +196,7 @@ def test_verification():
               checks=[], application=application | {"system": "x86_64-linux"}, program="/nix/store/native-proof/bin/native-proof",
               runner={"os": "linux", "image": "1", "kernel": "2", "docker": "3"},
               reportSha256=hashlib.sha256(reports[report_key]).hexdigest())
+    plan["x86_64-linux"]["nativeArtifacts"] = {"native-proof": artifacts[-1]["artifact"].copy()}
     execution("bootstrap", "aarch64-linux", "darwinLinuxBuilder", "", build("darwin-linux-builder"), checks=[])
     proof = account(plan, inventories, receipts, reports, artifacts)
     inputs = proof["native-proof"]
@@ -205,7 +206,7 @@ def test_verification():
         changed = args.copy()
         changed[index] = changed[index] | delta
         assert not matches(inputs, *changed)
-    reuse = {"native-proof": {"artifact": args[1], "runner": args[2]}}
+    reuse = {"native-proof": {"runner": args[2]}}
     def replay(prior, selection):
         return account(plan, inventories, receipts[:-2] + receipts[-1:], {},
                        artifacts[:-2] + artifacts[-1:], prior=prior, reuse=selection)
@@ -220,7 +221,7 @@ def test_verification():
     else:
         raise AssertionError("unobserved runner accepted")
     for prior, selection in (({}, reuse), (proof, {}), (proof, reuse | {"other": {}}),
-                             (proof, {"native-proof": {"artifact": build("wrong"), "runner": args[2]}})):
+                             ({"native-proof": inputs | {"artifact": build("wrong")}}, reuse)):
         try:
             replay(prior, selection)
         except ValueError:
@@ -243,10 +244,12 @@ def test_verification():
         return {a["group"]: {a["group"]: {a["check"]: a["artifact"]}} for a in artifacts
                 if a["system"] == system and a["role"] == "build" and a["group"] != "runtime"}
     arm, mac, x86 = "aarch64-linux", "aarch64-darwin", "x86_64-linux"
-    native = {"native-proof": args[1]}
-    rows, apps, choices = partition(plan, "pull_request", history, native, [args[2]])
+    rows, apps, choices = partition(plan, "pull_request", history, [args[2]])
     assert not apps and {r["system"] for r in rows} == {arm, mac}
-    assert partition(plan, "pull_request", history, native, [])[1] == [args[0]]
+    assert partition(plan, "pull_request", history, [])[1] == [args[0]]
+    new_plan = copy.deepcopy(plan)
+    new_plan[x86]["nativeArtifacts"]["native-proof"]["drvPath"] = "/nix/store/changed.drv"
+    assert partition(new_plan, "pull_request", history, [args[2]])[1] == [args[0]]
     builder = artifacts[-1]
     darwin, rows, transfer = darwin_plan(groups(mac), {"inventory": inventories[mac]}, builder, history)
     assert not rows and not transfer and builder in darwin["artifacts"]
@@ -466,6 +469,7 @@ def test_verification():
         except (ValueError, KeyError, TypeError):
             return
         raise AssertionError("invalid full CI accounting was accepted")
+    refuses(p=new_plan)
     more = copy.deepcopy(plan)
     more[mac]["outputMembers"]["packages"].append("extra")
     refuses(p=more)
