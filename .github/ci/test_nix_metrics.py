@@ -69,6 +69,7 @@ def test_nix_metrics():
     add(2, 'check-inventory-x86_64-linux-checks-2', archive(**{'check-inventory.json': {
         'runtime': [dict(name=e['name'], drvPath=drv) for e in batch]}}))
     data = collect(dict(id=1), api)
+    assert data['baseSha'] == base
     assert data['total'] == 3 and data['reused'] == 2 and data['changed'] == 1 and data['workload'] == 'narrow'
     assert data['invalidated'] == ['x86_64-linux: files/CI.md']
     assert data['runtime'] == dict(total=3, reused=1, substituted=1)

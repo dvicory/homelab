@@ -2,7 +2,7 @@
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
-from metrics import CAPACITY, associate, capacity_jobs, mark_superseded, measure, pull, render
+from metrics import CAPACITY, associate, capacity_jobs, mark_superseded, measure, provenance, pull, render, update
 
 
 start = datetime(2026, 1, 1, tzinfo=timezone.utc)
@@ -14,6 +14,7 @@ def at(seconds):
 
 def job(number, label, queued, begin, end, conclusion='success', attempt=1):
     return dict(id=number, name=label, created_at=at(queued), started_at=at(begin), completed_at=at(end),
+                check_run_url=f'https://api.github.com/repos/dvicory/homelab/check-runs/{100 + number}',
                 conclusion=conclusion, steps=[], runner_id=number, run_attempt=attempt)
 
 
@@ -32,9 +33,10 @@ assert row['runner'] == 160 + 5 + 20 + 7 and row['retry'] == 130
 assert row['feedback'] is None and row['failures'][0]['cause'] == 'Capacity'
 assert row['failures'][0]['wait'] == 180 and row['failures'][0]['seconds'] == 0
 assert len(row['timings']) == 2 and row['timings'][1]['delay'] == 30
-unassigned = mac | dict(name='Linux', id=12)
-with patch('metrics.api', return_value=[dict(annotation_level='failure', message=CAPACITY)]):
+unassigned = mac | dict(name='Linux', id=12, check_run_url='https://api.github.com/repos/dvicory/homelab/check-runs/112')
+with patch('metrics.api', return_value=[dict(annotation_level='failure', message=CAPACITY)]) as api:
     assert capacity_jobs(run, [mac, unassigned, linux]) == {2, 12}
+    assert [c.args[0] for c in api.call_args_list] == ['check-runs/102/annotations', 'check-runs/112/annotations']
     assert capacity_jobs(run | dict(conclusion='cancelled'), [mac, unassigned | dict(run_attempt=2)]) == {2}
 with patch('metrics.api', return_value=[]):
     assert not capacity_jobs(run, [unassigned])
@@ -67,6 +69,8 @@ assert row['feedback'] == 80 and row['failures'][0]['recovered']
 assert len(row['failures']) == 1 and row['runner'] == 196
 assert row['failures'][0]['at'] == 80 and row['failures'][0]['seconds'] == 160
 one = run | dict(run_attempt=1)
+for j in [linux, mac, linux | dict(steps=[dict(conclusion='failure', started_at=at(15), completed_at=None)])]:
+    assert measure(one, [j | dict(conclusion='failure'), gate], 9, set())['feedback'] is None
 first = job(11, 'First', 10, 12, 380)
 tail = job(12, 'runtime (3) / guest (x86_64-linux)', 100, 400, 430)
 finish = job(13, 'Required CI', 431, 433, 435)
@@ -100,3 +104,31 @@ old = run | dict(pull_requests=[], head_branch='feature', head_sha='abc', head_r
 assert associate(old, [pr]) == 9
 assert associate(old, [pr, pr | dict(number=10)]) is None
 assert associate(old | dict(head_repository=None), [pr]) is None
+
+# A rerun is a new observation. A deferred comparison on the same attempt
+# must not erase telemetry when an artifact expires or a PR link disappears.
+sha = 'a' * 40
+revision = 'b' * 40
+source = one | dict(event='pull_request', path='.github/workflows/ci.yml', head_sha=sha,
+                    pull_requests=[dict(number=9, base=dict(sha=sha))],
+                    referenced_workflows=[dict(path=f'dvicory/homelab/.github/workflows/security.yml@{revision}',
+                                               sha=revision)])
+merge = source | dict(pull_requests=[], referenced_workflows=[
+    source['referenced_workflows'][0] | dict(ref='refs/pull/9/merge')])
+with patch('metrics.api', return_value=dict(parents=[dict(sha='c'*40), dict(sha=sha)])):
+    assert provenance(merge, None)['baseSha'] == 'c'*40
+    assert provenance(merge | dict(head_sha=revision), None)['baseSha'] is None
+with patch('metrics.recent', return_value=[source]), patch('metrics.pages', return_value=[linux, passed]), \
+        patch('nix_metrics.collect', side_effect=[dict(pendingBase=True, reused=7, baseSha=sha), None, None]):
+    snapshot = update({}, [], start)
+    assert snapshot['updated'] == int(start.timestamp()) and snapshot['coverage']['pendingBase'] == 1
+    saved, = snapshot['runs']
+    assert saved['workflowSha'] == revision and saved['headSha'] == sha and saved['baseSource'] == 'github'
+    source.update(old, run_attempt=1, referenced_workflows=[])
+    refreshed = update(snapshot, [pr], start)
+    saved, = refreshed['runs']
+    assert saved['nix']['reused'] == 7 and saved['baseSha'] == sha and saved['baseSource'] == 'github'
+    assert saved['workflowSha'] == revision and refreshed['coverage']['pendingBase'] == 0
+    source['run_attempt'] = 2
+    retried, = update(refreshed, [pr], start)['runs']
+    assert retried['nix'] is None and retried['baseSha'] is None

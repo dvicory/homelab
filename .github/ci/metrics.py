@@ -22,6 +22,7 @@ FILES = '''query($number:Int!, $after:String!){repository(owner:"dvicory", name:
 }}'''
 GATE = 'Required CI'
 GATES = ('All required CI', GATE)
+SCHEMA = 1
 CAPACITY = 'The job was not acquired by Runner of type hosted even after multiple attempts'
 
 
@@ -199,7 +200,7 @@ def measure(run, jobs, number, capacity):
             continue
         step = next((s for s in j['steps'] if s['conclusion'] in ('failure', 'timed_out')), {})
         when = stamp(step.get('completed_at') or j['completed_at']) - created
-        if not unassigned:
+        if j['runner_id'] and step.get('completed_at'):
             feedback = when if feedback is None else min(feedback, when)
         recovered = any(k['name'] == j['name'] and k['conclusion'] == 'success'
                         and k['run_attempt'] > j['run_attempt'] for k in jobs)
@@ -237,11 +238,21 @@ def capacity_jobs(run, jobs):
     # Superseding a PR can cancel an entire unassigned matrix. Don't fetch
     # an annotation per slot or mistake that cancellation for an outage.
     cancelled = run['run_attempt'] if run['conclusion'] == 'cancelled' else None
-    return {j['id'] for j in executions(jobs) if j['run_attempt'] != cancelled
-            and j['conclusion'] in ('cancelled', 'failure')
-            and j['runner_id'] == 0 and not j['steps']
-            and any(note['annotation_level'] == 'failure' and note['message'] == CAPACITY
-                    for note in api(f"check-runs/{j['id']}/annotations"))}
+    confirmed = set()
+    for j in executions(jobs):
+        if (j['run_attempt'] == cancelled or j['conclusion'] not in ('cancelled', 'failure')
+                or j['runner_id'] or j['steps']):
+            continue
+        check = (j.get('check_run_url') or '').rsplit('/', 1)[-1]
+        if not check.isdecimal():
+            continue
+        try:
+            notes = api(f'check-runs/{check}/annotations')
+        except subprocess.CalledProcessError:
+            continue  # Missing annotations don't invalidate the job timings.
+        if any(n['annotation_level'] == 'failure' and n['message'] == CAPACITY for n in notes):
+            confirmed.add(j['id'])
+    return confirmed
 
 
 def mark_superseded(runs):
@@ -278,7 +289,34 @@ def recent(now):
         end = since - timedelta(days=1)
 
 
+def provenance(run, previous):
+    # Local reusable workflows run at the caller's revision. A PR head is
+    # not that revision: GitHub normally runs the synthetic merge commit.
+    locals_ = [w for w in run.get('referenced_workflows') or []
+               if w['path'] == f"{REPO}/.github/workflows/security.yml@{w['sha']}"
+               and re.fullmatch('[0-9a-f]{40}', w['sha'])]
+    workflow = locals_[0] if len(locals_) == 1 else {}
+    refs = run['pull_requests']
+    base = refs[0]['base']['sha'] if len(refs) == 1 else None
+    if not base and previous and previous['baseSource'] == 'github':
+        base = previous['baseSha']
+    # GitHub drops the PR link after merge. Only use a synthetic merge
+    # whose second parent is this run's actual PR head.
+    if not base and run['event'] == 'pull_request' and re.fullmatch(r'refs/pull/\d+/merge', workflow.get('ref') or ''):
+        try:
+            parents = api(f"git/commits/{workflow['sha']}")['parents']
+        except subprocess.CalledProcessError:
+            parents = []
+        if len(parents) == 2 and parents[1]['sha'] == run['head_sha']:
+            base = parents[0]['sha']
+    return dict(event=run['event'], headSha=run['head_sha'], workflow=run['path'],
+                workflowSha=workflow.get('sha') or (previous or {}).get('workflowSha'),
+                baseSha=base, baseSource='github' if base else None)
+
+
 def update(history, pulls, now):
+    if history and history.get('schemaVersion') != SCHEMA:
+        raise ValueError('Incompatible CI history schema')
     from nix_metrics import collect
     from diagnosis import cause
 
@@ -298,8 +336,8 @@ def update(history, pulls, now):
     for run in recent(now):
         ident = run['id']
         previous = runs.get(ident)
-        if (previous and 'timings' in previous and previous['attempts'] == run['run_attempt']
-                and not (previous['nix'] or {}).get('pendingBase')):
+        same_attempt = previous and previous['attempts'] == run['run_attempt']
+        if same_attempt and not (previous['nix'] or {}).get('pendingBase'):
             continue
         if added >= 32 or requests >= 300:
             pending = True
@@ -308,14 +346,20 @@ def update(history, pulls, now):
         try:
             jobs = list(pages(f'actions/runs/{ident}/jobs?filter=all', 'jobs'))
             row = measure(run, jobs, associate(run, pulls), capacity_jobs(run, jobs))
+            row.update(provenance(run, previous if same_attempt else None))
             for event in row['failures']:
                 if event['cause'] == 'Unknown' and diagnostics < 24:
                     diagnostics += 1
                     event['cause'] = cause(event['id'], event['step'])
             if row['state'] != 'cancelled':
-                refs = run['pull_requests']
-                run['base_sha'] = refs[0]['base']['sha'] if len(refs) == 1 else None
-                row['nix'] = collect(run, artifact_api)
+                row['nix'] = collect(run | dict(base_sha=row['baseSha']), artifact_api)
+                if same_attempt and row['nix'] is None:
+                    # Expired receipts cannot answer a deferred comparison.
+                    # Preserve observations, but don't retry this row forever.
+                    row['nix'] = previous['nix'].copy()
+                    row['nix'].pop('pendingBase', None)
+                if not row['baseSha'] and (row['nix'] or {}).get('baseSha'):
+                    row.update(baseSha=row['nix']['baseSha'], baseSource='telemetry')
         except (subprocess.CalledProcessError, ValueError) as error:
             print(f'Incomplete API response for run {ident}: {error}', file=sys.stderr)
             pending = True
@@ -323,7 +367,13 @@ def update(history, pulls, now):
         runs[ident] = row
     rows = sorted(runs.values(), key=lambda r: r['created'], reverse=True)
     mark_superseded(rows)
-    return dict(runs=rows, pulls=list(map(pull, pulls)), backfill=pending)
+    coverage = dict(runs=len(rows), withBase=sum(r['baseSha'] is not None for r in rows),
+                    withWorkflow=sum(r['workflowSha'] is not None for r in rows),
+                    withNix=sum(r['nix'] is not None for r in rows),
+                    withTimings=sum((r['nix'] or {}).get('buildSeconds') is not None for r in rows),
+                    pendingBase=sum(bool((r['nix'] or {}).get('pendingBase')) for r in rows))
+    return dict(schemaVersion=SCHEMA, updated=int(now.timestamp()), coverage=coverage,
+                runs=rows, pulls=list(map(pull, pulls)), backfill=pending)
 
 
 def render(history, now):

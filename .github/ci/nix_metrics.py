@@ -271,7 +271,10 @@ def collect(run, api):
         recorded = _activities(result, samples)
         result.update(runtimeSampled=sampled, runtimeWorkers=len(workers))
         base = base or recorded
-    if not checks or not isinstance(base, str) or not re.fullmatch('[0-9a-f]{40}', base):
+    if not isinstance(base, str) or not re.fullmatch('[0-9a-f]{40}', base):
+        return result
+    result['baseSha'] = base
+    if not checks:
         return result
     checks = _complete(api, rid, artifacts, checks, vms, resolved)
     if not checks:
