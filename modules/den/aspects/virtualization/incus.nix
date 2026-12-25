@@ -39,13 +39,7 @@
           enable = true;
           package =
             let
-              src = pkgs.applyPatches {
-                inherit (pkgs.incus) src;
-                patches = [ ./incus-x-net.patch ];
-              };
               common = old: {
-                inherit src;
-                vendorHash = "sha256-C1B9m1x8HWAOy23ZFWH409lwvoFCYRGr3bf/lU7dyIk=";
                 # govulncheck needs go:func.* in the static symbol table.
                 ldflags = lib.remove "-s" old.ldflags;
                 dontStrip = true;
