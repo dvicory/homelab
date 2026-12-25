@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
@@ -14,7 +15,7 @@ from zipfile import ZipFile
 from evidence import (DAY, HISTORY, REPO, failures, _proof, _select, _trusted,
                       failed_runtime, lookup)
 from nix_timing import consume
-from plan_outputs import check_members, darwin_plan, declared, partition, record_builds, resolve_outputs
+from plan_outputs import build_outputs, check_members, darwin_plan, declared, partition, record_builds, resolve_outputs
 from plan_runtime import batches, dispatch, join, resolve
 from verify import account, coverage_summary, key, load, matches, selected_prior
 
@@ -596,7 +597,43 @@ def test_evidence():
     # Retrying a failed member does not erase that failure from this independent run.
     retried = _proof(retry, *packed(proof | dict(attempt=2, failed=[declaration])))
     assert not lookup(_select([retried, good], base, now), declaration)
+    downstream = _proof(retry | dict(conclusion='failure'),
+                        *packed(proof | dict(attempt=2, partial=False, failed=[vm])))
+    assert not downstream['builds'] and not downstream['results'] and not downstream['plan']
+    assert failed_runtime(_select([downstream, passed], base, now), vm)
     print('Main proof origin, age limits, failure precedence and exact build identity controls passed.')
+
+
+def test_mixed_batch():
+    from unittest.mock import patch
+
+    good = dict(drvPath='/nix/store/good.drv', outputs={'out': '/nix/store/good'})
+    bad = dict(drvPath='/nix/store/bad.drv', outputs={'out': '/nix/store/bad'})
+    # Fail the first future in sorted order, regardless of which thread finishes first.
+    for failure in (subprocess.CalledProcessError(1, 'nix'), OSError('exec failed'),
+                    b'invalid JSON', b'[]', json.dumps([good]), json.dumps([bad | {'outputs': {}}])):
+        def build(args):
+            if args[-1] == good['drvPath'] + '^*':
+                return json.dumps([good])
+            assert args[-1] == bad['drvPath'] + '^*'
+            if isinstance(failure, Exception):
+                raise failure
+            return failure
+
+        with TemporaryDirectory() as tmp, patch.dict(os.environ, CHECK='', PROOF_DIGEST=''):
+            root = Path(tmp)
+            (root / 'output-projection.json').write_text(json.dumps({'packages': {'bad': bad, 'good': good}}))
+            with patch('subprocess.check_output', build):
+                try:
+                    build_outputs(root, 'x86_64-linux', 'packages')
+                except SystemExit as error:
+                    assert error.code
+                else:
+                    raise AssertionError('mixed batch passed')
+            bundle = json.loads((root / 'groups.json').read_bytes())
+            assert [d['artifact'] for d in bundle['artifacts']] == [good]
+            assert [r['build'] for r in bundle['receipts']] == [[good]]
+            assert [d['artifact'] for d in json.loads((root / 'failed.json').read_bytes())] == [bad]
 
 
 def test_timing():
@@ -638,4 +675,5 @@ def test_timing():
 if __name__ == "__main__":
     test_verification()
     test_evidence()
+    test_mixed_batch()
     test_timing()
