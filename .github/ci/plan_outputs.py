@@ -46,7 +46,7 @@ def record_builds(bundle, misses, results, bindings):
     for d in misses:
         result = results[d['artifact']['drvPath']]
         receipt = {k: d[k] for k in ('system', 'role', 'group', 'check')}
-        receipt.update(build=[result], checks=[])
+        receipt.update(build=[result], checks=[], attempt=int(os.environ.get('GITHUB_RUN_ATTEMPT', '1')))
         if d['group'] in ('checks', 'runtime'):
             receipt['checks'] = [dict(name=d['check'], drvPath=result['drvPath'])]
             if d['group'] == 'checks' and d['check'] in bindings:

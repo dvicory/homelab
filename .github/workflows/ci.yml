@@ -306,7 +306,8 @@ jobs:
         if: steps.darwin.outputs.bootstrap == 'true'
         run: |
           jq -n --slurpfile build "$RUNNER_TEMP/build.json" \
-            '{role: "bootstrap", system: "aarch64-linux", group: "darwinLinuxBuilder", check: "", build: $build[0], checks: []}' \
+            '{role: "bootstrap", system: "aarch64-linux", group: "darwinLinuxBuilder", check: "",
+              attempt: (env.GITHUB_RUN_ATTEMPT | tonumber), build: $build[0], checks: []}' \
             > "$RUNNER_TEMP/ci-receipt.json"
       # One temporary slot per worker, including partial reruns. Archived
       # failures and independent proofs stay immutable and attempt-specific.
@@ -845,7 +846,7 @@ jobs:
             --slurpfile runner "$RUNNER_TEMP/runner.json" \
             --slurpfile build "$RUNNER_TEMP/native-evidence/build.json" \
             '{role: "native", system: $application.system, group: $application.name, check: "",
-              runner: $runner[0],
+              attempt: (env.GITHUB_RUN_ATTEMPT | tonumber), runner: $runner[0],
               build: $build[0], checks: [], application: $application, program: $program, reportSha256: $digest}' \
             > "$RUNNER_TEMP/ci-receipt.json"
       - name: Upload successful native receipt

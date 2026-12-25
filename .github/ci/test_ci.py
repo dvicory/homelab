@@ -17,7 +17,7 @@ from evidence import (DAY, HISTORY, REPO, failures, _proof, _select, _trusted,
 from nix_timing import consume
 from plan_outputs import build_outputs, check_members, darwin_plan, declared, partition, record_builds, resolve_outputs
 from plan_runtime import batches, dispatch, join, resolve
-from verify import account, coverage_summary, key, load, matches, selected_prior
+from verify import account, coverage_summary, fresh_results, key, load, matches, selected_prior
 
 
 def metadata_path_self_test():
@@ -601,6 +601,15 @@ def test_evidence():
                         *packed(proof | dict(attempt=2, partial=False, failed=[vm])))
     assert not downstream['builds'] and not downstream['results'] and not downstream['plan']
     assert failed_runtime(_select([downstream, passed], base, now), vm)
+    # Run A passes one VM and a native app. B fails them. Retrying only A's
+    # package must not make the old VM or app newer than B's failures.
+    carried = [passed['builds'][0] | dict(attempt=1), native | dict(attempt=1)]
+    current = proof['builds'][0] | dict(attempt=2)
+    fresh = fresh_results([*carried, current], proof['results'], 2)
+    refreshed = _proof(retry, *packed(proof | fresh | dict(attempt=2)))
+    selection = _select([refreshed, bad | dict(failed=[vm, native]), passed], base, now)
+    assert failed_runtime(selection, vm) and not any(p['results'] for p in selection)
+    assert lookup(selection, declaration)['reusedFrom'] == '123'
     print('Main proof origin, age limits, failure precedence and exact build identity controls passed.')
 
 
