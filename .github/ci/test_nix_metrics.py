@@ -72,6 +72,10 @@ def test_nix_metrics():
     assert data['total'] == 3 and data['reused'] == 2 and data['changed'] == 1 and data['workload'] == 'narrow'
     assert data['invalidated'] == ['x86_64-linux: files/CI.md']
     assert data['runtime'] == dict(total=3, reused=1, substituted=1)
+    assert data['unchangedMisses'] == [] and data['repeatDispatches'] == ['x86_64-linux: c']
+    runs[1][-1]['expired'] = True
+    assert collect(dict(id=1), api)['repeatDispatches'] is None
+    runs[1][-1]['expired'] = False
     assert data['built'] == 3 and data['substituted'] == 1 and data['duplicates'] == 2
     assert data['buildSeconds'] == 3 and data['substitutionSeconds'] == 1
     assert data['runtimeSampled'] == data['runtimeWorkers'] == 1
@@ -79,7 +83,8 @@ def test_nix_metrics():
     assert data['expensive'] == [dict(name='tool', seconds=3, count=3)]
     assert 'private' not in json.dumps(data) and '/nix/store' not in json.dumps(data)
     conclusion = None
-    assert collect(dict(id=1), api)['pendingBase']
+    pending = collect(dict(id=1), api)
+    assert pending['pendingBase'] and pending['unchangedMisses'] is pending['repeatDispatches'] is None
     conclusion = 'success'
     original = files.copy()
     for aid, system in zip((1, 3, 5), SYSTEMS):
@@ -87,6 +92,11 @@ def test_nix_metrics():
         files[aid] = archive(**{'groups.json': dict(receipts=[clean]), 'nix.jsonl': sample | dict(cold=True)})
     cold = collect(dict(id=1), api)
     assert cold['workload'] == 'cold' and cold['changed'] == 1 and not cold.get('pendingBase')
+    assert cold['unchangedMisses'] == ['aarch64-darwin: files/CI.md', 'riscv64-linux: files/CI.md']
+    files[3] = files[4]  # Mixed aggregate and per-check receipts lack complete reuse data.
+    mixed = collect(dict(id=1), api)
+    assert mixed['unchangedMisses'] is mixed['reused'] is None
+    assert mixed['repeatDispatches'] == ['x86_64-linux: c']
     files.update(original)
     # Removing a check is a workload change even when all survivors match.
     plan[SYSTEMS[0]]['inventory']['fast'].append(dict(name='old', hosted=True))
@@ -97,12 +107,18 @@ def test_nix_metrics():
     removed = collect(dict(id=1), api)
     assert removed['removed'] == removed['changed'] == 1 and removed['compared'] == 7
     assert removed['workload'] == 'narrow' and 'removed' in removed['invalidated'][0]
+    assert removed['unchangedMisses'] == ['x86_64-linux: files/CI.md']
+    batch[2]['artifact']['drvPath'] = drv.replace('b', 'c')
+    files[7] = archive(**{'batch.json': batch})
+    assert collect(dict(id=1), api)['repeatDispatches'] == []
+    batch[2]['artifact']['drvPath'] = drv
     batch[0]['artifact']['drvPath'] = drv.replace('b', 'c')
     files[7] = archive(**{'batch.json': batch})
     assert collect(dict(id=1), api)['workload'] == 'broad'
     files[7] = archive(**{'batch.json': batch[:-1]})
-    assert collect(dict(id=1), api)['runtime'] is None
-    assert collect(dict(id=1), api)['workload'] == 'unknown'
+    incomplete = collect(dict(id=1), api)
+    assert incomplete['runtime'] is None and incomplete['workload'] == 'unknown'
+    assert incomplete['unchangedMisses'] is incomplete['repeatDispatches'] is None
     files[7] = archive(**{'batch.json': batch})
     files[2] = archive(**{'groups.json': 'x' * 1048577})
     assert collect(dict(id=1), api)['workload'] == 'unknown'

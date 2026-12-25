@@ -1,7 +1,8 @@
 """Run offline with python3 -B .github/ci/test_metrics.py."""
 from datetime import datetime, timedelta, timezone
+from unittest.mock import patch
 
-from metrics import associate, mark_superseded, measure, pull, render
+from metrics import CAPACITY, associate, capacity_jobs, mark_superseded, measure, pull, render
 
 
 start = datetime(2026, 1, 1, tzinfo=timezone.utc)
@@ -28,7 +29,15 @@ last = job(6, 'Required CI', 330, 333, 340, attempt=2)
 row = measure(run, [linux, mac, gate, carried, retry, last], 9, {2})
 assert row['first'] == 'failure' and row['state'] == 'success'
 assert row['runner'] == 160 + 5 + 20 + 7 and row['retry'] == 130
-assert row['capacity'] == 1 and row['mac'] == 2 and row['feedback'] is None
+assert row['feedback'] is None and row['failures'][0]['cause'] == 'Capacity'
+assert row['failures'][0]['wait'] == 180 and row['failures'][0]['seconds'] == 0
+assert len(row['timings']) == 2 and row['timings'][1]['delay'] == 30
+unassigned = mac | dict(name='Linux', id=12)
+with patch('metrics.api', return_value=[dict(annotation_level='failure', message=CAPACITY)]):
+    assert capacity_jobs(run, [mac, unassigned, linux]) == {2, 12}
+    assert capacity_jobs(run | dict(conclusion='cancelled'), [mac, unassigned | dict(run_attempt=2)]) == {2}
+with patch('metrics.api', return_value=[]):
+    assert not capacity_jobs(run, [unassigned])
 assert sum(p['seconds'] for p in row['path']) == row['elapsed'] == 340
 for phase, seconds in [('Capacity', 180), ('Retry wait', 90), ('Nix + build', 12), ('Queue', 18)]:
     assert sum(p['seconds'] for p in row['path'] if p['name'] == phase) == seconds
@@ -56,6 +65,18 @@ green = job(7, 'Linux', 300, 305, 329, attempt=2)
 row = measure(run, [failed, gate, green, last], 9, set())
 assert row['feedback'] == 80 and row['failures'][0]['recovered']
 assert len(row['failures']) == 1 and row['runner'] == 196
+assert row['failures'][0]['at'] == 80 and row['failures'][0]['seconds'] == 160
+one = run | dict(run_attempt=1)
+first = job(11, 'First', 10, 12, 380)
+tail = job(12, 'runtime (3) / guest (x86_64-linux)', 100, 400, 430)
+finish = job(13, 'Required CI', 431, 433, 435)
+times = measure(one, [first, tail, finish], 9, set())['timings']
+assert times[1] == dict(job='guest (x86_64-linux)', id=12, seconds=30, delay=50, queued=20)
+assert 'delay' not in times[0]
+tie = first | dict(completed_at=at(430))
+assert all('delay' not in t for t in measure(one, [tie, tail, finish], 9, set())['timings'])
+assert measure(one, [tail, finish], 9, set())['timings'][0]['delay'] == 130
+assert measure(one, [first, tail | dict(created_at=at(396)), finish], 9, set())['timings'][1]['delay'] == 34
 cancelled = row | dict(state='cancelled')
 mark_superseded([cancelled, row | dict(number=2), row | dict(created=row['created'] + 500)])
 assert not cancelled['superseded']

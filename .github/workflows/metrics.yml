@@ -43,6 +43,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           python3 -B .github/ci/test_metrics.py
+          python3 -B .github/ci/test_diagnosis.py
           python3 -B .github/ci/test_nix_metrics.py
           python3 -B .github/ci/metrics.py "$RUNNER_TEMP"
           tar -C "$RUNNER_TEMP" -cf "$RUNNER_TEMP/artifact.tar" index.html

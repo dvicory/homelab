@@ -47,6 +47,13 @@ strong{display:block;font-size:clamp(24px,2.45vw,34px);letter-spacing:-.045em;li
 .text{padding:0;text-decoration:underline;color:var(--green);min-height:28px;text-align:left}
 .rank{margin:16px 0 10px}.rank .row{gap:4px;margin-bottom:5px}.rank b{font-size:13px}
 .track,.stack{background:#eaf0f0;border-radius:5px;overflow:hidden;display:flex;height:8px}.track i{background:var(--green);border-radius:inherit}
+.rank .text{font-size:13px;font-weight:650;line-height:1.35;min-height:0;text-decoration:none}.rank .text:hover{text-decoration:underline}
+.rank small{white-space:nowrap}.rank{margin:14px 0}.rank .track{height:6px}
+.split article{min-width:0}.cards small{line-height:1.45}
+.lead{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.lead .text{white-space:nowrap}
+.flag{display:inline-block;border-radius:5px;padding:2px 7px;background:#edf2f2;color:var(--muted)}
+.flag.infra{background:#eaf0ff;color:#3647a0}.flag.check{background:#fff1e6;color:#883c14}
 .stack{height:22px;margin:18px 0 8px}.stack>*{box-shadow:inset -1px 0 white}.stack a:hover{opacity:.65}
 .swatch{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:7px}
 .scroll{overflow:auto;margin-top:12px;max-height:460px}
@@ -67,16 +74,17 @@ footer{padding:18px 0 32px}summary{cursor:pointer;font-weight:600}
   <div class="row"><h1>CI performance</h1>
     <div class="filters">
       <label>Workload<select id="work"><option value="">All workloads</option><option value="unchanged">Unchanged</option><option value="narrow">Narrow ≤20%</option><option value="broad">Broad &gt;20%</option><option value="cold">Cold baseline</option><option value="unknown">Unknown</option></select></label>
-      <label>Infrastructure<select id="infra"><option value="">All runs</option><option value="blocked">Mac capacity miss</option><option value="clear">No confirmed miss</option><option value="none">No Mac request</option></select></label>
+      <label>Signal<select id="signal"><option value="">All runs</option><option value="slow">Green over 5 min</option><option value="infra">Infrastructure</option><option value="checks">Build or test failure</option><option value="retry">Retried</option><option value="flake">Possible flakes</option><option value="waste">Superseded</option><option value="unknown">Unclassified failure</option></select></label>
       <div class="range" role="group" aria-label="Trailing days"><button value="7" aria-pressed="true">7d</button><button value="30" aria-pressed="false">30d</button><button value="90" aria-pressed="false">90d</button></div>
     </div>
   </div>
-  <nav aria-label="Analysis"><button>Overview</button><button>Critical path</button><button>Nix</button><button>Reliability</button><button aria-label="Pull requests">PRs</button></nav>
+  <nav aria-label="Analysis"><button>Overview</button><button>Bottlenecks</button><button>Nix efficiency</button><button>Reliability</button><button>PR lifecycle</button></nav>
   <div id="view" class="grid"></div>
   <footer><details><summary>Coverage &amp; definitions</summary>
     <p id="coverage"></p>
     <p>Completed pull request runs by GitHub creation time, not push time. Green time ends at the final Required CI success, including queues and retries. Both targets count failures against the goal and exclude cancellations. Percentiles use nearest rank; n counts measured samples. A dash means unavailable. No extrapolation for partial history.</p>
-    <p>Workload compares fast and runtime Nix checks against a successful build of the exact PR base. Additions and removals count. Native applications and deployment outputs are outside this comparison. Cold means no selected main proof, not an empty binary cache. Unknown means insufficient evidence. Mac misses require confirmation from GitHub. Runner time sums assigned jobs, including parallel work, not billed minutes.</p>
+    <p>Workload compares fast and runtime Nix checks against the successful build of the exact PR base. Native apps and deployment outputs are outside that comparison. Cold means no selected main proof, not an empty cache. Unknown means insufficient evidence.</p>
+    <p>First failure runs from workflow creation to the earliest failed worker step, excluding unassigned runners and the final gate. Runner time sums assigned jobs, including parallel work, not billed minutes. Diagnostics use runner annotations and bounded log samples. Only categories, not log text, are retained. Missing signals are not proof of a clean run.</p>
   </details></footer>
   <noscript>Enable JavaScript to explore the embedded GitHub Actions data.</noscript>
 </main>
@@ -154,6 +162,27 @@ function metrics(rs) {
   return {...stats(timed),runs:rs.length,eligible,five:target(300),ten:target(600)};
 }
 const measures = [['Green · P50','median'],['Green · P90','tail'],['Green by 5 min','five',true],['Green by 10 min','ten',true]];
+const infra = f => ['Capacity','Network','Registry','Upstream'].includes(f.cause);
+const check = f => ['Tests','Build'].includes(f.cause);
+const flake = f => f.recovered && check(f);
+const causes = r => [...new Set(r.failures.map(f=>f.cause || 'Unknown'))].join(', ') || (r.state==='failure'?'Unknown':missing);
+function matchesSignal(r) {
+  switch ($('signal').value) {
+    case 'slow': return green(r) && r.elapsed>300;
+    case 'infra': return r.failures.some(infra);
+    case 'checks': return r.failures.some(check);
+    case 'flake': return r.failures.some(flake);
+    case 'retry': return r.attempts>1;
+    case 'waste': return r.superseded;
+    case 'unknown': return (r.state==='failure' && !r.failures.length) || r.failures.some(f=>!f.cause || f.cause==='Unknown');
+    default: return true;
+  }
+}
+const previous = (history,start) => history.filter(r=>r.created>start-days*day && r.created<=start);
+function firstPass(rs) {
+  const decided=rs.filter(r=>['success','failure'].includes(r.first));
+  return {n:decided.length, value:rate(decided.filter(r=>r.first==='success').length,decided.length)};
+}
 let days = 7, selectedRun, selectedChange, tab = 0;
 const tabs = [...document.querySelectorAll('nav button')];
 function show(i) {
@@ -165,6 +194,7 @@ function show(i) {
 function drill(r) {
   selectedRun = r.id;
   show(1);
+  $('inspect').focus();
 }
 function action(text,handler) {
   const button = el('button','text',text);
@@ -247,21 +277,60 @@ function trend(rs, history, changes, start) {
   return box;
 }
 let chartObserver;
-function ranking(rs) {
-  const slow = rs.filter(r => green(r) && r.elapsed>300);
-  const paths = slow.filter(r => r.path.length);
-  const totals = new Map();
-  for (const r of paths) for (const p of r.path) totals.set(p.name,(totals.get(p.name)||0)+p.seconds);
-  const all = sum([...totals.values()]);
-  const box = panel('Beyond five minutes',`Estimated share of total path time · ${paths.length} of ${slow.length} slow green runs measured.`);
-  for (const [name,seconds] of [...totals].sort((a,b)=>b[1]-a[1]).slice(0,5)) {
-    const bar = el('i','');
-    bar.style.width = `${rate(seconds,all)}%`;
-    box.append(el('div','rank',row(el('b','',name),el('small','',`${duration(seconds/paths.length)} avg · ${pct(rate(seconds,all))}`)),el('div','track',bar)));
+function timings(rs) {
+  const jobs = new Map();
+  for (const r of rs) {
+    if (r.state==='cancelled') continue;
+    for (const t of r.timings || []) {
+      if (!jobs.has(t.job)) jobs.set(t.job,{name:t.job,times:[],delays:[],total:0,queue:0,example:r,worker:t});
+      const j=jobs.get(t.job);
+      j.times.push(t.seconds);
+      if (!green(r) || !t.delay) continue;
+      j.delays.push(t.delay);
+      j.total+=t.delay;
+      j.queue+=t.queued;
+      if (j.delays.length===1 || t.delay>j.worker.delay) { j.example=r; j.worker=t; }
+    }
   }
-  if (!all) box.append(empty('No measured paths above five minutes.'));
-  box.append(action('Inspect critical paths →',()=>show(1)));
+  return jobs;
+}
+function blockers(jobs) {
+  return [...jobs.values()].filter(j=>j.total).sort((a,b)=>b.total-a.total || b.delays.length-a.delays.length);
+}
+function ranking(rs) {
+  const slow=rs.filter(r=>green(r) && r.elapsed>300);
+  const rows=blockers(timings(slow));
+  const box=panel('What held up green runs?',`Time spent waiting on the last job alone after 5 min · ${slow.length} slow runs.`);
+  for (const j of rows.slice(0,4)) {
+    const bar=el('i','');
+    bar.style.width=`${rate(j.total,rows[0].total)}%`;
+    box.append(el('div','rank',row(action(j.name,()=>drill(j.example)),el('small','',`${duration(j.total)} · ${j.delays.length}×`)),el('div','track',bar)));
+  }
+  if (!rows.length) box.append(empty('No single last job measured beyond five minutes.'));
+  box.append(action('See bottlenecks and regressions →',()=>show(1)));
   return box;
+}
+function opportunities(rs,history,start) {
+  const jobs=timings(rs), prior=timings(previous(history,start));
+  const delays=blockers(jobs);
+  const changes=[];
+  for (const j of jobs.values()) {
+    const now=stats(j.times), before=stats(prior.get(j.name)?.times || []);
+    if (now.n<3 || before.n<3) continue;
+    const diff=now.median-before.median;
+    if (diff>=30 && diff>=before.median*.20) changes.push({j,now,before,diff});
+  }
+  changes.sort((a,b)=>b.diff-a.diff);
+  return [
+    panel('Where to optimize first','Ranked by total time past five minutes with only this worker left in the final attempt of a green run. Includes its queue, excludes the gate and overlapping work. Not guaranteed savings.',
+      table(['Last job','Runs held up','Median wait','Of total, queued','Total wait','Longest example'],delays.map(j=>[
+        j.name,j.delays.length,duration(stats(j.delays).median),duration(j.queue),duration(j.total),
+        action(`${duration(j.worker.delay)} · ${j.example.id}`,()=>drill(j.example))]))),
+    panel('Jobs getting slower',`Median execution up by ≥20% and ≥30s vs the previous ${days} days. At least three successful samples per window. One per job per run, excluding queues and cancelled runs. Workload changes can affect the comparison.`,
+      changes.length ? table(['Job','Previous P50','Current P50','Increase','Runs before / now','Current P90'],changes.map(({j,now,before})=>[
+        job(j.example,j.worker,j.name),duration(before.median),duration(now.median),delta(now.median,before.median),`${before.n} / ${now.n}`,duration(now.tail)]))
+        : empty('No comparable job crossed both thresholds.'))
+  ];
 }
 function comparison(history, changes, span) {
   const box = panel('Before & after a CI change','Equal windows around merge, up to the selected range. Same filters on both sides; overlap with other changes is possible.');
@@ -286,20 +355,29 @@ function comparison(history, changes, span) {
 }
 function overview(rs,history,start) {
   const span = days*day;
-  const now = metrics(rs), prev = metrics(history.filter(r=>r.created>start-span && r.created<=start));
+  const earlier=previous(history,start), now=metrics(rs), prev=metrics(earlier);
+  const first=firstPass(rs), last=firstPass(earlier);
+  const feedback=stats(rs.map(r=>r.feedback)), prior=stats(earlier.map(r=>r.feedback));
   const changes = pulls.filter(p=>p.ci && p.merged>start && p.merged<=updated).sort((a,b)=>b.merged-a.merged);
-  return [cards(...measures.map(([title,key,points])=>card(title,(points?pct:duration)(now[key]),delta(now[key],prev[key],points),` · n=${points?now.eligible:now.n} vs ${points?prev.eligible:prev.n}`))),
-    el('div','split',trend(rs,history,changes,start),ranking(rs)),comparison(history,changes,span),
+  return [cards(
+    card('Time to green · P50',duration(now.median),delta(now.median,prev.median),` · ${now.n} green runs`),
+    card('First failure · P50',duration(feedback.median),delta(feedback.median,prior.median),` · ${feedback.n} runs`),
+    card('First attempt green',pct(first.value),delta(first.value,last.value,true),` · ${first.n} decided`),
+    card('Green by 5 min',pct(now.five),`By 10 min: ${pct(now.ten)} · ${now.eligible} eligible`)),
+    el('div','split',trend(rs,history,changes,start),ranking(rs)),
+    panel('Iteration costs','These measures overlap. Retry time includes waiting between attempts; runner time counts parallel jobs separately.',
+      el('div','lead',note(`${rs.filter(r=>r.attempts>1).length} retried · ${duration(sum(rs.map(r=>r.retry || 0)))} from first to final gate. ${rs.filter(r=>r.superseded).length} superseded · ${duration(sum(rs.filter(r=>r.superseded).map(r=>r.runner)))} runner time.`),action('Investigate failures →',()=>show(3)))),
+    comparison(history,changes,span),
     panel('Period comparison','Green timing excludes failures. Target rates include every non-cancelled run. pp = percentage points.',
       table(['Window','Runs','Timed green / eligible','P50','P90','By 5 min','By 10 min'],[now,prev].map((m,i)=>[
         `${date(start-i*span)} – ${date(updated-i*span)}`,m.runs,`${m.n} / ${m.eligible}`,duration(m.median),duration(m.tail),pct(m.five),pct(m.ten)])))];
 }
 const colors = ['#037865','#4665bb','#cf842d','#834f95','#558792','#9a523b','#616c7f'];
-function paths(rs) {
+function paths(rs,history,start) {
   if (!rs.length) return [empty('No runs match this selection.')];
   const ordered = [...rs].sort((a,b)=>(b.elapsed??-1)-(a.elapsed??-1));
   const r = rs.find(r=>r.id===selectedRun) || ordered.find(green) || ordered[0];
-  const box = panel('Critical path','Estimated finish chain across attempts. Upstream is time before the last blocking worker was released. Nix + build can include evaluation, downloads and VM tests. Overlapping Nix activities are reported separately.');
+  const box = panel('Inspect a run','Estimated finish chain across attempts. Upstream is time before the final worker was released. Nix + build can include evaluation, downloads and VM tests.');
   const selector = choose('Inspect run',ordered.map(t=>[t.id,`${duration(t.elapsed)} · ${t.state} · ${stamp(t.created)} · ${t.id}`]),r.id,id=>{selectedRun=+id;render();$('inspect').focus({preventScroll:true});});
   selector.id='inspect';
   box.append(selector,el('p','',run(r,'GitHub run'), ' · PR ',pr(r.number),` · ${workload(r)} · ${r.attempts} attempt(s) · ${duration(r.runner)} assigned runner time`));
@@ -319,8 +397,23 @@ function paths(rs) {
   });
   if (rows.length) box.append(stack,table(['Phase / job','Start','Duration','Share'],rows));
   else box.append(empty('No phase breakdown for this run.'));
-  return [box,panel('Run explorer',`${rs.length} completed runs · longest first. Select elapsed time to inspect a run.`,table(['Run','PR','Created UTC','State','Workload','Mac misses','Elapsed'],ordered.map(t=>[
-    run(t),pr(t.number),stamp(t.created),t.state,workload(t),t.capacity,action(duration(t.elapsed),()=>drill(t))])))];
+  return [...opportunities(rs,history,start),box,panel('Run explorer',`${rs.length} completed runs · longest first. Select elapsed time to inspect a run.`,table(['Run','PR','Created UTC','State','Workload','Failure signals','First failure','Elapsed'],ordered.map(t=>[
+    run(t),pr(t.number),stamp(t.created),t.state,workload(t),causes(t),duration(t.feedback),action(duration(t.elapsed),()=>drill(t))])))];
+}
+function missedReuse(observed) {
+  const buckets=new Map();
+  for (const r of observed) {
+    for (const [field,label] of [['unchangedMisses','Fast check'],['repeatDispatches','Runtime dispatch']]) {
+      for (const name of r.nix[field] || []) {
+        const key=label+name;
+        if (!buckets.has(key)) buckets.set(key,{name,label,r,count:0});
+        buckets.get(key).count++;
+      }
+    }
+  }
+  const measured=key=>observed.filter(r=>Array.isArray(r.nix[key])).length;
+  return panel('Unchanged inputs without reuse',`Exact base comparisons: ${measured('unchangedMisses')} runs for fast checks, ${measured('repeatDispatches')} for runtime. A missing receipt may still hit a binary cache. Dispatch does not prove execution or waste.`,
+    table(['Check','Work','Runs','Example'],[...buckets.values()].sort((a,b)=>b.count-a.count).map(b=>[b.name,b.label,b.count,run(b.r)])));
 }
 function nixView(rs) {
   const observed = rs.filter(r=>r.nix);
@@ -346,7 +439,7 @@ function nixView(rs) {
   }
   const runtime = observed.filter(r=>r.nix.runtime);
   const samples = observed.filter(r=>r.nix.buildSeconds!=null);
-  return [cards(...totals),
+  return [cards(...totals),missedReuse(observed),
     panel('Check identities','Changed / compared includes added, removed and replaced fast and runtime checks. Reuse counts fast checks only.',
       table(['Run','PR','Workload','Changed / compared','Removed','Fast reused / total'],observed.map(r=>{
         const n=r.nix;
@@ -367,60 +460,78 @@ function nixView(rs) {
     })))];
 }
 function reliability(rs) {
-  const decided = rs.filter(r=>['success','failure'].includes(r.first));
-  const first = decided.filter(r=>r.first==='success').length;
-  const retries = rs.filter(r=>r.attempts>1);
-  const retry = stats(retries.map(r=>r.retry)), feedback = stats(rs.map(r=>r.feedback));
-  const mac = sum(rs.map(r=>r.mac)), misses=sum(rs.map(r=>r.capacity));
-  const events = rs.flatMap(r=>r.failures.map(f=>[r,f])).sort((a,b)=>Number(b[1].recovered)-Number(a[1].recovered));
-  const cancelled=rs.filter(r=>r.state==='cancelled');
+  const first=firstPass(rs), cancelled=rs.filter(r=>r.state==='cancelled');
+  const retries=rs.filter(r=>r.attempts>1), retry=stats(retries.map(r=>r.retry));
+  const feedback=stats(rs.map(r=>r.feedback));
+  const events=rs.flatMap(r=>r.failures.map(f=>[r,f]));
   const waste=cancelled.filter(r=>r.superseded && r.runner!=null);
-  const groups = new Map();
+  const groups=new Map(), reasons=new Map();
   for (const [r,f] of events) {
-    const key=JSON.stringify([f.job,f.step]);
-    const entry=groups.get(key) || {r,f,count:0,recovered:0};
-    entry.count++;
-    entry.recovered+=Number(f.recovered);
+    const label=f.cause || 'Unknown';
+    const category=infra(f)?'Infrastructure':check(f)?'Build & test':'Other';
+    const reason=reasons.get(label) || {label,category,r,f,runs:new Set(),count:0,seconds:0,wait:0};
+    reason.count++; reason.runs.add(r.id); reason.seconds+=f.seconds || 0; reason.wait+=f.wait || 0;
+    reasons.set(label,reason);
+    const key=JSON.stringify([f.job,f.step,label]);
+    const entry=groups.get(key) || {r,f,count:0,recovered:0,seconds:0};
+    entry.count++; entry.seconds+=f.seconds || 0; entry.recovered+=Number(f.recovered);
     groups.set(key,entry);
   }
-  const repeat=[...groups.values()].filter(g=>g.count>1).sort((a,b)=>b.recovered-a.recovered || b.count-a.count);
-  return [cards(card('First attempt green',pct(rate(first,decided.length)),`${first} / ${decided.length} decided · ${rs.length-decided.length} excluded`),
+  const repeat=[...groups.values()].filter(g=>g.count>1).sort((a,b)=>b.seconds-a.seconds || b.count-a.count);
+  const affected=rs.filter(r=>r.failures.some(infra));
+  const unknown=rs.filter(r=>r.state==='failure' && !r.failures.length);
+  return [cards(card('First attempt green',pct(first.value),`${first.n} decided · ${rs.length-first.n} excluded`),
     card('First failure · P50',duration(feedback.median),`P90 ${duration(feedback.tail)} · n=${feedback.n}`),
-    card('Retry cost · P50',duration(retry.median),`${retry.n} measured / ${retries.length} retried runs`),
-    card('Mac capacity misses',pct(rate(misses,mac)),`${misses} / ${mac} requests`)),
-    panel('Recurring failures','Repeated job and step names, ranked by recoveries and then failures. A matching step does not establish the same root cause.',
-      table(['Example job','Step','Failures','Recovered on retry'],repeat.map(g=>[job(g.r,g.f,g.f.job),g.f.step,g.count,g.recovered]))),
-    panel('Failures & flaky candidates',`${events.filter(([,f])=>f.recovered).length} failed jobs later passed on the same revision. Recovery suggests a possible flake, not proof. First failure ends at the first failing executor, not the gate.`,
-      table(['Job','Step','Recovered','First failure','Run'],events.map(([r,f])=>[job(r,f,f.job),f.step,f.recovered?'Yes':'Not observed',duration(r.feedback),run(r)]))),
-    panel('Retries, capacity & cancellations',`${rs.filter(r=>r.state==='failure').length} final failures · ${cancelled.length} cancelled · ${cancelled.filter(r=>r.superseded).length} superseded. Superseded runner time: ${duration(waste.length?sum(waste.map(r=>r.runner)):null)} (n=${waste.length}). Retry cost spans first to last gate, including human wait.`,
-      table(['Run','PR','Final state','Attempts','Retry cost','Mac misses','Runner time'],rs.filter(r=>r.capacity || r.attempts>1 || r.state!=='success').map(r=>[
-        run(r),pr(r.number),r.superseded?'Superseded':r.state,r.attempts,duration(r.retry),r.capacity,duration(r.runner)])))];
+    card('Failed runner time',duration(sum(events.map(([,f])=>f.seconds || 0))),`${events.length} failed or unassigned jobs`),
+    card('Retry cost · P50',duration(retry.median),`${retry.n} measured / ${retries.length} retried runs`)),
+    panel('Where failures cost time',`${affected.length} runs with infrastructure signals. ${unknown.length} red gates without a failed worker. Categories are diagnostic hints; jobs may overlap. Unassigned wait is not runner time.`,
+      table(['Signal','Category','Runs','Jobs','Failed runner time','Unassigned wait','Example'],[...reasons.values()].sort((a,b)=>b.seconds-a.seconds || b.count-a.count).map(g=>[
+        el('span',`flag ${infra(g.f)?'infra':check(g.f)?'check':''}`,g.label),g.category,g.runs.size,g.count,duration(g.seconds),duration(g.wait),job(g.r,g.f,g.r.id)]))),
+    panel('Recurring failures','Same job, step and signal. Recovery means the job passed on a later attempt of the same run, not proof of flakiness.',
+      table(['Job','Signal','Step','Failures','Recovered','Runner time'],repeat.map(g=>[job(g.r,g.f,g.f.job),g.f.cause || 'Unknown',g.f.step,g.count,g.recovered,duration(g.seconds)]))),
+    panel('Failure explorer',`${events.filter(([,f])=>flake(f)).length} build or test failures passed on retry. Failure time is measured from run creation, not from the start of a retry.`,
+      table(['Job','Signal','Step','Later result','Time to failure','Run'],events.sort((a,b)=>Number(flake(b[1]))-Number(flake(a[1]))).map(([r,f])=>[
+        job(r,f,f.job),f.cause || 'Unknown',f.step,flake(f)?'Possible flake':f.recovered?'Passed on retry':'No pass observed',duration(f.at),run(r)]))),
+    panel('Retries and abandoned work',`${cancelled.length} cancelled · ${waste.length} superseded · ${duration(sum(waste.map(r=>r.runner)))} superseded runner time. Retry cost spans first to final gate, including human wait.`,
+      table(['Run','PR','Final state','Attempts','Retry cost','Failure signals','Runner time'],rs.filter(r=>r.attempts>1 || r.state!=='success').map(r=>[
+        run(r),pr(r.number),r.superseded?'Superseded':r.state,r.attempts,duration(r.retry),causes(r),duration(r.runner)])))];
 }
 function pullView(start) {
   const opened=pulls.filter(p=>p.created>start && p.created<=updated);
   const merged=pulls.filter(p=>p.merged>start && p.merged<=updated);
-  const counts=new Map();
-  for (const r of runs) if (r.number) counts.set(r.number,(counts.get(r.number)||0)+1);
+  const linked=new Map();
+  for (const r of runs) if (r.number) {
+    if (!linked.has(r.number)) linked.set(r.number,[]);
+    linked.get(r.number).push(r);
+  }
   const cycle = p=>p.merged==null?null:p.merged-p.created;
-  const iterations = p=>counts.get(p.number);
+  const iterations = p=>linked.get(p.number)?.length;
+  function firstGreen(p) {
+    const times=(linked.get(p.number) || []).filter(green).map(r=>r.created+r.elapsed)
+      .filter(t=>t>=p.created && t<=(p.merged ?? updated));
+    return times.length ? Math.min(...times)-p.created : null;
+  }
   function summary(label,values,format=duration) {
     const s=stats(values);
     return card(label,format(s.median),`P90 ${format(s.tail)} · n=${s.n}`);
   }
-  return [cards(summary('Merge · P50',opened.map(cycle)),summary('Human review · P50',opened.map(p=>p.review)),summary('Bot review · P50',opened.map(p=>p.bot)),summary('Runs per merge · P50',merged.map(iterations),n=>n??missing)),
-    panel('PR cycles',`${opened.length} opened · ${opened.filter(p=>p.merged).length} merged so far. Clocks start at opening. Reviews use the first submitted non-author review of each type. Missing milestones are excluded.`,
-      table(['PR','Opened UTC','Human review','Bot review','Merge'],opened.map(p=>[pr(p.number),stamp(p.created),duration(p.review),duration(p.bot),duration(cycle(p))]))),
+  return [cards(summary('First green · P50',opened.map(firstGreen)),summary('Human review · P50',opened.map(p=>p.review)),summary('Merge · P50',opened.map(cycle)),summary('Runs per merge · P50',merged.map(iterations),n=>n??missing)),
+    panel('PR milestones',`${opened.length} opened · ${opened.filter(p=>p.merged).length} merged so far. Times from opening to first observed green gate, first non-author review of each type and merge. Includes time between pushes.`,
+      table(['PR','Opened UTC','First green','Human review','Bot review','Merge'],opened.map(p=>[pr(p.number),stamp(p.created),duration(firstGreen(p)),duration(p.review),duration(p.bot),duration(cycle(p))]))),
     panel('Iterations per merged PR',`${merged.length} merged in the window. Counts all retained linked runs, including cancellations, not retry attempts. Missing links or older history can undercount.`,
-      table(['PR','Merged UTC','Observed runs','Cycle'],merged.map(p=>[pr(p.number),stamp(p.merged),iterations(p),duration(cycle(p))])))];
+      table(['PR','Merged UTC','Runs','Superseded','Retry attempts','Failure feedback · P50','Cycle'],merged.map(p=>{
+        const rows=linked.get(p.number);
+        return [pr(p.number),stamp(p.merged),iterations(p),rows?.filter(r=>r.superseded).length,
+          rows?sum(rows.map(r=>r.attempts-1)):missing,duration(stats((rows || []).map(r=>r.feedback)).median),duration(cycle(p))];
+      })))];
 }
 function render() {
   chartObserver?.disconnect();
   tabs.forEach((b,i)=>b.setAttribute('aria-current',i===tab));
   const start=updated-days*day;
   const prs=tab===4;
-  $('work').disabled=$('infra').disabled=prs;
-  const history=runs.filter(r=>(!$('work').value || workload(r)===$('work').value) &&
-    ({'':true,blocked:r.capacity>0,clear:r.capacity===0,none:r.mac===0})[$('infra').value]);
+  $('work').disabled=$('signal').disabled=prs;
+  const history=runs.filter(r=>(!$('work').value || workload(r)===$('work').value) && matchesSignal(r));
   const rs=history.filter(r=>r.created>start && r.created<=updated);
   const summary=el('small','',`${date(start)} – ${date(updated)} UTC · ${prs?'PR dates independent of run filters':`${rs.length} completed runs · ${rs.filter(r=>r.state==='cancelled').length} cancelled`}${tab===0?` · vs previous ${days} days`:''}`);
   const coverage = el('small',backfill?'notice':'',`${backfill?'Partial history · ':''}${oldest?'Oldest run '+date(oldest):'No retained runs'}`);
@@ -435,7 +546,7 @@ for (const button of document.querySelectorAll('.range button')) button.onclick=
   for (const b of button.parentNode.children) b.setAttribute('aria-pressed',b===button);
   render();
 };
-$('work').onchange=$('infra').onchange=render;
+$('work').onchange=$('signal').onchange=render;
 tabs.forEach((button,i)=>button.onclick=()=>show(i));
 render();
 </script>

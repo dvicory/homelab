@@ -2,6 +2,7 @@
 import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -145,26 +146,67 @@ def finish_path(created, attempts, capacity):
     return path
 
 
+def job_label(name):
+    # Batch assignment is not part of a test's identity. Keep resolver lanes distinct.
+    return re.sub(r'^runtime \(\d+\) / (?!resolve$)', '', name)[:120]
+
+
+def job_times(attempts, created):
+    """One successful worker sample per name and run, excluding copied jobs."""
+    samples = {}
+    for jobs in attempts:
+        for j in jobs:
+            if j['name'] in GATES or j['conclusion'] != 'success' or not j['runner_id'] or not j['started_at']:
+                continue
+            name = job_label(j['name'])
+            seconds = max(0, stamp(j['completed_at']) - stamp(j['started_at']))
+            if name not in samples or seconds > samples[name]['seconds']:
+                samples[name] = dict(job=name, seconds=seconds, id=j['id'])
+    # Only attribute the time when the final worker was alone past the goal.
+    # Parallel work, time before release and the gap between attempts do not count.
+    final = attempts[-1]
+    gates = [stamp(j['created_at']) for j in final if j['name'] in GATES]
+    if gates:
+        end = min(gates)
+        workers = sorted((j for j in final if j['name'] not in GATES and stamp(j['completed_at']) <= end),
+                         key=lambda j: j['completed_at'])
+        if workers:
+            last = workers[-1]
+            if last['conclusion'] == 'success' and last['runner_id'] and last['started_at']:
+                start = max(created + 300, stamp(last['created_at']))
+                if len(workers) > 1:
+                    start = max(start, stamp(workers[-2]['completed_at']))
+                delay = stamp(last['completed_at']) - start
+                if delay > 0:
+                    samples[job_label(last['name'])].update(delay=delay, queued=max(0, stamp(last['started_at']) - start))
+    return list(samples.values())
+
+
 def measure(run, jobs, number, capacity):
     created = stamp(run['created_at'])
     attempts = [[] for _ in range(run['run_attempt'])]
-    runner = mac = 0
+    runner = 0
     failures = []
     feedback = None
     for j in executions(jobs):
         attempts[j['run_attempt'] - 1].append(j)
-        mac += j['name'].endswith(' (aarch64-darwin)')
+        seconds = 0
         if j['runner_id'] and j['started_at']:
-            runner += max(0, stamp(j['completed_at']) - stamp(j['started_at']))
-        if j['conclusion'] not in ('failure', 'timed_out') or j['name'] in GATES:
+            seconds = max(0, stamp(j['completed_at']) - stamp(j['started_at']))
+            runner += seconds
+        unassigned = j['id'] in capacity
+        if j['name'] in GATES or (not unassigned and j['conclusion'] not in ('failure', 'timed_out')):
             continue
         step = next((s for s in j['steps'] if s['conclusion'] in ('failure', 'timed_out')), {})
         when = stamp(step.get('completed_at') or j['completed_at']) - created
-        feedback = when if feedback is None else min(feedback, when)
+        if not unassigned:
+            feedback = when if feedback is None else min(feedback, when)
         recovered = any(k['name'] == j['name'] and k['conclusion'] == 'success'
                         and k['run_attempt'] > j['run_attempt'] for k in jobs)
-        failures.append(dict(job=j['name'][:120], step=step.get('name', 'Job failed')[:100],
-                             id=j['id'], recovered=recovered))
+        cause = 'Capacity' if unassigned else 'Timeout' if j['conclusion'] == 'timed_out' else 'Unknown'
+        failures.append(dict(job=job_label(j['name']), step=step.get('name', 'Runner assignment' if unassigned else 'Job failed')[:100],
+                             id=j['id'], recovered=recovered, cause=cause, at=when, seconds=seconds,
+                             wait=max(0, when + created - stamp(j['created_at'])) if unassigned else 0))
     # Carried gates still decide the verdict, but do not consume runner time.
     gates = [None] * len(attempts)
     for j in jobs:
@@ -187,13 +229,17 @@ def measure(run, jobs, number, capacity):
     retry = created + elapsed - stamp(gates[0]['completed_at']) if len(gates) > 1 and gates[0] else None
     return dict(id=run['id'], number=number, created=created, state=state, attempts=len(attempts),
                 first=first, elapsed=elapsed, feedback=feedback,
-                retry=retry, runner=runner, mac=mac, capacity=len(capacity), superseded=False,
+                retry=retry, runner=runner, superseded=False, timings=job_times(attempts, created),
                 failures=failures, path=path, nix=None)
 
 
-def capacity_jobs(jobs):
-    return {j['id'] for j in executions(jobs) if j['conclusion'] == 'cancelled'
-            and j['name'].endswith(' (aarch64-darwin)') and j['runner_id'] == 0 and not j['steps']
+def capacity_jobs(run, jobs):
+    # Superseding a PR can cancel an entire unassigned matrix. Don't fetch
+    # an annotation per slot or mistake that cancellation for an outage.
+    cancelled = run['run_attempt'] if run['conclusion'] == 'cancelled' else None
+    return {j['id'] for j in executions(jobs) if j['run_attempt'] != cancelled
+            and j['conclusion'] in ('cancelled', 'failure')
+            and j['runner_id'] == 0 and not j['steps']
             and any(note['annotation_level'] == 'failure' and note['message'] == CAPACITY
                     for note in api(f"check-runs/{j['id']}/annotations"))}
 
@@ -234,6 +280,7 @@ def recent(now):
 
 def update(history, pulls, now):
     from nix_metrics import collect
+    from diagnosis import cause
 
     runs = {row['id']: row for row in history.get('runs', [])}
     # Backfill progressively within the repository's Actions API allowance.
@@ -247,10 +294,11 @@ def update(history, pulls, now):
         return api(endpoint, **options)
 
     added = 0
+    diagnostics = 0
     for run in recent(now):
         ident = run['id']
         previous = runs.get(ident)
-        if (previous and previous['attempts'] == run['run_attempt']
+        if (previous and 'timings' in previous and previous['attempts'] == run['run_attempt']
                 and not (previous['nix'] or {}).get('pendingBase')):
             continue
         if added >= 32 or requests >= 300:
@@ -259,7 +307,11 @@ def update(history, pulls, now):
         added += 1
         try:
             jobs = list(pages(f'actions/runs/{ident}/jobs?filter=all', 'jobs'))
-            row = measure(run, jobs, associate(run, pulls), capacity_jobs(jobs))
+            row = measure(run, jobs, associate(run, pulls), capacity_jobs(run, jobs))
+            for event in row['failures']:
+                if event['cause'] == 'Unknown' and diagnostics < 24:
+                    diagnostics += 1
+                    event['cause'] = cause(event['id'], event['step'])
             if row['state'] != 'cancelled':
                 refs = run['pull_requests']
                 run['base_sha'] = refs[0]['base']['sha'] if len(refs) == 1 else None

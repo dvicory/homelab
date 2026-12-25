@@ -10,6 +10,7 @@ from urllib.parse import quote
 from verify import executed
 
 DRV = re.compile(r'[0-9abcdfghijklmnpqrsvwxyz]{32}-([A-Za-z0-9+._?=-]{1,207})\.drv')
+CHECK_NAME = re.compile(r'(?!.*nix/store/)[A-Za-z0-9+._@=-][A-Za-z0-9+._@=/:-]{0,127}')
 INVALID = (AttributeError, KeyError, TypeError, ValueError, RecursionError, IndexError)
 
 
@@ -70,7 +71,7 @@ def _inventory(api, rid, artifacts):
             inventory = platform['inventory']
             checks[system] = {e['name'] for e in executed(inventory, system) if e['hosted']}
             runtime[system] = {e['name'] for e in inventory['runtime'] if e['hosted']}
-            if not all(isinstance(n, str) and n.isascii() and 0 < len(n) <= 128 for n in runtime[system]):
+            if not all(CHECK_NAME.fullmatch(n) for n in runtime[system]):
                 return {}, {}
         return checks, runtime
     except INVALID:
@@ -80,7 +81,7 @@ def _inventory(api, rid, artifacts):
 def _checks(api, rid, artifacts, expected, samples=None):
     # A fully reused Darwin group is recorded by the bootstrap planner instead.
     checks = {}
-    reused = 0
+    misses = set()
     for system in expected:
         names = [f'ci-receipt-{system}-checks-group-{rid}']
         if system == 'aarch64-darwin' and (samples is not None or names[0] not in artifacts):
@@ -98,15 +99,16 @@ def _checks(api, rid, artifacts, expected, samples=None):
                     if row['system'] != system:
                         return {}, None
                     if not row['check']:
-                        reused = None  # Aggregate receipts predate per-check reuse.
-                    elif reused is not None:
+                        misses = None  # Aggregate receipts predate per-check reuse.
+                    else:
                         if len(row['checks']) != 1 or row['check'] != row['checks'][0]['name']:
                             return {}, None
-                        reused += row.get('reusedFrom') is not None
+                        if misses is not None and row.get('reusedFrom') is None:
+                            misses.add((system, row['check']))
                     for check in row['checks']:
                         key = system, check['name']
                         drv = check['drvPath']
-                        if (key in checks or not re.fullmatch(r'[A-Za-z0-9+._@=-][A-Za-z0-9+._@=/:-]{0,127}', key[1])
+                        if (key in checks or not CHECK_NAME.fullmatch(key[1])
                                 or not drv.startswith('/nix/store/') or not DRV.fullmatch(drv[11:])):
                             return {}, None
                         checks[key] = drv
@@ -114,10 +116,10 @@ def _checks(api, rid, artifacts, expected, samples=None):
                 return {}, None
     if not checks or checks.keys() != {(s, name) for s in expected for name in expected[s]}:
         return {}, None
-    return checks, reused
+    return checks, misses
 
 
-def _runtime(api, rid, artifacts, expected, identities):
+def _runtime(api, rid, artifacts, expected, identities, dispatches):
     if not expected:
         return None
     plan = artifacts.get(f'runtime-plan-{rid}')
@@ -138,6 +140,8 @@ def _runtime(api, rid, artifacts, expected, identities):
         if not isinstance(rows, list) or len(rows) != len(expected) or {r['name'] for r in rows} != expected:
             return None
         identities.update({('x86_64-linux', r['name']): r['artifact']['drvPath'] for r in rows})
+        dispatches.update(('x86_64-linux', r['name']) for r in rows
+                          if 'build' not in r and 'reusedFrom' not in r)
         return dict(total=len(rows), reused=sum('reusedFrom' in r for r in rows),
                     substituted=sum('build' in r and 'reusedFrom' not in r for r in rows))
     except INVALID:
@@ -161,24 +165,25 @@ def _complete(api, rid, artifacts, checks, expected, resolved):
     if not all(isinstance(d, str) and d.startswith('/nix/store/') and DRV.fullmatch(d[11:])
                for d in resolved.values()):
         return {}
-    return checks | resolved if checks else {}
+    return checks | resolved if checks and checks.keys().isdisjoint(resolved) else {}
 
 
 def _workers(api, rid, artifacts, runtime, samples):
-    workers = []
+    workers = set()
+    sampled = 0
     for system, names in runtime.items():
         for name in sorted(names):
             aid = artifacts.get(f'ci-receipt-{system}-runtime-{quote(name, safe="")}-{rid}')
-            if aid:
-                workers.append((system, aid))
-    sampled = 0
-    for system, aid in workers[:32]:
-        _, lines = _read(api, aid, 'groups.json')
-        lines = list(valid_samples(lines))
-        if lines:
-            samples.extend((system, line) for line in lines)
-            sampled += 1
-    return sampled, len(workers)
+            if not aid:
+                continue
+            workers.add((system, name))
+            if len(workers) <= 32:
+                _, lines = _read(api, aid, 'groups.json')
+                lines = list(valid_samples(lines))
+                if lines:
+                    samples.extend((system, line) for line in lines)
+                    sampled += 1
+    return sampled, workers
 
 
 def valid_samples(lines):
@@ -249,20 +254,22 @@ def collect(run, api):
     artifacts = _artifacts(api, rid)
     samples = []
     expected, vms = _inventory(api, rid, artifacts)
-    checks, reused = _checks(api, rid, artifacts, expected, samples)
-    resolved = {}
-    runtime = _runtime(api, rid, artifacts, vms.get('x86_64-linux'), resolved)
+    checks, misses = _checks(api, rid, artifacts, expected, samples)
+    reused = len(checks) - len(misses) if misses is not None else None
+    resolved, dispatches = {}, set()
+    runtime = _runtime(api, rid, artifacts, vms.get('x86_64-linux'), resolved, dispatches)
     sampled, workers = _workers(api, rid, artifacts, vms, samples)
     if not (checks or runtime or samples):
         return None
     result = dict(workload='unknown', total=len(checks) or None, reused=reused, changed=None, invalidated=[],
+                  unchangedMisses=None, repeatDispatches=None,
                   compared=None, removed=None, runtimeSampled=None, runtimeWorkers=None, vmBuilds=None,
                   buildSeconds=None, substitutionSeconds=None, evaluationSeconds=None,
                   built=None, substituted=None, duplicates=None, expensive=[], platforms=[], runtime=runtime)
     base = run.get('base_sha')
     if samples:
         recorded = _activities(result, samples)
-        result.update(runtimeSampled=sampled, runtimeWorkers=workers)
+        result.update(runtimeSampled=sampled, runtimeWorkers=len(workers))
         base = base or recorded
     if not checks or not isinstance(base, str) or not re.fullmatch('[0-9a-f]{40}', base):
         return result
@@ -277,10 +284,19 @@ def collect(run, api):
         if prior['head_sha'] == base and prior['conclusion'] == 'success':
             artifacts = _artifacts(api, prior['id'])
             expected, vms = _inventory(api, prior['id'], artifacts)
-            previous, _ = _checks(api, prior['id'], artifacts, expected)
-            previous = _complete(api, prior['id'], artifacts, previous, vms, {})
+            prior_fast, _ = _checks(api, prior['id'], artifacts, expected)
+            prior_runtime = {}
+            previous = _complete(api, prior['id'], artifacts, prior_fast, vms, prior_runtime)
             if previous:
                 result.pop('pendingBase', None)
+                if misses is not None:
+                    result['unchangedMisses'] = [f'{s}: {name}' for s, name in sorted(misses)
+                                                 if prior_fast.get((s, name)) == checks[s, name]]
+                if runtime:
+                    repeats = {key for key in dispatches if prior_runtime.get(key) == resolved[key]}
+                    # A planned miss alone doesn't confirm that a worker ran.
+                    if repeats <= workers:
+                        result['repeatDispatches'] = [f'{s}: {name}' for s, name in sorted(repeats)]
                 keys = checks.keys() | previous.keys()
                 changed = sorted(key for key in keys if previous.get(key) != checks.get(key))
                 result.update(changed=len(changed), compared=len(keys), removed=len(keys) - len(checks),
