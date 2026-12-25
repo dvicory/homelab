@@ -3,6 +3,7 @@ from io import BytesIO, StringIO
 import json
 from zipfile import ZIP_DEFLATED, ZipFile
 
+from evidence import FORMAT, proof_name
 from nix_metrics import MAX_DRVS, collect, refresh_comparison
 from nix_timing import consume
 
@@ -190,6 +191,25 @@ def test_partial_activities():
     assert collect(run, api) is None
 
 
+def test_publication():
+    run = dict(id=123, run_attempt=1, event='push', head_sha='a' * 40)
+    proof = dict(format=FORMAT, run='123', attempt=1, event='push', source=run['head_sha'],
+                 plan={'x86_64-linux': {}}, builds=[], results={'app': {}})
+    def api(path, binary=False):
+        if binary:
+            return archive(**{'proof.json': proof})
+        return dict(total_count=1, artifacts=[dict(id=1, name=proof_name(1), expired=False, size_in_bytes=512)])
+
+    assert collect(run, api)['publication'] == dict(partial=False, builds=0, native=1, failed=0)
+    proof.update(partial=True, failed=[{}])
+    assert collect(run, api)['publication'] == dict(partial=True, builds=0, native=1, failed=1)
+    proof['failed'] = None
+    assert collect(run, api) is None
+    proof.update(failed=[], format='incompatible')
+    assert collect(run, api) is None
+
+
 if __name__ == '__main__':
     test_nix_metrics()
     test_partial_activities()
+    test_publication()

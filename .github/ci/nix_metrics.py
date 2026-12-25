@@ -8,7 +8,7 @@ from zipfile import BadZipFile, ZipFile, ZIP_DEFLATED, ZIP_STORED
 import zlib
 from urllib.parse import quote, unquote
 
-from evidence import proof_name
+from evidence import FORMAT, proof_name
 from verify import executed
 
 DRV = re.compile(r'[0-9abcdfghijklmnpqrsvwxyz]{32}-([A-Za-z0-9+._?=-]{1,207})\.drv')
@@ -370,13 +370,14 @@ def collect(run, api, jobs=()):
     recorded = _activities(result, _workers(api, run, artifacts, jobs, result, vms, workers))
     if run.get('event') in ('push', 'schedule'):
         proof = read(artifacts.get(proof_name(run['run_attempt'])), 'proof.json')
-        if (isinstance(proof, dict) and proof.get('run') == str(rid)
+        if (isinstance(proof, dict) and proof.get('format') == FORMAT
+                and proof.get('run') == str(rid) and type(proof.get('attempt')) is int
                 and proof.get('attempt') == run['run_attempt'] and proof.get('source') == run['head_sha']
-                and proof.get('event') == run['event'] and type(proof.get('partial')) is bool
+                and proof.get('event') == run['event'] and type(proof.get('partial', False)) is bool
                 and isinstance(proof.get('builds'), list) and isinstance(proof.get('results'), dict)
-                and isinstance(proof.get('failed'), list)):
-            result['publication'] = dict(partial=proof['partial'], builds=len(proof['builds']),
-                                         native=len(proof['results']), failed=len(proof['failed']))
+                and isinstance(proof.get('failed', []), list)):
+            result['publication'] = dict(partial=proof.get('partial', False), builds=len(proof['builds']),
+                                         native=len(proof['results']), failed=len(proof.get('failed', [])))
     if not (checks or runtime or result['activities'] or result['members'] or result.get('publication')):
         return None
     base = run.get('base_sha') or recorded
