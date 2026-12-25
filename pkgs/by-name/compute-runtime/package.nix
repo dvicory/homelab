@@ -13,7 +13,7 @@ buildGoModule {
   pname = "compute-runtime";
   version = "0-unstable";
   src = lib.cleanSource ./.;
-  vendorHash = "sha256-+MXuXtjld1pcCGtjsQxKvlwimxLfOoInsHl9IP8T0u8=";
+  vendorHash = "sha256-Qyfp5ghPqxKzyuncungfCO095NU6c3zNvxK6BmszxSs=";
 
   subPackages = [
     "cmd/household-bootstrap"
