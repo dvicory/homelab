@@ -95,6 +95,7 @@ def build_outputs(root, system, batch):
                     '--out-link', str(root / f'result-{i}'), path + '^*']
             if check:
                 args.insert(2, '--keep-going')
+            if check or os.getenv('NIX_SAMPLE'):
                 args = [sys.executable, str(Path(__file__).with_name('nix_timing.py')), *args]
             result, = json.loads(subprocess.check_output(args))
             if result['drvPath'] != path or result['outputs'] != expected[path]:
@@ -175,7 +176,9 @@ def darwin(root):
         queries.append('p: { inherit (p) inventory source fast; }')
     for expr in queries:
         try:
-            graph.update(nix('eval', '--json', '--max-jobs', '0', '--builders', '', target, '--apply', expr))
+            args = ['nix', 'eval', '--json', '--max-jobs', '0', '--builders', '', target, '--apply', expr]
+            graph.update(json.loads(subprocess.check_output(
+                [sys.executable, str(Path(__file__).with_name('nix_timing.py')), *args])))
         except subprocess.CalledProcessError:
             print('Unresolved Darwin outputs will be evaluated on macOS.', file=sys.stderr)
     groups.update(graph.get('outputs', {}))

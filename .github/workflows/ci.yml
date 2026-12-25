@@ -243,6 +243,9 @@ jobs:
         run: bash .github/ci/evaluation_inputs.sh prefetch
       - name: Select unresolved Darwin builds
         id: darwin
+        env:
+          NIX_SAMPLE: ${{ runner.temp }}/nix.jsonl
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: python3 .github/ci/plan_outputs.py --darwin
       - name: Export unresolved Darwin derivations and sources
         id: graph
@@ -320,6 +323,7 @@ jobs:
             ${{ runner.temp }}/groups.json
             ${{ runner.temp }}/ci-receipt.json
             ${{ runner.temp }}/ci-artifact.json
+            ${{ runner.temp }}/nix.jsonl
           if-no-files-found: error
 
   # Nix discovers runtime checks and their capabilities for each native runner.
@@ -413,6 +417,8 @@ jobs:
           SYSTEM: ${{ matrix.system }}
           GROUP: ${{ matrix.group }}
           CHECK: ${{ matrix.check }}
+          NIX_SAMPLE: ${{ (matrix.group == 'checks' || matrix.group == 'runtime') && format('{0}/nix.jsonl', runner.temp) || '' }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
           GRAPH_DIGEST: ${{ env.DARWIN_GRAPH }}
           RECORD_EVALUATION_PATHS: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.system == 'aarch64-darwin' && matrix.group == 'checks' && (vars.CACHIX_CACHE == 'dvicory-homelab' || needs.plan.outputs.publish-r2 == 'true') }}
         run: |
@@ -431,10 +437,10 @@ jobs:
               echo 'Using the current Darwin check graph from ARM Linux.'
             elif [[ "$RUNNER_OS" == Linux && "$GITHUB_EVENT_NAME" == pull_request ]]; then
               # Resolve deployment checks and their system outputs in the same store.
-              nix eval --json ".#hostedCiArtifacts.$SYSTEM.linuxBatch" > "$RUNNER_TEMP/check-projection.json"
+              python3 .github/ci/nix_timing.py nix eval --json ".#hostedCiArtifacts.$SYSTEM.linuxBatch" > "$RUNNER_TEMP/check-projection.json"
             elif [ "$SYSTEM" = x86_64-linux ]; then
               python3 .github/ci/plan_runtime.py --inventory > "$RUNNER_TEMP/runtime-inventory.json"
-              nix eval --json ".#hostedCiArtifacts.$SYSTEM" \
+              python3 .github/ci/nix_timing.py nix eval --json ".#hostedCiArtifacts.$SYSTEM" \
                 --apply 'p: { inventory = { inherit (p.inventory) fast unsupported; }; inherit (p) fast; }' \
                 > "$RUNNER_TEMP/check-projection.json"
               jq --slurpfile runtime "$RUNNER_TEMP/runtime-inventory.json" '
@@ -473,7 +479,9 @@ jobs:
         with:
           name: ci-receipt-${{ matrix.system }}-${{ matrix.group }}-${{ matrix.artifact || 'group' }}-${{ github.run_id }}
           overwrite: true
-          path: ${{ runner.temp }}/groups.json
+          path: |
+            ${{ runner.temp }}/groups.json
+            ${{ runner.temp }}/nix.jsonl
           if-no-files-found: error
 
       - name: Prepare approved R2 roots

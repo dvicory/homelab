@@ -99,6 +99,7 @@ jobs:
           SYSTEM: ${{ matrix.system }}
           GROUP: ${{ matrix.group }}
           CHECK: ${{ matrix.check }}
+          NIX_SAMPLE: ${{ runner.temp }}/nix.jsonl
           FRESH_RUNTIME: ${{ matrix.fresh || false }}
         run: python3 .github/ci/plan_outputs.py
       - name: Upload successful build receipt
@@ -106,5 +107,7 @@ jobs:
         with:
           name: ci-receipt-${{ matrix.system }}-${{ matrix.group }}-${{ matrix.artifact || 'group' }}-${{ github.run_id }}
           overwrite: true
-          path: ${{ runner.temp }}/groups.json
+          path: |
+            ${{ runner.temp }}/groups.json
+            ${{ runner.temp }}/nix.jsonl
           if-no-files-found: error
