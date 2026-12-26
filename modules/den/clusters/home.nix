@@ -96,25 +96,8 @@ in
     # The existing Arr instances intentionally share the host-owned media
     # namespace. Private configuration remains on each instance's own claim.
     settings.kubernetes.services.media.radarr.radarr.sharedWritablePaths = [ "/data" ];
-    settings.kubernetes.services.media.sonarr = {
-      sonarr.sharedWritablePaths = [ "/data" ];
-      "4k" = {
-        role = "4k";
-        state = "sonarr-4k";
-        routeKey = "sonarr-4k";
-        # Both Sonarr tiers use the same administrator credential.
-        apiSecretKey = "SONARR_API_KEY";
-        root = "/data/library/tv-4k";
-        category = "tv-4k";
-        sharedWritablePaths = [ "/data" ];
-        qualityProfiles = [
-          "uhd-preferred"
-          "web-2160p"
-          "remux-web-2160p"
-        ];
-        defaultQualityProfile = "uhd-preferred";
-      };
-    };
+    settings.kubernetes.services.media.sonarr.sonarr.sharedWritablePaths = [ "/data" ];
+    settings.kubernetes.services.media.sonarr."4k".sharedWritablePaths = [ "/data" ];
   };
 
   den.aspects.prod-home = {

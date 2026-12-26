@@ -70,7 +70,7 @@ For a separate copy, select **Request 4K** on a show in Requests. This
 requires Seerr's 4K TV request permission. `Sonarr 4K (Homelab)` uses its
 own `tv-4k` download category and `/data/library/tv-4k` root, which
 Jellyfin exposes as **Shows 4K**. The ordinary Shows library stays HD.
-All three 4K profiles require 2160p. `UHD Preferred` accepts WEB and
+All 4K profiles require 2160p. `UHD Preferred` accepts WEB and
 upgrades to encoded Blu-ray, without remux or HD fallback. The profiles
 favor HDR, allow SDR and penalize Dolby Vision without HDR fallback.
 
@@ -577,6 +577,15 @@ or required credential before trying again. Do not create replacement
 application state or widen permissions to bypass a refusal. Use the
 retained-state and runtime-secret guidance in [Household operations](../operations.md)
 when restoring a mount or credential; never publish secret values.
+
+If one Arr server is down, Configarr still tries the others. The Job
+fails so Kubernetes retries it. Both Sonarr instances use the same
+SABnzbd API key. Categories separate downloads, not permissions.
+
+Seerr tests all managed servers and completes the Jellyfin library
+sync before publishing server changes. A temporary outage needs no
+manual reset. If a library stays missing or ambiguous, check its name,
+type and path in Jellyfin and sync `jellyfin-configuration` first.
 
 After repair, sync `media-configuration` again to rerun its PostSync Jobs.
 The Seerr helper requires healthy Jellyfin/Arr services, completed Jellyfin

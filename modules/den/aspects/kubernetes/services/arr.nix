@@ -49,6 +49,18 @@ let
       );
       instanceType = lib.types.submodule (
         { name, config, ... }:
+        let
+          service = if name == kind then kind else "${kind}-${name}";
+          # Storage follows the instance, not a later change to its Seerr role.
+          isUhd = kind == "sonarr" && name == "4k";
+          library =
+            if kind == "radarr" then
+              "movies"
+            else if isUhd then
+              "tv-4k"
+            else
+              "tv";
+        in
         {
           options = {
             integration = lib.mkOption {
@@ -56,19 +68,19 @@ let
               readOnly = true;
               default = {
                 inherit (app) namespace port;
-                service = if name == kind then kind else "${kind}-${name}";
+                inherit service;
                 inherit (config) routeKey apiSecretKey;
               };
               description = "Read-only instance endpoint, route and API-key reference for consumers.";
             };
             state = lib.mkOption {
               type = lib.types.strMatching "[a-z0-9]([-a-z0-9]*[a-z0-9])?";
-              default = name;
+              default = if isUhd then service else name;
               description = "computeResources.retainedPaths key for this instance's private configuration.";
             };
             routeKey = lib.mkOption {
               type = lib.types.nullOr lib.types.str;
-              default = if name == kind then kind else null;
+              default = if name == kind || isUhd then service else null;
               description = "Cluster route key for this instance; null keeps it private.";
             };
             apiSecretKey = lib.mkOption {
@@ -83,17 +95,23 @@ let
                   "4k"
                 ]
               );
-              default = if name == kind then "standard" else null;
+              default =
+                if name == kind then
+                  "standard"
+                else if isUhd then
+                  "4k"
+                else
+                  null;
               description = "Optional Seerr role. Exactly one standard instance per kind; Sonarr may also have one 4k instance.";
             };
             root = lib.mkOption {
               type = lib.types.addCheck dataPathType (path: path != "/data");
-              default = if kind == "radarr" then "/data/library/movies" else "/data/library/tv";
+              default = "/data/library/${library}";
               description = "Fresh writable library root managed by the native root-folder reconciler.";
             };
             category = lib.mkOption {
               type = lib.types.strMatching "[A-Za-z0-9][A-Za-z0-9._-]*";
-              default = if kind == "radarr" then "movies" else "tv";
+              default = library;
               description = "Distinct managed download category: an alphanumeric name with dots, underscores or hyphens, never SABnzbd's reserved wildcard.";
             };
             qualityProfiles = lib.mkOption {
@@ -103,12 +121,12 @@ let
                 && lib.unique profiles == profiles
                 && lib.all (key: (lib.elem key uhdProfiles) == (config.role == "4k")) profiles
               );
-              default = hdProfiles;
+              default = if config.role == "4k" then uhdProfiles else hdProfiles;
               description = "Distinct managed profiles. The 4k role requires 2160p profiles; all other instances use HD profiles.";
             };
             defaultQualityProfile = lib.mkOption {
               type = lib.types.addCheck lib.types.str (profile: lib.elem profile config.qualityProfiles);
-              default = "hd-preferred";
+              default = if config.role == "4k" then "uhd-preferred" else "hd-preferred";
               description = "Selected managed quality profile used by Seerr for new requests.";
             };
             sharedWritablePaths = lib.mkOption {

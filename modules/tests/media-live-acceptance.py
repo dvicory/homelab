@@ -1082,7 +1082,8 @@ with open('/fixture/coordination/' + sys.argv[1] + '.lock', 'r') as lock:
                 # Score updates can reorder formatItems; format IDs and scores,
                 # not this presentation order, are the preservation boundary.
                 for app, resources in snapshot.items():
-                    managed = {item["name"] for item in policy_source["profiles"][app].values()}
+                    kind = app.partition("-")[0]
+                    managed = {policy_source["profiles"][kind][key]["name"] for key in arrs[app]["qualityProfiles"]}
                     for profile in resources["/qualityprofile"]:
                         profile["formatItems"].sort(key=lambda item: item["format"])
                         if profile["name"] in managed:
@@ -1244,8 +1245,8 @@ for app in ['radarr', 'sonarr']:
                 for value in [json.loads(path.read_text())]
                 if value['trash_id'] in {item['id'] for item in source['profiles'][app].values()}}
     ids = set(required[app]['default'] + required[app]['zero'])
-    if app == 'sonarr':
-        ids.update(required[app]['uhd']['default'])
+    for tier in required[app].get('tiers', {}).values():
+        ids.update(tier['default'])
     ids.update(trash_id for profile in profiles.values() for trash_id in profile['formatItems'].values())
     formats = {value['trash_id']: value for path in (root / app / 'cf').glob('*.json')
                for value in [json.loads(path.read_text())] if value['trash_id'] in ids}
@@ -1267,9 +1268,8 @@ print(json.dumps(result))
                 expected_profiles[app] = profiles
                 required = required_formats[kind]
                 mandatory = set(required["default"] + required["zero"])
-                if app == "sonarr-4k":
-                    mandatory.update(required["uhd"]["default"])
-                    mandatory.difference_update(required["uhd"]["excludeNativeGroups"])
+                if kind == "sonarr":
+                    mandatory.update(required["tiers"]["uhd" if app == "sonarr-4k" else "hd"]["default"])
                 require(all(mandatory <= profile["formatScores"].keys() for profile in profiles.values()),
                         app + " omitted required custom format assignments")
                 expected_formats[app] = {key: source["formats"][key] for profile in profiles.values()
@@ -1355,6 +1355,22 @@ console.log(queued);''', waiter_pid)
                     require(arr_snapshot() == baseline, "serialized Configarr repair changed native identities/unmanaged state")
                 reconcile_configarr(failure=True, overrides={"SONARR_API_KEY": keys["radarr"]})
                 require(arr_snapshot() == baseline, "wrong native credential changed Arr state")
+                # An unavailable UHD server must fail the job without blocking
+                # HD repair. Bring it back and retry the same configuration.
+                hd = one(api("sonarr", "/qualityprofile"), "name", arrs["sonarr"]["profile"])
+                tier_id = one(api("sonarr", "/customformat"), "name", "WEB Tier 01")["id"]
+                one(hd["formatItems"], "format", tier_id)["score"] += 1
+                api("sonarr", "/qualityprofile/" + str(hd["id"]), "PUT", hd)
+                docker("stop", "--time", "30", containers["sonarr-4k"])
+                try:
+                    reconcile_configarr(failure=True, fetch=False)
+                    verify_arr("sonarr")
+                finally:
+                    docker("start", containers["sonarr-4k"])
+                ready(request, ports["sonarr-4k"], "/api/v3/system/status", key=keys["sonarr"])
+                reconcile_configarr(periodic=True, fetch=False)
+                verify_arr("sonarr-4k")
+                require(arr_snapshot() == baseline, "retry after 4K outage changed native identities or policy")
                 # Drift each selected profile in turn, including formats shared by
                 # all profiles. Repair must not copy scores between profiles or
                 # replace any sibling/UI-owned record.
@@ -1513,6 +1529,8 @@ server.serve_forever()
             require(seerr_api("/settings/public")["initialized"] is False and
                     partial_owner["id"] == 1 and partial_owner["jellyfinUsername"] == administrator,
                     "missing native library must leave the valid first owner claimed but Seerr uninitialized")
+            require(not seerr_api("/settings/sonarr") and not seerr_api("/settings/radarr"),
+                    "Seerr published request servers before all libraries were available")
             # One drifted library and one absent library. The isolated fixture
             # has no LDAP server; leave plugin installation to household-sign-in.
             config = json.loads(fixture["jellarrData"]["config.yml"])

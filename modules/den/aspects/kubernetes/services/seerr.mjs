@@ -110,6 +110,9 @@ async function configure() {
 
   await request('/settings/jellyfin', 'POST', jellyfinSettings);
   await request('/settings/main', 'POST', { applicationUrl: policy.seerr.applicationUrl });
+  // Test every target first. Do not publish a server for a missing library
+  // or delete a previous default while another dependency is still starting.
+  const serverChanges = [];
   for (const [kind, roles] of Object.entries(policy.arr)) {
     const path = '/settings/' + kind;
     const current = await request(path);
@@ -121,7 +124,7 @@ async function configure() {
       const existing = one(current, item => item.name === connectionName, 'Seerr connection');
       const desired = roles[role];
       if (!desired) {
-        if (existing) await request(path + '/' + existing.id, 'DELETE');
+        if (existing) serverChanges.push(() => request(path + '/' + existing.id, 'DELETE'));
         continue;
       }
       const profiles = await api(desired.url + '/api/v3', { 'X-Api-Key': secret(desired.apiSecretKey) })('/qualityprofile');
@@ -156,7 +159,7 @@ async function configure() {
       };
       delete server.id;
       await request(path + '/test', 'POST', server);
-      await request(path + (existing ? '/' + existing.id : ''), existing ? 'PUT' : 'POST', server);
+      serverChanges.push(() => request(path + (existing ? '/' + existing.id : ''), existing ? 'PUT' : 'POST', server));
     }
   }
 
@@ -229,6 +232,7 @@ async function configure() {
   }
   if (!completed) throw new Error('Jellyfin full sync exceeded deadline');
   checkLibraries((await request('/settings/jellyfin'))?.libraries, true);
+  for (const apply of serverChanges) await apply();
   await request('/settings/initialize', 'POST');
 }
 

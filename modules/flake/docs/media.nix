@@ -5,7 +5,14 @@
   ...
 }:
 let
-  media = config.den.clusters.prod-home.settings.kubernetes.services.media;
+  services = config.den.clusters.prod-home.settings.kubernetes.services;
+  inherit (services) media;
+  uhd = media.sonarr."4k";
+  uhdLibrary =
+    lib.findSingle (library: "/data/library/${library.directory}" == uhd.root)
+      (throw "Missing Jellyfin library for ${uhd.root}")
+      (throw "Ambiguous Jellyfin library for ${uhd.root}")
+      services.jellyfin.integration.libraries;
   source = builtins.fromJSON (builtins.readFile ../../../assets/media-policy/source.json);
   preferredName = source.profiles.radarr."hd-preferred".name;
   quote = value: "`${value}`";
@@ -100,9 +107,9 @@ in
 
         For a separate copy, select **Request 4K** on a show in Requests. This
         requires Seerr's 4K TV request permission. `Sonarr 4K (Homelab)` uses its
-        own `tv-4k` download category and `/data/library/tv-4k` root, which
-        Jellyfin exposes as **Shows 4K**. The ordinary Shows library stays HD.
-        All three 4K profiles require 2160p. `UHD Preferred` accepts WEB and
+        own `${uhd.category}` download category and `${uhd.root}` root, which
+        Jellyfin exposes as **${uhdLibrary.name}**. The ordinary Shows library stays HD.
+        All 4K profiles require 2160p. `${source.profiles.sonarr."uhd-preferred".name}` accepts WEB and
         upgrades to encoded Blu-ray, without remux or HD fallback. The profiles
         favor HDR, allow SDR and penalize Dolby Vision without HDR fallback.
 
@@ -609,6 +616,15 @@ in
         application state or widen permissions to bypass a refusal. Use the
         retained-state and runtime-secret guidance in [Household operations](../operations.md)
         when restoring a mount or credential; never publish secret values.
+
+        If one Arr server is down, Configarr still tries the others. The Job
+        fails so Kubernetes retries it. Both Sonarr instances use the same
+        SABnzbd API key. Categories separate downloads, not permissions.
+
+        Seerr tests all managed servers and completes the Jellyfin library
+        sync before publishing server changes. A temporary outage needs no
+        manual reset. If a library stays missing or ambiguous, check its name,
+        type and path in Jellyfin and sync `jellyfin-configuration` first.
 
         After repair, sync `media-configuration` again to rerun its PostSync Jobs.
         The Seerr helper requires healthy Jellyfin/Arr services, completed Jellyfin

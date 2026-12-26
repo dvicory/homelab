@@ -855,7 +855,7 @@
                 minutes.append(int(minute))
             assert len(set(minutes)) == len(minutes), "Periodic media Jobs must use distinct minutes"
             assert configarr is not None, "Missing media configuration"
-            assert configarr_env["STOP_ON_ERROR"] == "true"
+            assert configarr_env["STOP_ON_ERROR"] == "false"
             assert configarr_env["CONFIGARR_ENFORCE_CONFIG_VALIDATION"] == "true"
             assert configarr_env["CONFIGARR_ENFORCE_EXTERNAL_VALIDATION"] == "true"
             assert configarr["prowlarr"]["main"]["applications"]["delete_unmanaged"]["enabled"] is False
@@ -866,12 +866,17 @@
             for kind in ("radarr", "sonarr"):
                 for name, instance in configarr[kind].items():
                     formats = required_formats[kind]
-                    if name == "4k":
-                        formats = formats["uhd"]
+                    tier = formats["tiers"]["uhd" if name == "4k" else "hd"] if kind == "sonarr" else {}
+                    excluded = set(formats["excludeNativeGroups"] + tier.get("excludeNativeGroups", []))
+                    if kind == "sonarr":
+                        wanted = set(formats["default"] + tier["default"])
+                        assert wanted.isdisjoint(excluded)
+                        for group in instance["custom_formats"]:
+                            assert set(group["trash_ids"]) == wanted
                     for include in instance["include"]:
                         assert include["source"] == "TRASH"
                         assert include["trash_cfgroup_include_optional"] is False
-                        assert {item["id"] for item in include["trash_cfgroup_exclude_cfs"]} == set(formats["excludeNativeGroups"])
+                        assert {item["id"] for item in include["trash_cfgroup_exclude_cfs"]} == excluded
                     for profile in instance["quality_profiles"]:
                         assert profile["reset_unmatched_scores"]["enabled"] is False
                         assert profile["upgrade"]["min_format_score"] == 1
