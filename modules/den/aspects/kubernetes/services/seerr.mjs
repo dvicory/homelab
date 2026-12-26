@@ -219,6 +219,8 @@ async function configure() {
     }
   }
   checkLibraries(await request('/settings/jellyfin/library'), true);
+  // Seerr snapshots its 4K servers when the scan starts.
+  for (const apply of serverChanges) await apply();
   const started = checkedStatus(await request('/settings/jellyfin/sync', 'POST', { start: true }), ids);
   if (!started.running) throw new Error('Jellyfin full sync did not start');
   let completed = false;
@@ -232,7 +234,6 @@ async function configure() {
   }
   if (!completed) throw new Error('Jellyfin full sync exceeded deadline');
   checkLibraries((await request('/settings/jellyfin'))?.libraries, true);
-  for (const apply of serverChanges) await apply();
   await request('/settings/initialize', 'POST');
 }
 

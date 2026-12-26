@@ -582,10 +582,11 @@ If one Arr server is down, Configarr still tries the others. The Job
 fails so Kubernetes retries it. Both Sonarr instances use the same
 SABnzbd API key. Categories separate downloads, not permissions.
 
-Seerr tests all managed servers and completes the Jellyfin library
-sync before publishing server changes. A temporary outage needs no
-manual reset. If a library stays missing or ambiguous, check its name,
-type and path in Jellyfin and sync `jellyfin-configuration` first.
+Seerr tests all managed servers and verifies the Jellyfin library
+selections before saving server changes. The full scan then sees the
+4K server on its first run. A temporary outage needs no manual reset.
+If a library stays missing or ambiguous, check its name, type and path
+in Jellyfin and sync `jellyfin-configuration` first.
 
 After repair, sync `media-configuration` again to rerun its PostSync Jobs.
 The Seerr helper requires healthy Jellyfin/Arr services, completed Jellyfin
