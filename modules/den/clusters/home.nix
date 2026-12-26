@@ -19,6 +19,7 @@ let
     inherit auth exposure;
     hostnames = hosts key;
   };
+  dependencyTrack = cluster.settings.kubernetes.services.dependency-track;
 in
 {
   perSystem =
@@ -35,6 +36,9 @@ in
       }
       // lib.optionalAttrs (system == "x86_64-linux") {
         verify-kubernetes-api-secret = "native";
+        dependency-track-registration = "fast";
+        dependency-track-systemd = "vm";
+        qualify-dependency-track = "native";
       };
     };
 
@@ -89,7 +93,18 @@ in
         # Kanidm owns port-specific HTTPS and LDAPS admission.
         manageBackendIngress = false;
       };
-    };
+    }
+    //
+      lib.optionalAttrs
+        (
+          dependencyTrack.privateAccess
+          && dependencyTrack.databasePhase == "restore"
+          && cluster.settings.kubernetes.services.identity.phase == "normal"
+        )
+        {
+          dependency-track = route "dependency-track" "app-managed" "private";
+          dependency-track-api = route "dependency-track-api" "app-managed" "private";
+        };
     # The existing Arr instances intentionally share the host-owned media
     # namespace. Private configuration remains on each instance's own claim.
     settings.kubernetes.services.media.radarr.radarr.sharedWritablePaths = [ "/data" ];
