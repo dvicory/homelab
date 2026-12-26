@@ -492,6 +492,24 @@
                 "radarr"
                 "sonarr"
               ];
+          standardUhdRejected =
+            !(configurationWith {
+              sonarr.sonarr = {
+                qualityProfiles = [ "web-2160p" ];
+                defaultQualityProfile = "web-2160p";
+              };
+            }).success;
+          mixedTierRejected =
+            !(configurationWith {
+              sonarr.anime = {
+                role = "4k";
+                qualityProfiles = [
+                  "web-2160p"
+                  "web-1080p"
+                ];
+                defaultQualityProfile = "web-2160p";
+              };
+            }).success;
           emptyQualityProfilesRejected =
             !(configurationWith {
               radarr.radarr.qualityProfiles = [ ];
@@ -510,6 +528,10 @@
           noSharingRejected = !mediaNoSharing.success;
           stateCollisionRejected = !mediaStateCollision.success;
           secretCollisionRejected = !mediaSecretCollision.success;
+          unselectedSecretCollisionRejected =
+            !(mediaWith {
+              sonarr.anime.apiSecretKey = "SONARR_HD_API_KEY";
+            }).success;
           fixedSecretCollisionRejected = !mediaFixedSecretCollision.success;
           providerSecretCollisionRejected = !mediaProviderSecretCollision.success;
           categoryCollisionRejected = !mediaCategoryCollision.success;
@@ -583,12 +605,15 @@
             assert fixture["noStandardRejected"]
             assert fixture["ambiguousStandardRejected"]
             assert fixture["unsupportedFourKRejected"]
+            assert fixture["standardUhdRejected"]
+            assert fixture["mixedTierRejected"]
             assert fixture["emptyQualityProfilesRejected"]
             assert fixture["duplicateQualityProfilesRejected"]
             assert fixture["missingDefaultProfileRejected"]
             assert fixture["noSharingRejected"]
             assert fixture["stateCollisionRejected"]
             assert fixture["secretCollisionRejected"]
+            assert fixture["unselectedSecretCollisionRejected"]
             assert fixture["fixedSecretCollisionRejected"]
             assert fixture["providerSecretCollisionRejected"]
             assert fixture["categoryCollisionRejected"]
@@ -600,22 +625,24 @@
             assert fixture["appManagedRouteRejected"]
             assert fixture["extraAppManagedRouteRejected"]
             assert fixture["extraAdminGatewayRouteAccepted"]
+            assert storage["mediaInstances"] == {"radarr": ["radarr"], "sonarr": ["4k", "sonarr"]}
+            assert storage["retainedPaths"]["sonarr-4k"]["guestPath"] != storage["retainedPaths"]["sonarr"]["guestPath"]
 
             # Browser sign-in to Arr, Prowlarr and SABnzbd is the Gateway's
             # Kanidm sign-in only: each app sits behind an admin route and
             # asks for no login of its own. The API keys stay.
             routes = {r["metadata"]["name"]: r for r in resources if r["kind"] == "HTTPRoute"}
             policies = {p["spec"]["targetRefs"][0]["name"] for p in resources if p["kind"] == "SecurityPolicy"}
-            for app, port in (("radarr", 7878), ("sonarr", 8989), ("prowlarr", 9696), ("sabnzbd", 8080)):
+            for app, port in (("radarr", 7878), ("sonarr", 8989), ("sonarr-4k", 8989), ("prowlarr", 9696), ("sabnzbd", 8080)):
                 backend, = routes[app]["spec"]["rules"][0]["backendRefs"]
                 assert (backend["namespace"], backend["name"], int(backend["port"])) == ("media", app, port), app
                 assert app in policies, app
-            for app in ("radarr", "sonarr", "prowlarr"):
+            for app in ("radarr", "sonarr", "sonarr-4k", "prowlarr"):
                 env = {
                     item["name"]: item
                     for item in find("Deployment", app)["spec"]["template"]["spec"]["containers"][0]["env"]
                 }
-                prefix = app.upper()
+                prefix = app.split("-")[0].upper()
                 assert env[prefix + "__AUTH__METHOD"]["value"] == "External", app
                 assert env[prefix + "__AUTH__REQUIRED"]["value"] == "Enabled", app
                 assert env[prefix + "__AUTH__APIKEY"]["valueFrom"]["secretKeyRef"]["key"] == prefix + "_API_KEY", app
@@ -664,7 +691,7 @@
 
             # Native media-acquisition-mounts covers the /data hostPath and mounts;
             # the media group membership is not covered natively.
-            for name in ("radarr", "sonarr", "sabnzbd"):
+            for name in ("radarr", "sonarr", "sonarr-4k", "sabnzbd"):
                 pod = find("Deployment", name)["spec"]["template"]["spec"]
                 assert media_gid in pod["securityContext"]["supplementalGroups"], name
 
@@ -761,6 +788,8 @@
                 managed = first["servers"]["fixture"]
                 category = first["categories"]["movies"]
                 assert category["dir"] == "movies"
+                assert first["categories"]["tv-4k"]["dir"] == "tv-4k"
+                assert (data_path / "library/tv-4k").is_dir()
                 assert category["pp"] == "3"
                 assert category["custom_category"] == "keep-category"
                 assert first["misc"]["custom_misc"] == "keep-misc"
@@ -835,11 +864,14 @@
                     assert len(instance["root_folders"]) == 1
             required_formats = json.loads((policy_dir / "required-formats.json").read_text())
             for kind in ("radarr", "sonarr"):
-                for instance in configarr[kind].values():
+                for name, instance in configarr[kind].items():
+                    formats = required_formats[kind]
+                    if name == "4k":
+                        formats = formats["uhd"]
                     for include in instance["include"]:
                         assert include["source"] == "TRASH"
                         assert include["trash_cfgroup_include_optional"] is False
-                        assert {item["id"] for item in include["trash_cfgroup_exclude_cfs"]} == set(required_formats[kind]["excludeNativeGroups"])
+                        assert {item["id"] for item in include["trash_cfgroup_exclude_cfs"]} == set(formats["excludeNativeGroups"])
                     for profile in instance["quality_profiles"]:
                         assert profile["reset_unmatched_scores"]["enabled"] is False
                         assert profile["upgrade"]["min_format_score"] == 1
@@ -959,8 +991,34 @@
                 if item["kind"] in ("Deployment", "StatefulSet") and item["metadata"].get("namespace") == "media":
                     name = item["metadata"]["name"]
                     assert selects(app_labels(name), item["spec"]["template"]["metadata"]["labels"]), name
-            calls = declared_calls(find("ConfigMap", "media-configuration")["data"])
-            loginless = {"radarr", "sonarr", "prowlarr", "sabnzbd"}
+            configuration = find("ConfigMap", "media-configuration")["data"]
+            requests = json.loads(configuration["seerr.json"])
+            assert set(requests["arr"]["radarr"]) == {"standard"}
+            shows = requests["arr"]["sonarr"]
+            assert set(shows) == {"standard", "4k"}
+            assert {"name": "Shows 4K", "collectionType": "tvshows"} in requests["jellyfin"]["libraries"]
+            for role, service, folder, default in (
+                ("standard", "sonarr", "tv", "HD Preferred"),
+                ("4k", "sonarr-4k", "tv-4k", "UHD Preferred"),
+            ):
+                server = shows[role]
+                client = configarr["sonarr"][server["name"]]
+                assert endpoint(server["url"]) == (service, 8989)
+                assert client["base_url"] == server["url"]
+                assert client["api_key"] == server["apiSecretKey"] == "SONARR_API_KEY"
+                assert client["root_folders"] == [server["root"]] == ["/data/library/" + folder]
+                assert client["download_clients"]["data"][0]["fields"]["tv_category"] == folder
+                assert server["profile"] == default
+            uhd = configarr["sonarr"]["4k"]
+            menu = {profile["name"]: profile for profile in uhd["quality_profiles"]}
+            assert set(menu) == {"UHD Preferred", "WEB-2160p", "Remux + WEB 2160p"}
+            assert menu["UHD Preferred"]["upgrade"]["until_quality"] == "Bluray-2160p"
+            assert menu["UHD Preferred"]["qualities"] == [
+                {"name": "Bluray-2160p"},
+                {"name": "WEB 2160p", "qualities": ["WEBRip-2160p", "WEBDL-2160p"]},
+            ]
+            calls = declared_calls(configuration)
+            loginless = {"radarr", "sonarr", "sonarr-4k", "prowlarr", "sabnzbd"}
             assert {server for _, server, _ in calls} == loginless, calls
             media_policies = [r for r in resources if r["kind"] == "NetworkPolicy" and r["metadata"]["namespace"] == "media"]
             routed = {

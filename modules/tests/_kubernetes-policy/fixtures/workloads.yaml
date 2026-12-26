@@ -31,6 +31,7 @@ positive:
     apps/v1/Deployment/media/radarr: [pod-secret-readable, pod-pvc-no-fsgroup, media-acquisition-mounts]
     apps/v1/Deployment/media/sabnzbd: [pod-secret-readable, pod-pvc-no-fsgroup, media-acquisition-mounts, media-acquisition-identity]
     apps/v1/Deployment/media/sonarr: [pod-secret-readable, pod-pvc-no-fsgroup, media-acquisition-mounts]
+    apps/v1/Deployment/media/sonarr-4k: [pod-secret-readable, pod-pvc-no-fsgroup, media-acquisition-mounts]
     apps/v1/Deployment/monitoring/alertmanager: [pod-secret-readable, pod-pvc-no-fsgroup]
     apps/v1/Deployment/monitoring/blackbox: [pod-secret-readable, pod-pvc-no-fsgroup]
     apps/v1/Deployment/monitoring/kube-state-metrics: [pod-secret-readable, pod-pvc-no-fsgroup]
@@ -63,6 +64,7 @@ positive:
     v1/PersistentVolume//media-seerr: [media-private-storage]
     v1/PersistentVolume//media-seerr-configuration: [media-private-storage]
     v1/PersistentVolume//media-sonarr: [media-private-storage]
+    v1/PersistentVolume//media-sonarr-4k: [media-private-storage]
     v1/PersistentVolume//monitoring-metrics: [media-private-storage]
     v1/PersistentVolumeClaim/jellyfin/jellyfin-config: [jellyfin-retained-storage]
     v1/Service/jellyfin/jellyfin: [jellyfin-service-route]
@@ -950,21 +952,14 @@ scenarios:
 - name: media-job-seerr-state-ready-phase
   base: batch/v1/Job/media/media-config-seerr
   mutate: '.spec.template.spec.containers[0].volumeMounts += [{"mountPath": "/seerr-state", "name": "seerr-state",
-    "readOnly": true}] | del(.spec.template.spec.volumes[2].projected) | .spec.template.spec.volumes[2].name = "seerr-state"
-    | .spec.template.spec.volumes[2].persistentVolumeClaim = {"claimName": "media-seerr"} | .spec.template.spec.volumes
-    += [{"name": "secrets", "projected": {"defaultMode": 292, "sources": [{"secret": {"items": [{"key": "RADARR_API_KEY",
-    "path": "RADARR_API_KEY"}, {"key": "SONARR_API_KEY", "path": "SONARR_API_KEY"}, {"key": "SEERR_API_KEY", "path":
-    "SEERR_API_KEY"}], "name": "media-runtime"}}]}}]'
+    "readOnly": true}] | .spec.template.spec.volumes += [{"name": "seerr-state", "persistentVolumeClaim": {"claimName": "media-seerr"}}]'
   fail: [media-configuration-state]
 - name: media-cronjob-seerr-state-initial-phase
   variant: normal-initial-trustedEdges
   base: batch/v1/CronJob/media/media-config-seerr
   mutate: '.spec.jobTemplate.spec.template.spec.containers[0].volumeMounts += [{"mountPath": "/seerr-state", "name":
-    "seerr-state", "readOnly": true}] | del(.spec.jobTemplate.spec.template.spec.volumes[2].projected) | .spec.jobTemplate.spec.template.spec.volumes[2].name
-    = "seerr-state" | .spec.jobTemplate.spec.template.spec.volumes[2].persistentVolumeClaim = {"claimName": "media-seerr"}
-    | .spec.jobTemplate.spec.template.spec.volumes += [{"name": "secrets", "projected": {"defaultMode": 292, "sources":
-    [{"secret": {"items": [{"key": "RADARR_API_KEY", "path": "RADARR_API_KEY"}, {"key": "SONARR_API_KEY", "path":
-    "SONARR_API_KEY"}, {"key": "SEERR_API_KEY", "path": "SEERR_API_KEY"}], "name": "media-runtime"}}]}}]'
+    "seerr-state", "readOnly": true}] | .spec.jobTemplate.spec.template.spec.volumes += [{"name": "seerr-state",
+    "persistentVolumeClaim": {"claimName": "media-seerr"}}]'
   fail: [media-configuration-state]
 - name: media-job-seerr-ready-bootstrap-service-account
   base: batch/v1/Job/media/media-config-seerr
@@ -977,12 +972,9 @@ scenarios:
 - name: media-job-seerr-ready-token-projection
   base: batch/v1/Job/media/media-config-seerr
   mutate: '.spec.template.spec.containers[0].volumeMounts += [{"mountPath": "/var/run/secrets/kubernetes.io/serviceaccount",
-    "name": "kubernetes-api", "readOnly": true}] | .spec.template.spec.volumes[2].name = "kubernetes-api" | .spec.template.spec.volumes[2].projected.sources
-    = [{"serviceAccountToken": {"expirationSeconds": 600, "path": "token"}}, {"configMap": {"items": [{"key": "ca.crt",
-    "path": "ca.crt"}], "name": "kube-root-ca.crt"}}] | .spec.template.spec.volumes += [{"name": "secrets", "projected":
-    {"defaultMode": 292, "sources": [{"secret": {"items": [{"key": "RADARR_API_KEY", "path": "RADARR_API_KEY"},
-    {"key": "SONARR_API_KEY", "path": "SONARR_API_KEY"}, {"key": "SEERR_API_KEY", "path": "SEERR_API_KEY"}], "name":
-    "media-runtime"}}]}}]'
+    "name": "kubernetes-api", "readOnly": true}] | .spec.template.spec.volumes += [{"name": "kubernetes-api",
+    "projected": {"sources": [{"serviceAccountToken": {"expirationSeconds": 600, "path": "token"}}, {"configMap":
+    {"items": [{"key": "ca.crt", "path": "ca.crt"}], "name": "kube-root-ca.crt"}}]}}]'
   fail: [media-configuration-state]
 - name: media-job-seerr-extra-container
   base: batch/v1/Job/media/media-config-seerr
@@ -1031,12 +1023,8 @@ scenarios:
 - name: media-cronjob-seerr-state-writable
   base: batch/v1/CronJob/media/media-config-seerr
   mutate: '.spec.jobTemplate.spec.template.spec.containers[0].volumeMounts += [{"mountPath": "/seerr-state", "name":
-    "seerr-state", "readOnly": false}] | .spec.jobTemplate.spec.template.spec.volumes = [{"configMap": {"name":
-    "media-configuration"}, "name": "configuration"}, {"name": "seerr-state", "persistentVolumeClaim": {"claimName":
-    "media-seerr"}}, {"name": "coordination", "persistentVolumeClaim": {"claimName": "media-seerr-configuration"}},
-    {"name": "secrets", "projected": {"defaultMode": 292, "sources": [{"secret": {"items": [{"key": "RADARR_API_KEY",
-    "path": "RADARR_API_KEY"}, {"key": "SONARR_API_KEY", "path": "SONARR_API_KEY"}, {"key": "SEERR_API_KEY", "path":
-    "SEERR_API_KEY"}], "name": "media-runtime"}}]}}]'
+    "seerr-state", "readOnly": false}] | .spec.jobTemplate.spec.template.spec.volumes += [{"name": "seerr-state",
+    "persistentVolumeClaim": {"claimName": "media-seerr"}}]'
   fail: [media-configuration-state]
 - name: media-cronjob-configarr-private-pvc
   base: batch/v1/CronJob/media/media-configarr

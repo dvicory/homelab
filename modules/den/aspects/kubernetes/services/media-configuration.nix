@@ -50,7 +50,7 @@
       localPolicy =
         name: builtins.fromJSON (builtins.readFile (inputs.self + "/assets/media-policy/${name}.json"));
       requiredFormats = localPolicy "required-formats";
-      preferredProfile = localPolicy "hd-preferred";
+      preferredProfiles = lib.genAttrs [ "hd-preferred" "uhd-preferred" ] localPolicy;
       profileData = kind: key: policySource.profiles.${kind}.${key};
       routePrefix =
         route:
@@ -123,9 +123,6 @@
         let
           fact = services.${kind}.${instanceName};
         in
-        assert lib.assertMsg (
-          cfg.role != "4k"
-        ) "Homelab-managed HD quality profiles cannot serve Seerr's 4k role (${kind}/${instanceName}).";
         {
           url = endpoint fact;
           externalUrl = fact.externalUrl;
@@ -154,11 +151,18 @@
                 ;
             };
             categoryField = if kind == "radarr" then "movie_category" else "tv_category";
+            formats = requiredFormats.${kind};
+            tier = if cfg.role == "4k" then formats.uhd else formats;
+            scores =
+              if cfg.role == "4k" then
+                lib.subtractLists tier.excludeNativeGroups (formats.default ++ tier.default)
+              else
+                formats.default;
             customFormats = lib.concatMap (
               key:
               [
                 {
-                  trash_ids = requiredFormats.${kind}.default;
+                  trash_ids = scores;
                   assign_scores_to = [
                     {
                       name = (profileData kind key).name;
@@ -167,10 +171,10 @@
                   ];
                 }
               ]
-              ++ lib.optional (requiredFormats.${kind}.zero != [ ]) {
+              ++ lib.optional (formats.zero != [ ]) {
                 # The guide explicitly scores these at zero, but their CF JSON
                 # omits a default. An undefined score would preserve drift.
-                trash_ids = requiredFormats.${kind}.zero;
+                trash_ids = formats.zero;
                 assign_scores_to = [
                   {
                     name = (profileData kind key).name;
@@ -183,8 +187,8 @@
               template = (profileData kind key).id;
               source = "TRASH";
               trash_cfgroup_include_optional = false;
-              # Native required groups otherwise add audio/UHD/extra services.
-              trash_cfgroup_exclude_cfs = map (id: { inherit id; }) requiredFormats.${kind}.excludeNativeGroups;
+              # Exclude the other tier's streaming boost and unwanted native formats.
+              trash_cfgroup_exclude_cfs = map (id: { inherit id; }) tier.excludeNativeGroups;
             }) cfg.qualityProfiles;
             profiles = map (
               key:
@@ -194,7 +198,7 @@
                 reset_unmatched_scores.enabled = false;
                 upgrade.min_format_score = 1;
               }
-              // lib.optionalAttrs (key == "hd-preferred") preferredProfile
+              // (preferredProfiles.${key} or { })
             ) cfg.qualityProfiles;
             renames = lib.concatMap (
               key:

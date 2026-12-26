@@ -5,7 +5,8 @@
 
 Open Radarr, Sonarr, Prowlarr and SABnzbd from their Kanidm tiles. The
 Gateway requires membership in `homelab-admin`; the applications themselves
-have no browser login. Their APIs still require their own API keys.
+have no browser login. Their APIs require keys. Both Sonarr instances share
+`SONARR_API_KEY`: anyone with that key can manage both libraries.
 Open Seerr at the requests route listed in
 [Household operations](../operations.md#declared-routes), and use its native
 Jellyfin sign-in rather than Gateway OIDC.
@@ -58,12 +59,20 @@ The current managed menus and defaults are:
 | App | Instance | Profiles in the UI | New Seerr request default |
 | --- | --- | --- | --- |
 | `radarr` | `radarr` | `HD Preferred`, `WEB 1080p`, `Remux + WEB 1080p` | `HD Preferred` |
+| `sonarr` | `4k` | `UHD Preferred`, `WEB-2160p`, `Remux + WEB 2160p` | `UHD Preferred` |
 | `sonarr` | `sonarr` | `HD Preferred`, `WEB-1080p`, `Remux + WEB 1080p` | `HD Preferred` |
 
 Choose the mixed-source `HD Preferred` profile for ordinary requests.
 The WEB-only choice deliberately excludes Blu-ray, HDTV and SD fallback.
-Choose the HD remux profile only when its larger releases are wanted; it is
-not the default. None of these profiles allows 2160p.
+Choose remux only when you want larger disc-quality releases.
+
+For a separate copy, select **Request 4K** on a show in Requests. This
+requires Seerr's 4K TV request permission. `Sonarr 4K (Homelab)` uses its
+own `tv-4k` download category and `/data/library/tv-4k` root, which
+Jellyfin exposes as **Shows 4K**. The ordinary Shows library stays HD.
+All three 4K profiles require 2160p. `UHD Preferred` accepts WEB and
+upgrades to encoded Blu-ray, without remux or HD fallback. The profiles
+favor HDR, allow SDR and penalize Dolby Vision without HDR fallback.
 
 Defaults apply to **new Seerr requests**. They do not reassign existing
 movies or series: change an existing title's profile explicitly in Arr if
@@ -86,8 +95,9 @@ checkbox unchanged when the quality names and order still match.
 ## Update managed policy
 
 Edit the immutable source pins and profile selection in
-[`source.json`](../../assets/media-policy/source.json), the shared quality
-ladder in [`hd-preferred.json`](../../assets/media-policy/hd-preferred.json),
+[`source.json`](../../assets/media-policy/source.json), the quality ladders in
+[`hd-preferred.json`](../../assets/media-policy/hd-preferred.json) and
+[`uhd-preferred.json`](../../assets/media-policy/uhd-preferred.json),
 and per-app scores/exclusions in
 [`required-formats.json`](../../assets/media-policy/required-formats.json).
 
@@ -131,7 +141,7 @@ Replace the affected **Pods**, then reconcile the dependent connections:
 
 | Changed value | Consumer replacement | Dependent reconciliation |
 | --- | --- | --- |
-| Arr instance API key | That instance's Deployment | Native Prowlarr application-key update below and Seerr's managed Arr server |
+| Arr API key | All Deployments using it (both Sonarr instances for `SONARR_API_KEY`) | Update each affected Prowlarr application and Seerr server |
 | `SABNZBD_API_KEY` or Usenet credentials | `deployment/sabnzbd` (reruns `config`) | Configarr's `SABnzbd (Homelab)` clients in every Arr instance |
 | `PROWLARR_API_KEY` | `deployment/prowlarr` | Configarr |
 | `SEERR_API_KEY` | `statefulset/seerr` | Seerr helper |
@@ -574,8 +584,8 @@ configuration and successful Configarr reconciliation. `Run Configarr
 before Seerr` means its declared profile does not exist yet.
 
 Managed connection records end in `(Homelab)`: `SABnzbd (Homelab)` in Arr,
-and `Radarr (Homelab)` / `Sonarr (Homelab)` in Seerr. Do not rename or edit
-these records by hand; reconciliation owns them. Other clients and servers
+and `Radarr (Homelab)`, `Sonarr (Homelab)` and `Sonarr 4K (Homelab)` in
+Seerr. Do not rename or edit these records by hand. Other clients and servers
 are left alone, although Seerr clears another server's default flag when
 selecting the managed default for that tier.
 

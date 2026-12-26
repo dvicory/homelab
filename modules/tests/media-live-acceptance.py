@@ -486,12 +486,13 @@ def verify_profile(api, desired, formats):
     return profile["id"], identities
 
 
-def verify_hd_menu(api, app):
+def verify_quality_menu(api, app):
     profiles = api("/qualityprofile")
+    uhd = app == "sonarr-4k"
     menu = {
-        "preferred": one(profiles, "name", "HD Preferred"),
-        "web": one(profiles, "name", "WEB 1080p" if app == "radarr" else "WEB-1080p"),
-        "remux": one(profiles, "name", "Remux + WEB 1080p"),
+        "preferred": one(profiles, "name", "UHD Preferred" if uhd else "HD Preferred"),
+        "web": one(profiles, "name", "WEB-2160p" if uhd else "WEB 1080p" if app == "radarr" else "WEB-1080p"),
+        "remux": one(profiles, "name", "Remux + WEB 2160p" if uhd else "Remux + WEB 1080p"),
     }
     remux = "Remux-1080p" if app == "radarr" else "Bluray-1080p Remux"
     cases = [
@@ -515,6 +516,14 @@ def verify_hd_menu(api, app):
          "Remux-2160p" if app == "radarr" else "Bluray-2160p Remux", set()),
         ("2160p.HDTV.H.265", "HDTV-2160p", set()),
     ]
+    if uhd:
+        roles = {
+            "WEBDL-2160p": {"preferred", "web", "remux"},
+            "WEBRip-2160p": {"preferred", "web", "remux"},
+            "Bluray-2160p": {"preferred"},
+            "Bluray-2160p Remux": {"remux"},
+        }
+        cases = [(suffix, quality, roles.get(quality, set())) for suffix, quality, _ in cases]
     for role, profile in menu.items():
         allowed = {leaf["quality"]["name"]
                    for item in profile["items"] if item["allowed"]
@@ -531,6 +540,9 @@ def verify_hd_menu(api, app):
         {"Bluray-720p", "WEBDL-720p", "WEBRip-720p", "HDTV-720p"},
         {"Bluray-1080p", "WEBDL-1080p", "WEBRip-1080p", "HDTV-1080p"},
     )
+    if uhd:
+        bands = ({"WEBRip-2160p", "WEBDL-2160p"}, {"Bluray-2160p"})
+        require(positions["WEBRip-2160p"] == positions["WEBDL-2160p"], "UHD Preferred split the WEB group")
     for lower, higher in zip(bands, bands[1:]):
         require(max(positions[name] for name in lower) < min(positions[name] for name in higher),
                 app + " native preferred-quality priority bands differ")
@@ -538,7 +550,7 @@ def verify_hd_menu(api, app):
                   if item.get("id", item.get("quality", {}).get("id")) == preferred["cutoff"])
     cutoff_members = {leaf["quality"]["name"] for leaf in (cutoff.get("items") or [cutoff])}
     require(preferred["upgradeAllowed"] and cutoff_members <= bands[-1] and cutoff["allowed"],
-            app + " native preferred upgrade target is not enabled 1080p")
+            app + " native preferred upgrade target is not in the highest enabled band")
     for suffix, quality, wanted in cases:
         title = ("Fixture.Movie.2024." if app == "radarr" else "Fixture.Series.S01E01.") + suffix + "-Fixture"
         parsed = api("/parse?" + urlencode({"title": title}))
@@ -556,7 +568,11 @@ def verify_hd_menu(api, app):
 
 def verify_format_policy(api, app, profile_names):
     formats = api("/customformat")
+    uhd = app == "sonarr-4k"
     unwanted = {name: one(formats, "name", name)["id"] for name in ("x265 (HD)", "AV1")}
+    if app != "radarr":
+        excluded = "HD Streaming Boost" if uhd else "UHD Streaming Boost"
+        require(not any(item["name"] == excluded for item in formats), app + " includes " + excluded)
     profiles = api("/qualityprofile")
     for profile in profiles:
         if profile["name"] in profile_names:
@@ -568,7 +584,9 @@ def verify_format_policy(api, app, profile_names):
             scores = {
                 "WEB Tier 01": 1700,
                 "AMZN": 0 if app == "radarr" else 75,
-                "Remux Tier 01": (1950 if app == "radarr" else 1900) if profile["name"] == "Remux + WEB 1080p" else 0,
+                "Remux Tier 01": (1950 if app == "radarr" else 1900) if profile["name"].startswith("Remux + WEB ") else 0,
+                **({"UHD Streaming Boost": 75, "HDR": 500, "DV (w/o HDR fallback)": -10000} if uhd else {}),
+                **({"HD Streaming Boost": 75} if app == "sonarr" else {}),
                 **({"HD Bluray Tier 01": 1800 if profile["name"] == "HD Preferred" else 0} if app == "radarr" else {}),
             }
             for name, score in scores.items():
@@ -589,7 +607,7 @@ def verify_format_policy(api, app, profile_names):
         actual = {item["name"]: item["id"] for item in parsed["customFormats"] if item["name"] in unwanted}
         require(actual == {name: unwanted[name] for name in matches},
                 app + " native custom-format matching failed a codec counterfactual")
-        if suffix.startswith("480p."):
+        if not uhd and suffix.startswith("480p."):
             preferred = one(profiles, "name", "HD Preferred")
             scores = {item["format"]: item["score"] for item in preferred["formatItems"]}
             # Compose native matched IDs with persisted profile scores, not
@@ -681,7 +699,14 @@ def main():
     periodic_job = manifest("media-configuration", "CronJob-media-config-seerr.yaml")["spec"]["jobTemplate"]["spec"]
     periodic_pod = periodic_job["template"]["spec"]
     periodic_configure = one(periodic_pod["containers"], "name", "configure")
-    pods = {app: pod(app, f"Deployment-{app}.yaml") for app in ("radarr", "sonarr", "prowlarr", "sabnzbd")}
+    arrs = {
+        "radarr": policy["arr"]["radarr"]["standard"],
+        "sonarr": policy["arr"]["sonarr"]["standard"],
+        "sonarr-4k": policy["arr"]["sonarr"]["4k"],
+    }
+    require(arrs["sonarr-4k"]["root"] == "/data/library/tv-4k" and arrs["sonarr-4k"]["category"] == "tv-4k",
+            "4K Sonarr does not have its own root and download category")
+    pods = {app: pod(app, f"Deployment-{app}.yaml") for app in (*arrs, "prowlarr", "sabnzbd")}
     pods["jellyfin"] = fixture["jellyfinPod"]
     pods["seerr"] = pod("seerr", "StatefulSet-seerr.yaml")
     apps = {app: one(value["containers"], "name", "jellyfin" if app == "jellyfin" else "main") for app, value in pods.items()}
@@ -706,7 +731,7 @@ def main():
         security = {**pods[app].get("securityContext", {}), **container.get("securityContext", {})}
         identities[app] = (int(security.get("runAsUser", declared.get("PUID", 0))), int(security.get("runAsGroup", declared.get("PGID", 0))), security.get("supplementalGroups", []))
     media_gid, = identities["radarr"][2]
-    for app in ("sonarr", "sabnzbd"):
+    for app in ("sonarr", "sonarr-4k", "sabnzbd"):
         require(identities[app][2] == [media_gid], "shared media group declarations differ")
     policy_source = json.loads((ROOT / "assets/media-policy/source.json").read_text())
     required_formats = json.loads((ROOT / "assets/media-policy/required-formats.json").read_text())
@@ -717,13 +742,19 @@ def main():
     previous_template_revision = "86bed2fded1acbe364e165c1d7d60be0d5473e63"
     previous_cache_root = cache_root.replace(policy_source["templateRevision"], previous_template_revision)
     libraries = json.loads(fixture["jellarrData"]["config.yml"])["library"]["virtualFolders"]
+    shows_4k = one(libraries, "name", "Shows 4K")
+    require(shows_4k["collectionType"] == "tvshows" and
+            [item["path"] for item in shows_4k["libraryOptions"]["pathInfos"]] == ["/media/tv-4k"],
+            "4K Shows does not have its own Jellyfin TV library")
     keys = {app: secrets.token_hex(32) for app in ("radarr", "sonarr", "prowlarr", "seerr")}
     sab_init = one(pods["sabnzbd"]["initContainers"], "name", "config")
     runtime = {app.upper() + "_API_KEY": value for app, value in keys.items()}
+    keys["sonarr-4k"] = keys["sonarr"]
+    seerr_keys = ("SEERR_API_KEY", "RADARR_API_KEY", "SONARR_API_KEY")
     runtime["SABNZBD_API_KEY"] = secrets.token_hex(32)
     # Each admin app sits behind its Gateway route; its own login is off.
     gateway_hosts = {}
-    for app in ("radarr", "sonarr", "prowlarr", "sabnzbd"):
+    for app in (*arrs, "prowlarr", "sabnzbd"):
         route = manifest("identity-gateway", f"HTTPRoute-{app}.yaml")["spec"]
         backend, = route["rules"][0]["backendRefs"]
         require((backend["namespace"], backend["name"]) == ("media", app), f"{app} route does not reach the {app} Service")
@@ -807,7 +838,7 @@ def main():
                 return {"Host": gateway_hosts[app], "X-Forwarded-For": "203.0.113.7", "X-Forwarded-Proto": "https"}
             setup = {
                 "identities": identities, "media_gid": media_gid,
-                "directories": [policy["arr"][app]["standard"]["root"].removeprefix("/data/") for app in ("radarr", "sonarr")]
+                "directories": [desired["root"].removeprefix("/data/") for desired in arrs.values()]
             }
             docker("exec", keeper, "/lsiopy/bin/python", "-c", '''import json, os, sys
 from pathlib import Path
@@ -847,7 +878,7 @@ for name in ['seerr-drift-inputs', 'seerr-failure-secrets']:
                 options = [*mount(state or app, "/app/config" if app == "seerr" else "/config"), "--network-alias", hostname]
                 if app in catalog_options:
                     options += catalog_options[app]
-                if app in ("radarr", "sonarr", "sabnzbd"):
+                if app in arrs or app == "sabnzbd":
                     options += mount("data", "/data")
                 if app == "jellyfin":
                     options += mount("data/library", "/media", True)
@@ -874,10 +905,10 @@ for name in ['seerr-drift-inputs', 'seerr-failure-secrets']:
             def api(app, path, method="GET", body=None, key=None):
                 return request(ports[app], f"/api/v{1 if app == 'prowlarr' else 3}" + path, key=keys[app] if key is None else key, method=method, body=body)
 
-            for app, port in (("radarr", 7878), ("sonarr", 8989), ("prowlarr", 9696)):
+            for app, port in (("radarr", 7878), ("sonarr", 8989), ("sonarr-4k", 8989), ("prowlarr", 9696)):
                 start(app, port)
                 ready(request, ports[app], f"/api/v{1 if app == 'prowlarr' else 3}/system/status", key=keys[app])
-                denied(lambda app=app: api(app, "/system/status", key=keys["sonarr" if app != "sonarr" else "radarr"]))
+                denied(lambda app=app: api(app, "/system/status", key=keys["radarr" if app.startswith("sonarr") else "sonarr"]))
                 # Browser sign-in is the Gateway's alone. A request shaped like
                 # one the Gateway forwards gets the app shell, not /login, and
                 # the browser receives the API key; the API itself still
@@ -897,12 +928,12 @@ for name in ['seerr-drift-inputs', 'seerr-failure-secrets']:
                 "fields": [{"name": "prowlarrUrl", "value": "http://prowlarr.media.svc:9696"}, {"name": "baseUrl", "value": policy["arr"]["radarr"]["standard"]["url"]}, {"name": "apiKey", "value": keys["radarr"]}],
             })
             unmanaged_profiles, unmanaged_formats = {}, {}
-            for app in ("radarr", "sonarr"):
+            for app in arrs:
                 call = lambda path, method="GET", body=None, app=app: api(app, path, method, body)
                 # Native root admission probes daemon access to the real Linux volume.
                 denied(lambda: call("/rootfolder", "POST", {"path": "/data/private"}), statuses=(400,))
                 try:
-                    call("/rootfolder", "POST", {"path": policy["arr"][app]["standard"]["root"]})
+                    call("/rootfolder", "POST", {"path": arrs[app]["root"]})
                 except HTTPError as error:
                     daemon_identity(docker, containers[app], "Radarr" if app == "radarr" else "Sonarr", identities[app])
                     raise AssertionError(f"{app} daemon cannot admit declared Linux media root: HTTP {error.code}") from None
@@ -931,8 +962,8 @@ for name in ['seerr-drift-inputs', 'seerr-failure-secrets']:
             sab_config = request(ports["sabnzbd"], sab_query)["config"]
             require(sab_config["misc"]["download_dir"] == "/data/downloads/usenet/incomplete" and sab_config["misc"]["complete_dir"] == "/data/downloads/usenet/complete", "SAB native data paths differ")
             completed_downloads = {}
-            for app in ("radarr", "sonarr"):
-                category = policy["arr"][app]["standard"]["category"]
+            for app in arrs:
+                category = arrs[app]["category"]
                 actual_dir = one(sab_config["categories"], "name", category)["dir"]
                 require(actual_dir == category, f"SAB category {category!r}: native directory {actual_dir!r}, expected {category!r}")
                 # Exercise SAB's real directory/post-processing code as its daemon user.
@@ -1003,7 +1034,7 @@ with open('/fixture/coordination/' + sys.argv[1] + '.lock', 'r') as lock:
                            environment=environment, failure=failure, detached=detached)
 
             def verify_arr(app):
-                desired = policy["arr"][app]["standard"]
+                desired = arrs[app]
                 call = lambda path: api(app, path)
                 require([item["path"] for item in call("/rootfolder")] == [desired["root"]], "native managed root folders differ")
                 require({item["name"] for item in call("/customformat")} ==
@@ -1011,7 +1042,7 @@ with open('/fixture/coordination/' + sys.argv[1] + '.lock', 'r') as lock:
                         "native CF groups added or removed an unapproved format")
                 for profile in expected_profiles[app].values():
                     verify_profile(call, profile, expected_formats[app])
-                verify_hd_menu(call, app)
+                verify_quality_menu(call, app)
                 verify_format_policy(call, app, expected_profiles[app])
                 unmanaged = call("/qualityprofile/" + str(unmanaged_profiles[app]["id"]))
                 require({key: value for key, value in unmanaged.items() if key != "formatItems"} == {key: value for key, value in unmanaged_profiles[app].items() if key != "formatItems"}, "unmanaged quality profile changed")
@@ -1036,10 +1067,9 @@ with open('/fixture/coordination/' + sys.argv[1] + '.lock', 'r') as lock:
             def verify_prowlarr():
                 current = api("prowlarr", "/applications")
                 require(one(current, "name", "UI-owned Radarr") == unmanaged_application, "unmanaged Prowlarr application changed")
-                for app in ("radarr", "sonarr"):
-                    desired = policy["arr"][app]["standard"]
-                    application = one(current, "name", "homelab-" + desired["name"])
-                    require(application["implementation"].lower() == app and application["syncLevel"] == "fullSync", "Prowlarr native application/sync mapping differs")
+                for app, desired in arrs.items():
+                    application = one(current, "name", "homelab-" + app)
+                    require(application["implementation"].lower() == app.partition("-")[0] and application["syncLevel"] == "fullSync", "Prowlarr native application/sync mapping differs")
                     values = fields(application)
                     require(values["baseUrl"] == desired["url"] and values["prowlarrUrl"] == "http://prowlarr.media.svc:9696", "Prowlarr native endpoint mapping differs")
                     api("prowlarr", "/applications/test", "POST", application)
@@ -1048,7 +1078,7 @@ with open('/fixture/coordination/' + sys.argv[1] + '.lock', 'r') as lock:
                     denied(lambda: api("prowlarr", "/applications/test", "POST", wrong_application), statuses=(400,))
 
             def arr_snapshot():
-                snapshot = {app: {path: [{key: value for key, value in item.items() if key != "freeSpace"} for item in api(app, path)] for path in ("/rootfolder", "/qualityprofile", "/customformat", "/downloadclient")} for app in ("radarr", "sonarr")}
+                snapshot = {app: {path: [{key: value for key, value in item.items() if key != "freeSpace"} for item in api(app, path)] for path in ("/rootfolder", "/qualityprofile", "/customformat", "/downloadclient")} for app in arrs}
                 # Score updates can reorder formatItems; format IDs and scores,
                 # not this presentation order, are the preservation boundary.
                 for app, resources in snapshot.items():
@@ -1107,8 +1137,9 @@ with open('/fixture/coordination/' + sys.argv[1] + '.lock', 'r') as lock:
 
             def add_library(library):
                 jellyfin("/Library/VirtualFolders?" + urlencode({"name": library["name"], "collectionType": library["collectionType"], "refreshLibrary": "false"}), "POST", {"LibraryOptions": {"PathInfos": [{"Path": item["path"]} for item in library["libraryOptions"]["pathInfos"]]}}, key=owner_token)
-            for library in libraries[:-1]:
-                add_library(library)
+            for library in libraries:
+                if library != shows_4k:
+                    add_library(library)
             # This native item is unmanaged by Arr and survives root-record deletion.
             # Jellyfin's own ffmpeg makes a legal local-only video, not a host echo.
             run("legal-video", apps["jellyfin"]["image"], *mount("data", "/data"), "--entrypoint", "/usr/lib/jellyfin-ffmpeg/ffmpeg", argv=("-nostdin", "-f", "lavfi", "-i", "color=c=black:s=64x64:d=1", "-c:v", "mpeg4", "/data/library/movies-ui/Fixture.mp4"))
@@ -1213,6 +1244,8 @@ for app in ['radarr', 'sonarr']:
                 for value in [json.loads(path.read_text())]
                 if value['trash_id'] in {item['id'] for item in source['profiles'][app].values()}}
     ids = set(required[app]['default'] + required[app]['zero'])
+    if app == 'sonarr':
+        ids.update(required[app]['uhd']['default'])
     ids.update(trash_id for profile in profiles.values() for trash_id in profile['formatItems'].values())
     formats = {value['trash_id']: value for path in (root / app / 'cf').glob('*.json')
                for value in [json.loads(path.read_text())] if value['trash_id'] in ids}
@@ -1220,18 +1253,32 @@ for app in ['radarr', 'sonarr']:
     result[app] = {'profiles': profiles, 'formats': formats}
 print(json.dumps(result))
 ''', json.dumps(policy_source), json.dumps(required_formats), cache_root))
-            expected_formats = {app: values["formats"] for app, values in upstream.items()}
-            expected_profiles = {
-                app: profile_expectations(cm["config.yml"], upstream[app]["profiles"], expected_formats[app],
-                                          api(app, "/qualitydefinition"), app, policy["arr"][app]["standard"]["name"])
-                for app in ("radarr", "sonarr")
-            }
-            for app in ("radarr", "sonarr"):
+            expected_formats, expected_profiles = {}, {}
+            for app, desired in arrs.items():
+                kind = app.partition("-")[0]
+                source = upstream[kind]
+                profiles = profile_expectations(cm["config.yml"], source["profiles"], source["formats"],
+                                                api(app, "/qualitydefinition"), kind, desired["name"])
+                selected_profiles = {policy_source["profiles"][kind][key]["name"] for key in desired["qualityProfiles"]}
+                require(profiles.keys() == selected_profiles, app + " Configarr menu differs from selected profiles")
+                catalogue = {item["name"] for item in policy_source["profiles"][kind].values()}
+                native = {item["name"] for item in api(app, "/qualityprofile")}
+                require(native & catalogue == selected_profiles, app + " native managed menu differs from selected profiles")
+                expected_profiles[app] = profiles
+                required = required_formats[kind]
+                mandatory = set(required["default"] + required["zero"])
+                if app == "sonarr-4k":
+                    mandatory.update(required["uhd"]["default"])
+                    mandatory.difference_update(required["uhd"]["excludeNativeGroups"])
+                require(all(mandatory <= profile["formatScores"].keys() for profile in profiles.values()),
+                        app + " omitted required custom format assignments")
+                expected_formats[app] = {key: source["formats"][key] for profile in profiles.values()
+                                         for key in profile["formatScores"]}
                 verify_arr(app)
             verify_prowlarr()
             # A UI-owned profile may score a managed/shared format differently.
             # Reconciliation must preserve that deliberate user assignment.
-            for app in ("radarr", "sonarr"):
+            for app in arrs:
                 shared_ids = [one(api(app, "/customformat"), "name", name)["id"] for name in ("WEB Tier 01", "AMZN")]
                 profile = api(app, "/qualityprofile/" + str(unmanaged_profiles[app]["id"]))
                 for shared_id in shared_ids:
@@ -1256,7 +1303,7 @@ print(json.dumps(result))
                 # failed API write. Observe genuine score drift while the contender
                 # is queued on the same kernel inode, then prove reconciliation.
                 for failed_holder in (False, True):
-                    for app in ("radarr", "sonarr", "prowlarr"):
+                    for app in (*arrs, "prowlarr"):
                         docker("pause", containers[app])
                     holder = reconcile_configarr(periodic=failed_holder, detached=True,
                                                  overrides={"SONARR_API_KEY": keys["radarr"]} if failed_holder else None)
@@ -1265,7 +1312,7 @@ print(json.dumps(result))
                         require(time.monotonic() < deadline, "Configarr producer did not acquire its shared lock")
                         time.sleep(0.05)
                     docker("pause", holder)
-                    for app in ("radarr", "sonarr", "prowlarr"):
+                    for app in (*arrs, "prowlarr"):
                         docker("unpause", containers[app])
                     desired_profile = expected_profiles["radarr"][policy["arr"]["radarr"]["standard"]["profile"]]
                     profile = one(api("radarr", "/qualityprofile"), "name", desired_profile["name"])
@@ -1302,7 +1349,7 @@ console.log(queued);''', waiter_pid)
                         status = int(docker("wait", helper, timeout=900))
                         require_application_exit(status, failure, "serialized Configarr producer")
                     require(not lock_held("configarr"), "Configarr producer exit retained its lock")
-                    for app in ("radarr", "sonarr"):
+                    for app in arrs:
                         verify_arr(app)
                     verify_prowlarr()
                     require(arr_snapshot() == baseline, "serialized Configarr repair changed native identities/unmanaged state")
@@ -1311,13 +1358,14 @@ console.log(queued);''', waiter_pid)
                 # Drift each selected profile in turn, including formats shared by
                 # all profiles. Repair must not copy scores between profiles or
                 # replace any sibling/UI-owned record.
-                for app in ("radarr", "sonarr"):
+                for app in arrs:
                     owned_id = one(api(app, "/customformat"), "name", "WEB Tier 01")["id"]
                     for desired_profile in expected_profiles[app].values():
                         profile = one(api(app, "/qualityprofile"), "name", desired_profile["name"])
                         wrong = deepcopy(profile)
                         one(wrong["formatItems"], "format", owned_id)["score"] += 1
-                        quality = ("Bluray-720p" if desired_profile["name"] == "HD Preferred" else
+                        quality = ("Bluray-1080p" if app == "sonarr-4k" else
+                                   "Bluray-720p" if desired_profile["name"] == "HD Preferred" else
                                    "Bluray-2160p" if desired_profile["name"].startswith("Remux") else "Bluray-1080p")
                         item = next(item for item in wrong["items"] if item.get("quality", {}).get("name") == quality)
                         original_allowed = item["allowed"]
@@ -1326,13 +1374,13 @@ console.log(queued);''', waiter_pid)
                         api(app, "/qualityprofile/" + str(profile["id"]), "PUT", wrong)
                         rejected(lambda: verify_format_policy(lambda path: api(app, path), app, expected_profiles[app]),
                                  "wrong native custom format score")
-                        rejected(lambda: verify_hd_menu(lambda path: api(app, path), app), "wrong native quality gate")
+                        rejected(lambda: verify_quality_menu(lambda path: api(app, path), app), "wrong native quality gate")
                         # Clean up only the quality probe; Configarr must still
                         # repair the independent score drift below.
                         current = api(app, "/qualityprofile/" + str(profile["id"]))
                         next(item for item in current["items"] if item.get("quality", {}).get("id") == quality_id)["allowed"] = original_allowed
                         api(app, "/qualityprofile/" + str(profile["id"]), "PUT", current)
-                        verify_hd_menu(lambda path: api(app, path), app)
+                        verify_quality_menu(lambda path: api(app, path), app)
                         rejected(lambda: verify_format_policy(lambda path: api(app, path), app, expected_profiles[app]),
                                  "quality probe cleanup restored native score drift")
                         for sibling in expected_profiles[app].values():
@@ -1344,7 +1392,7 @@ console.log(queued);''', waiter_pid)
                 # Radarr's required AMZN marker has an explicit guide score zero,
                 # not an upstream default. Sonarr's same-named marker scores 75.
                 # Drift every native profile, then repair them in one ordinary run.
-                for app in ("radarr", "sonarr"):
+                for app in arrs:
                     format_id = one(api(app, "/customformat"), "name", "AMZN")["id"]
                     for name in expected_profiles[app]:
                         profile = one(api(app, "/qualityprofile"), "name", name)
@@ -1353,14 +1401,16 @@ console.log(queued);''', waiter_pid)
                         rejected(lambda: verify_format_policy(lambda path: api(app, path), app, [name]),
                                  "wrong native AMZN zero/default score")
                 reconcile_configarr()
-                for app in ("radarr", "sonarr"):
+                for app in arrs:
                     verify_arr(app)
                 require(arr_snapshot() == baseline, "AMZN score repair lost native identities or UI-owned scores")
-                root_record = api("sonarr", "/rootfolder")[0]
-                api("sonarr", "/rootfolder/" + str(root_record["id"]), "DELETE")
-                rejected(lambda: verify_arr("sonarr"), "missing native root folder")
+                for app in ("sonarr", "sonarr-4k"):
+                    root_record = api(app, "/rootfolder")[0]
+                    api(app, "/rootfolder/" + str(root_record["id"]), "DELETE")
+                    rejected(lambda: verify_arr(app), "missing native root folder")
                 reconcile_configarr()
-                verify_arr("sonarr")
+                for app in ("sonarr", "sonarr-4k"):
+                    verify_arr(app)
                 if args.scenario:
                     return
 
@@ -1386,7 +1436,7 @@ console.log(queued);''', waiter_pid)
             denied(lambda: seerr_api("/auth/me", key=keys["radarr"]))
             copy_text("seerr-inputs/seerr.json", cm["seerr.json"])
             copy_text("seerr-inputs/seerr.mjs", cm["seerr.mjs"])
-            for name in ("SEERR_API_KEY", "RADARR_API_KEY", "SONARR_API_KEY"):
+            for name in seerr_keys:
                 copy_text("secrets/" + name, runtime[name] + "\n")
             copy_text("kube/password", owner_password + "\n")
             token = secrets.token_hex(32)
@@ -1458,7 +1508,7 @@ server.serve_forever()
             reconcile_seerr(failure=True, initial=True)
             require(seerr_api("/settings/public") == public, "wrong owner credential changed unclaimed Seerr")
             copy_text("kube/password", owner_password + "\n")
-            reconcile_seerr(failure=True, initial=True)  # Required Shows library is genuinely absent.
+            reconcile_seerr(failure=True, initial=True)  # Required Shows 4K library is genuinely absent.
             partial_owner = seerr_api("/auth/me")
             require(seerr_api("/settings/public")["initialized"] is False and
                     partial_owner["id"] == 1 and partial_owner["jellyfinUsername"] == administrator,
@@ -1521,22 +1571,24 @@ import(process.argv[1]);
                 expected = {library_ids[item["name"]]: (item["name"], {"movies": "movie", "tvshows": "show"}[item["collectionType"]]) for item in policy["jellyfin"]["libraries"]}
                 require(enabled == expected, "Seerr native library identity/type/enable mapping differs")
                 result = {}
-                for app in ("radarr", "sonarr"):
-                    desired = policy["arr"][app]["standard"]
-                    server = one(seerr_api("/settings/" + app), "name", ("Radarr" if app == "radarr" else "Sonarr") + " (Homelab)")
+                for app, desired in arrs.items():
+                    kind = app.partition("-")[0]
+                    uhd = app == "sonarr-4k"
+                    label = "Sonarr 4K" if uhd else kind.capitalize()
+                    server = one(seerr_api("/settings/" + kind), "name", label + " (Homelab)")
                     url = urlsplit(desired["url"])
-                    default_name = "HD Preferred"
+                    default_name = "UHD Preferred" if uhd else "HD Preferred"
                     profile_id = one(api(app, "/qualityprofile"), "name", default_name)["id"]
-                    expected = {"hostname": url.hostname, "port": url.port, "useSsl": url.scheme == "https", "baseUrl": url.path.rstrip("/"), "apiKey": keys[app], "activeProfileId": profile_id, "activeProfileName": default_name, "activeDirectory": desired["root"], "isDefault": True, "is4k": False, "syncEnabled": True, "preventSearch": False}
+                    expected = {"hostname": url.hostname, "port": url.port, "useSsl": url.scheme == "https", "baseUrl": url.path.rstrip("/"), "apiKey": keys[app], "activeProfileId": profile_id, "activeProfileName": default_name, "activeDirectory": desired["root"], "isDefault": True, "is4k": uhd, "syncEnabled": True, "preventSearch": False}
                     require(all(server.get(key) == value for key, value in expected.items()), "Seerr native Arr/profile/root/key mapping differs")
                     # Exercise Seerr's own native connection validator against real Arr.
-                    request(ports["seerr"], "/api/v1/settings/" + app + "/test", key=keys["seerr"], method="POST", body=server)
+                    request(ports["seerr"], "/api/v1/settings/" + kind + "/test", key=keys["seerr"], method="POST", body=server)
                     # This is the request selector's real Arr-backed consumer,
                     # not just a readback of the settings written by our helper.
-                    selector = seerr_api("/service/" + app + "/" + str(server["id"]))
+                    selector = seerr_api("/service/" + kind + "/" + str(server["id"]))
                     require(selector["server"]["activeProfileId"] == profile_id and
-                            selector["server"]["isDefault"] is True and selector["server"]["is4k"] is False,
-                            "Seerr request selector does not default to mixed HD")
+                            selector["server"]["isDefault"] is True and selector["server"]["is4k"] is uhd,
+                            "Seerr request selector does not default to " + default_name)
                     for name in expected_profiles[app]:
                         native_id = one(api(app, "/qualityprofile"), "name", name)["id"]
                         require(one(selector["profiles"], "name", name)["id"] == native_id,
@@ -1555,7 +1607,6 @@ import(process.argv[1]);
             # authenticate the new declaration or depend on bootstrap credentials.
             reconcile_seerr(initial=True, inputs_name="seerr-owner-change-inputs")
             require(verify_seerr() == seerr_baseline, "changed administrator declaration altered initialized Seerr state")
-
             seerr_write = lambda path, method, body: request(ports["seerr"], "/api/v1" + path, key=keys["seerr"], method=method, body=body)
             if selected.intersection(("authentication", "playback")):
                 # Existing-state rotation: fence the old writers BEFORE publication.
@@ -1639,7 +1690,7 @@ import(process.argv[1]);
                     "mode": "get_config", "output": "json", "apikey": old_sab_key})), statuses=(403,))
                 # Persisted dependent connections still carry the old generation.
                 stale_errors = {}
-                for app in ("radarr", "sonarr"):
+                for app in arrs:
                     stale_client = one(api(app, "/downloadclient"), "name", "SABnzbd (Homelab)")
                     before = {app: sab_errors(api, app)}
                     denied(lambda: api(app, "/downloadclient/test", "POST", stale_client), statuses=(400,))
@@ -1654,18 +1705,18 @@ import(process.argv[1]);
                 # An unchanged enabled provider PUT is a native no-op, not a
                 # handshake. Disable the retained clients so the declared enabled
                 # state requires a real transition, tested against SAB on update.
-                for app in ("radarr", "sonarr"):
+                for app in arrs:
                     stale_client = one(api(app, "/downloadclient"), "name", "SABnzbd (Homelab)")
                     stale_client["enable"] = False
                     api(app, "/downloadclient/" + str(stale_client["id"]), "PUT", stale_client)
                 refused_state = arr_snapshot()
                 require(all(one(refused_state[app]["/downloadclient"], "name", "SABnzbd (Homelab)")["enable"] is False
-                            for app in ("radarr", "sonarr")), "native clients were not disabled before adoption probe")
+                            for app in arrs), "native clients were not disabled before adoption probe")
                 before = {app: sab_errors(api, app) for app in stale_errors}
                 reconcile_configarr(failure=True, overrides={"SABNZBD_API_KEY": old_sab_key}, fetch=False)
                 wait_for_sab_error(api, before, stale_errors)
                 require(arr_snapshot() == refused_state, "retired SAB credential enabled or changed retained clients")
-                for app in ("radarr", "sonarr"):
+                for app in arrs:
                     refused_client = one(api(app, "/downloadclient"), "name", "SABnzbd (Homelab)")
                     denied(lambda: api(app, "/downloadclient/test", "POST", refused_client), statuses=(400,))
                 reconcile_configarr(fetch=False)
@@ -1680,7 +1731,7 @@ import(process.argv[1]);
                     api("prowlarr", "/applications/" + str(application["id"])))
                 reconcile_seerr()
                 adopted_state = arr_snapshot()
-                for app in ("radarr", "sonarr"):
+                for app in arrs:
                     verify_arr(app)  # Includes native SAB connection tests.
                     for path in ("/rootfolder", "/qualityprofile", "/customformat"):
                         require(adopted_state[app][path] == rotation_state[app][path],
@@ -1707,18 +1758,24 @@ import(process.argv[1]);
 
             # Household requests must select the managed targets even with UI-owned alternatives.
             if selected.intersection(("authentication", "playback")):
-                # Unmarked connections, including the generic names and a 4K tier
-                # with no declared role, are UI-owned. A marked 4K connection left
-                # by an earlier declared role is managed and must be removed.
+                # Keep UI-owned connections, remove the undeclared marked Radarr
+                # 4K role and repair the declared Sonarr 4K role in place.
                 unmanaged_connections = {}
                 for app in ("radarr", "sonarr"):
                     label = "Radarr" if app == "radarr" else "Sonarr"
                     template = {key: value for key, value in seerr_baseline[app].items() if key != "id"}
                     created = [seerr_write("/settings/" + app, "POST", {**template, **overrides})["id"] for overrides in (
                         {"name": label, "isDefault": False},
-                        {"name": label + " 4K", "is4k": True, "isDefault": True},
+                        {"name": label + " 4K", "is4k": True, "isDefault": app == "radarr"},
                     )]
-                    seerr_write("/settings/" + app, "POST", {**template, "name": label + " 4K (Homelab)", "is4k": True, "isDefault": False})
+                    if app == "radarr":
+                        seerr_write("/settings/radarr", "POST", {**template, "name": "Radarr 4K (Homelab)", "is4k": True, "isDefault": False})
+                    else:
+                        server = seerr_baseline["sonarr-4k"]
+                        seerr_write("/settings/sonarr/" + str(server["id"]), "PUT",
+                                    {**server, "activeDirectory": arrs["sonarr"]["root"]})
+                        drifted = one(seerr_api("/settings/sonarr"), "id", server["id"])
+                        require(drifted["activeDirectory"] == arrs["sonarr"]["root"], "Seerr did not retain 4K root drift")
                     unmanaged_connections[app] = [item for item in seerr_api("/settings/" + app) if item["id"] in created]
                     require(len(unmanaged_connections[app]) == 2, "fixture Seerr did not retain unmanaged connections")
                 reconcile_seerr()
@@ -1726,7 +1783,8 @@ import(process.argv[1]);
                 seerr_connections = {}
                 for app in ("radarr", "sonarr"):
                     seerr_connections[app] = seerr_api("/settings/" + app)
-                    require([item for item in seerr_connections[app] if item["id"] != seerr_baseline[app]["id"]] == unmanaged_connections[app],
+                    managed_ids = {server["id"] for service, server in seerr_baseline.items() if service.partition("-")[0] == app}
+                    require([item for item in seerr_connections[app] if item["id"] not in managed_ids] == unmanaged_connections[app],
                             "reconciliation changed, deleted or kept stale unmarked/marked Seerr connections")
 
             if "authentication" in selected:
@@ -1745,7 +1803,7 @@ import(process.argv[1]);
                 drift_policy["seerr"]["applicationUrl"] = "https://serialized.fixture.invalid"
                 copy_text("seerr-drift-inputs/seerr.json", json.dumps(drift_policy))
                 copy_text("seerr-drift-inputs/seerr.mjs", cm["seerr.mjs"])
-                for name in ("SEERR_API_KEY", "RADARR_API_KEY", "SONARR_API_KEY"):
+                for name in seerr_keys:
                     copy_text("seerr-failure-secrets/" + name, (keys["sonarr"] if name == "RADARR_API_KEY" else runtime[name]) + "\n")
 
 

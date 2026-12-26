@@ -30,6 +30,16 @@ let
         memory = "1Gi";
       };
       mediaGid = fleetGroups.media.gid;
+      hdProfiles = [
+        "hd-preferred"
+        "web-1080p"
+        "remux-web-1080p"
+      ];
+      uhdProfiles = lib.optionals (kind == "sonarr") [
+        "uhd-preferred"
+        "web-2160p"
+        "remux-web-2160p"
+      ];
       dataPathType = lib.types.addCheck lib.types.str (
         path:
         (path == "/data" || lib.hasPrefix "/data/" path)
@@ -74,7 +84,7 @@ let
                 ]
               );
               default = if name == kind then "standard" else null;
-              description = "Optional Seerr role. Exactly one standard and at most one 4k instance per kind; the current managed HD policy rejects the 4k role.";
+              description = "Optional Seerr role. Exactly one standard instance per kind; Sonarr may also have one 4k instance.";
             };
             root = lib.mkOption {
               type = lib.types.addCheck dataPathType (path: path != "/data");
@@ -87,19 +97,14 @@ let
               description = "Distinct managed download category: an alphanumeric name with dots, underscores or hyphens, never SABnzbd's reserved wildcard.";
             };
             qualityProfiles = lib.mkOption {
-              type = lib.types.addCheck (lib.types.listOf (
-                lib.types.enum [
-                  "hd-preferred"
-                  "web-1080p"
-                  "remux-web-1080p"
-                ]
-              )) (profiles: profiles != [ ] && lib.unique profiles == profiles);
-              default = [
-                "hd-preferred"
-                "web-1080p"
-                "remux-web-1080p"
-              ];
-              description = "Distinct managed 1080p-targeted quality profiles, including the HD Preferred fallback policy.";
+              type = lib.types.addCheck (lib.types.listOf (lib.types.enum (hdProfiles ++ uhdProfiles))) (
+                profiles:
+                profiles != [ ]
+                && lib.unique profiles == profiles
+                && lib.all (key: (lib.elem key uhdProfiles) == (config.role == "4k")) profiles
+              );
+              default = hdProfiles;
+              description = "Distinct managed profiles. The 4k role requires 2160p profiles; all other instances use HD profiles.";
             };
             defaultQualityProfile = lib.mkOption {
               type = lib.types.addCheck lib.types.str (profile: lib.elem profile config.qualityProfiles);
@@ -288,7 +293,8 @@ let
                 lib.optionalAttrs (cfg.integration.routeKey != null) {
                   routes.${cfg.integration.routeKey} = lib.mapAttrs (_: lib.mkDefault) {
                     inherit (cfg.integration) namespace service port;
-                    displayName = if kind == "radarr" then "Radarr" else "Sonarr";
+                    displayName =
+                      (if kind == "radarr" then "Radarr" else "Sonarr") + lib.optionalString (cfg.role == "4k") " 4K";
                     backendPodSelector = {
                       "app.kubernetes.io/controller" = "main";
                       "app.kubernetes.io/instance" = cfg.integration.service;

@@ -4,7 +4,7 @@ metadata:
   annotations:
     argocd.argoproj.io/hook: PostSync
     argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
-    homelab.danielvicory/jellarr-config: 2678a21f5e0dc6cdecbe1715f2601c31bfc1fb3bd2e3b0501858b41c3fd1d4b8
+    homelab.danielvicory/jellarr-config: 31de16e689d17a8a65c9195401cb9a2ef737747f55bd4e2e157bb98e4e1e14e1
   labels:
     app.kubernetes.io/instance: jellyfin-configuration
     app.kubernetes.io/name: jellarr

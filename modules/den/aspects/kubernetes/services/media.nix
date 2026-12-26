@@ -44,7 +44,11 @@ in
           (builtins.attrValues settings.sonarr)
         ];
         stateKeys = map (cfg: cfg.state) instances;
-        secretKeys = map (cfg: cfg.apiSecretKey) instances;
+        # Only the standard and 4K Sonarr servers in Requests may share a key.
+        sonarr = lib.partition (cfg: cfg.role != null) (builtins.attrValues settings.sonarr);
+        apiKeys = map (cfg: cfg.apiSecretKey);
+        secretKeys =
+          apiKeys (builtins.attrValues settings.radarr ++ sonarr.wrong) ++ lib.unique (apiKeys sonarr.right);
         categories = map (cfg: cfg.category) instances;
         unapprovedRootOverlap =
           owners:
@@ -283,7 +287,7 @@ in
       ) "Media instances must not share private retained state mappings.";
       assert lib.assertMsg (
         lib.unique secretKeys == secretKeys
-      ) "Media instances must not share private API credentials.";
+      ) "Only Sonarr's standard and 4K request servers may share an API credential.";
       assert lib.assertMsg (lib.all (key: !(lib.elem key reservedSecretKeys))
         secretKeys
       ) "Media instance API credentials may not reuse credentials owned by another media service.";

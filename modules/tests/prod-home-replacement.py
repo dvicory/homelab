@@ -1831,7 +1831,8 @@ def run_scenario(args: argparse.Namespace) -> None:
             load_nftables(runtime, fixture["nftables"])
             runtime.start_media(media_pool, fixture["mediaRootScript"], workspace)
             fixture_media = runtime.media_path / "library" / "movies" / "recovery.mkv"
-            (runtime.media_path / "library" / "tv").mkdir(parents=True, exist_ok=True)
+            for directory in ("tv", "tv-4k"):
+                (runtime.media_path / "library" / directory).mkdir(parents=True, exist_ok=True)
             fixture_media.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(args.fixture_media, fixture_media)
             fixture_media.chmod(0o644)
@@ -2047,6 +2048,7 @@ def run_scenario(args: argparse.Namespace) -> None:
             token, user_id = smoke.authenticate(base, username, password)
             smoke.verify_library(base, token, "Movies", "/media/movies")
             smoke.verify_library(base, token, "Shows", "/media/tv")
+            smoke.verify_library(base, token, "Shows 4K", "/media/tv-4k")
             item = wait_for("indexed real media", lambda: smoke.find_media(base, token, user_id))
             check(item is not None, "Jellyfin indexes the disposable media fixture")
             item_id = item["Id"]

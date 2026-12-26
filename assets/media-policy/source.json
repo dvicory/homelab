@@ -36,6 +36,21 @@
         "id": "fe9470e577c300a5ad9a3274f6d1cdf2",
         "upstreamName": "Remux + WEB 1080p",
         "name": "Remux + WEB 1080p"
+      },
+      "uhd-preferred": {
+        "id": "dfa5eaae7894077ad6449169b6eb03e0",
+        "upstreamName": "WEB-2160p (Alternative)",
+        "name": "UHD Preferred"
+      },
+      "web-2160p": {
+        "id": "d1498e7d189fbe6c7110ceaabb7473e6",
+        "upstreamName": "WEB-2160p",
+        "name": "WEB-2160p"
+      },
+      "remux-web-2160p": {
+        "id": "76a5053bdb2d1e4a8f16a69a37d46c12",
+        "upstreamName": "Remux + WEB 2160p",
+        "name": "Remux + WEB 2160p"
       }
     }
   }

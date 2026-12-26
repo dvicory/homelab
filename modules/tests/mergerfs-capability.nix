@@ -166,7 +166,7 @@
 
           # The namespace creates its layout on the creation-eligible disk,
           # owned by the media group, setgid, with the group-only default ACL.
-          for directory in ["library", "library/movies", "library/tv", "downloads/usenet/complete"]:
+          for directory in ["library", "library/movies", "library/tv", "library/tv-4k", "downloads/usenet/complete"]:
               assert mode(f"/srv/b0/pool/{directory}") == "2770:505", directory
               assert default_acl(f"/srv/b0/pool/{directory}") == shared_default, directory
 

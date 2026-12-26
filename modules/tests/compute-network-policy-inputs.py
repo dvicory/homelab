@@ -54,6 +54,8 @@ PROBES = [
     ("gateway-proxy", "radarr", 7878, True),
     ("prowlarr", "radarr", 7878, True),
     ("stranger", "radarr", 7878, False),
+    ("seerr", "sonarr-4k", 8989, True),
+    ("sonarr", "sonarr-4k", 8989, False),
     ("outsider", "sabnzbd", 8080, False),
     ("radarr", "sabnzbd", 8080, True),
     ("outsider", "stranger", 9999, True),

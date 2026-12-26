@@ -52,6 +52,18 @@
     ]
   },
   "sonarr": {
+    "uhd": {
+      "excludeNativeGroups": [
+        "d9e511921c8cedc7282e291b0209cdc5",
+        "da393fd4e2c0cce7c9dc2669c43e0593",
+        "218e93e5702f44a68ad9e3c6ba87d2f0"
+      ],
+      "default": [
+        "43b3cf48cb385cd3eac608ee6bca7f09",
+        "505d871304820ba7106b693be6fe4a9e",
+        "9b27ab6498ec0f31a3353992e19434ca"
+      ]
+    },
     "excludeNativeGroups": [
       "d9e511921c8cedc7282e291b0209cdc5",
       "da393fd4e2c0cce7c9dc2669c43e0593",

@@ -59,6 +59,7 @@ def request_media(ports, request, api, jellyfin_admin_token, seerr_api, seerr_wr
         require(pending["status"] == 1 and pending["requestedBy"]["id"] == member["id"]
                 and pending["media"]["tmdbId"] == payload["mediaId"], app + " request not pending for household")
         if app == "sonarr":
+            require(pending["is4k"] is False, "Seerr queued an ordinary TV request as 4K")
             require([s["seasonNumber"] for s in pending["seasons"]] == [1], "Seerr changed requested season")
             matches = api(app, f"/series/lookup?term=tvdb:{catalog.TVDB_ID}")
             require(len(matches) == 1 and matches[0]["title"] == title,
@@ -79,6 +80,10 @@ def request_media(ports, request, api, jellyfin_admin_token, seerr_api, seerr_wr
             require(time.monotonic() < deadline, "Seerr did not link request to " + app)
             time.sleep(1)
 
+        if app == "sonarr":
+            require(approved["is4k"] is False and approved["media"].get("serviceId4k") is None
+                    and approved["media"].get("externalServiceId4k") is None,
+                    "Seerr linked the ordinary TV request to 4K Sonarr")
         server, = [s for s in seerr_api("/settings/" + app) if s["isDefault"] and not s["is4k"]]
         record = api(app, f"{endpoint}/{native_id}")
         require(approved["media"]["serviceId"] == server["id"] and record["title"] == title

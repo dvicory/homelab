@@ -102,6 +102,7 @@ On mismatch, stop the guest and keep the hold. Do not chown retained data.
 | `requests` | `public` | `https://requests.plus2.danielvicory.dev` | `https://requests.backup.plus2.danielvicory.dev` | `media/seerr:5055` | `app-managed` |
 | `sabnzbd` | `public` | `https://sabnzbd.plus2.danielvicory.dev` | `https://sabnzbd.backup.plus2.danielvicory.dev` | `media/sabnzbd:8080` | `admin-gateway` |
 | `sonarr` | `public` | `https://sonarr.plus2.danielvicory.dev` | `https://sonarr.backup.plus2.danielvicory.dev` | `media/sonarr:8989` | `admin-gateway` |
+| `sonarr-4k` | `public` | `https://sonarr-4k.plus2.danielvicory.dev` | `https://sonarr-4k.backup.plus2.danielvicory.dev` | `media/sonarr-4k:8989` | `admin-gateway` |
 
 `app-managed` adds no Gateway sign-in. The app can still use OIDC or
 another sign-in method. `admin-gateway` requires Kanidm administrator
@@ -154,6 +155,7 @@ and are discarded; older logs may still contain them.
 | `sabnzbd` | `/var/lib/homelab/compute-1/state/sabnzbd` | `/srv/state/sabnzbd` | `757:757` | `0700` | writable |
 | `seerr` | `/var/lib/homelab/compute-1/state/seerr` | `/srv/state/seerr` | `1000:1000` | `0700` | writable |
 | `sonarr` | `/var/lib/homelab/compute-1/state/sonarr` | `/srv/state/sonarr` | `753:753` | `0700` | writable |
+| `sonarr-4k` | `/var/lib/homelab/compute-1/state/sonarr-4k` | `/srv/state/sonarr-4k` | `753:753` | `0700` | writable |
 
 A retained path is not a backup. Incus propagates host mounts one way;
 after restoring a source, recreate affected pods to refresh child
