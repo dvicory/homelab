@@ -1,9 +1,15 @@
 {
   den,
+  config,
   inputs,
   lib,
   ...
 }:
+let
+  clusterHosts = map (
+    cluster: config.den.hosts.${cluster.hostSystem}.${cluster.hostName}.settings.virtualization.compute
+  ) (lib.attrValues config.den.clusters);
+in
 {
   den.aspects.virtualization.provides.incus-guest = {
     provides = {
@@ -47,6 +53,22 @@
           ) "Incus guests must select exactly one container or virtual-machine platform aspect.";
           builtins.head selected;
         isContainer = backend == "container";
+        vmState =
+          let
+            owners = lib.filter (compute: compute.instance == host.name) clusterHosts;
+          in
+          assert lib.assertMsg (builtins.length owners == 1) "Expected one compute owner for ${host.name}.";
+          (builtins.head owners).vmState;
+        staging = {
+          device = "tmpfs";
+          fsType = "tmpfs";
+          options = [
+            "mode=0700"
+            "nodev"
+            "nosuid"
+            "noexec"
+          ];
+        };
         rootfs = config.system.build.images.lxc;
         metadata =
           if isContainer then config.system.build.images."lxc-metadata" else config.system.build.metadata;
@@ -73,6 +95,57 @@
         users.users.root.initialHashedPassword = lib.mkIf (!isContainer) (lib.mkForce "!");
         networking.useHostResolvConf = false;
 
+        fileSystems = lib.mkIf (!isContainer) {
+          "/srv/identity" = staging;
+          "/srv/secrets" = staging;
+        };
+        systemd.services.incus-agent = lib.mkIf (!isContainer) {
+          unitConfig.RequiresMountsFor = "/srv/identity /srv/secrets";
+        };
+        systemd.services.kubernetes-runtime-secrets.unitConfig.RequiresMountsFor = lib.mkIf (
+          !isContainer
+        ) "/srv/secrets";
+
+        # Keep the bare mount point empty and immutable, including on boots
+        # without the volume. Never change permissions on a mounted payload.
+        systemd.services.compute-state-guard = lib.mkIf (!isContainer) {
+          requiredBy = [ "k3s.service" ];
+          before = [ "k3s.service" ];
+          serviceConfig = {
+            Type = "oneshot";
+            RemainAfterExit = true;
+          };
+          path = [
+            pkgs.e2fsprogs
+            pkgs.util-linux
+          ];
+          script = ''
+            set -eu
+            test ! -L /srv/state
+            mkdir -p /srv/state
+            if mountpoint -q /srv/state; then exit 1; fi
+            contents="$(ls -A /srv/state)"
+            test -z "$contents"
+            chattr +i /srv/state
+          '';
+        };
+        # Let the bounded mount attempt finish, but keep K3s available for recovery.
+        systemd.services.k3s.after = lib.optionals (!isContainer && vmState != null) [
+          "srv-state.mount"
+        ];
+        systemd.mounts = lib.optionals (!isContainer && vmState != null) [
+          {
+            what = "/dev/disk/by-uuid/${vmState.filesystemUUID}";
+            where = "/srv/state";
+            type = "ext4";
+            options = "nofail,nodev,nosuid";
+            wantedBy = [ "multi-user.target" ];
+            requires = [ "compute-state-guard.service" ];
+            after = [ "compute-state-guard.service" ];
+            unitConfig.JobTimeoutSec = "20s";
+          }
+        ];
+
         services.openssh = {
           enable = true;
           startWhenNeeded = false;
@@ -90,15 +163,14 @@
           };
         };
 
-        # The host stages this pair read-only. Never generate a replacement
-        # identity when a mount is absent or its public key does not match.
+        # The VM agent receives the pair before the manager starts sshd.
+        # Check it again on every start, including after a rotation.
+        systemd.services.sshd.wantedBy = lib.mkIf (!isContainer) (lib.mkForce [ ]);
         systemd.services.compute-ssh-host-key-check = {
           description = "Verify the staged compute guest SSH identity";
           requiredBy = [ "sshd.service" ];
           before = [ "sshd.service" ];
-          # VM shares are mounted before the native agent signals readiness.
-          requires = lib.optional (!isContainer) "incus-agent.service";
-          after = lib.optional (!isContainer) "incus-agent.service";
+          unitConfig.RequiresMountsFor = lib.mkIf (!isContainer) "/srv/identity";
           serviceConfig = {
             Type = "oneshot";
             ExecStart = pkgs.writeShellScript "verify-compute-ssh-host-key" ''
@@ -119,25 +191,31 @@
           assert lib.assertMsg (
             config.boot.isContainer == isContainer
           ) "Incus guest boot mode must match its selected platform aspect.";
-          pkgs.linkFarm "${host.name}-bundle" [
-            {
-              name = "backend";
-              path = pkgs.writeText "compute-backend" backend;
+          pkgs.linkFarm "${host.name}-bundle" (
+            [
+              {
+                name = "backend";
+                path = pkgs.writeText "compute-backend" backend;
+              }
+              {
+                name = "metadata.tar.xz";
+                path = metadataPath;
+              }
+              {
+                name = if isContainer then "rootfs.tar.xz" else "rootfs.qcow2";
+                path = rootfsPath;
+              }
+              {
+                name = "system";
+                path =
+                  if isContainer then rootfs.passthru.config.system.build.toplevel else config.system.build.toplevel;
+              }
+            ]
+            ++ lib.optional (!isContainer) {
+              name = "vm-state.json";
+              path = pkgs.writeText "compute-vm-state" (builtins.toJSON vmState);
             }
-            {
-              name = "metadata.tar.xz";
-              path = metadataPath;
-            }
-            {
-              name = if isContainer then "rootfs.tar.xz" else "rootfs.qcow2";
-              path = rootfsPath;
-            }
-            {
-              name = "system";
-              path =
-                if isContainer then rootfs.passthru.config.system.build.toplevel else config.system.build.toplevel;
-            }
-          ];
+          );
       };
   };
 }

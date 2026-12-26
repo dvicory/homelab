@@ -1,4 +1,4 @@
-{ inputs, ... }:
+{ config, inputs, ... }:
 let
   namespace = "local-path-storage";
   storageClassName = "retained-local";
@@ -18,8 +18,16 @@ in
     };
   };
   den.aspects.kubernetes.services.retained-storage.k8s-manifests =
-    { computeResources, lib, ... }:
+    {
+      cluster,
+      computeResources,
+      lib,
+      ...
+    }:
     let
+      compute =
+        config.den.hosts.${cluster.hostSystem}.${cluster.hostName}.settings.virtualization.compute;
+      guarded = compute.vmState != null;
       retained = computeResources.retainedPaths."kubernetes-volumes";
       linuxSystem =
         inputs.self.nixosConfigurations.${computeResources.instance}.pkgs.stdenv.hostPlatform.system;
@@ -73,12 +81,23 @@ in
       selected.system == linuxSystem
     ) "Selected helper release must target the retained-storage compute guest's system";
     assert lib.assertMsg
+      (
+        !guarded
+        || (
+          directories.derivation == inputs.self.packages.${linuxSystem}.retained-directories-image.drvPath
+          && builtins.match "sha256:[0-9a-f]{64}" directories.digest != null
+        )
+      )
+      "VM retained storage needs a published, verified retained-directories-image matching the current guard and verifier";
+    assert lib.assertMsg
       (retained.uid == 0 && retained.gid == 0 && retained.mode == "0700" && !retained.readOnly)
       "computeResources.retainedPaths.kubernetes-volumes must be a writable root-owned parent with mode 0700";
     {
+      imports = lib.optional guarded config.den.aspects.kubernetes.retained-pods.k8s-manifests;
       applications.retained-storage = {
         inherit namespace;
-        annotations."argocd.argoproj.io/sync-wave" = "-2";
+        # Claim allocators use this namespace starting with identity at wave -2.
+        annotations."argocd.argoproj.io/sync-wave" = if guarded then "-3" else "-2";
         createNamespace = false;
         retained = true;
         objects = [
@@ -103,7 +122,7 @@ in
             data.${directoriesKey} = builtins.toJSON (
               lib.mapAttrs (_: entry: {
                 inherit (entry) uid gid mode;
-              }) computeResources.retainedPaths
+              }) (if guarded then { kubernetes-volumes = retained; } else computeResources.retainedPaths)
             );
           }
           {
@@ -138,7 +157,7 @@ in
                         };
                       }
                     ];
-                    args = [
+                    args = lib.optional guarded "guard" ++ [
                       "/srv/state"
                       computeResources.stateRoot.marker
                       "$(RETAINED_DIRECTORIES)"
@@ -150,7 +169,7 @@ in
                       readOnlyRootFilesystem = true;
                       capabilities = {
                         drop = [ "ALL" ];
-                        add = [ "CHOWN" ];
+                        add = [ "CHOWN" ] ++ lib.optional guarded "DAC_OVERRIDE";
                       };
                     };
                     resources = helperResources;
@@ -240,11 +259,33 @@ in
             helperPod.resources = helperResources;
             configmap = {
               name = "local-path-config";
-              setup = ''
-                set -eu
-                umask 077
-                mkdir -m 0700 -p "$VOL_DIR"
-              '';
+              # v0.0.37 mounts only VOL_DIR's parent with DirectoryOrCreate.
+              # A recreated empty parent lacks the allocator's protected receipt.
+              setup =
+                if guarded then
+                  ''
+                    set -eu
+                    umask 077
+                    parent=''${VOL_DIR%/*}
+                    receipt="$parent/.homelab-receipt.json"
+                    test "$(stat -c '%u:%g:%a' "$parent")" = 0:0:700
+                    test ! -L "$receipt"
+                    test -f "$receipt"
+                    test -s "$receipt"
+                    test "$(stat -c '%u:%g:%a:%h' "$receipt")" = 0:0:444:1
+                    test ! -L "$VOL_DIR"
+                    if test -d "$VOL_DIR"; then
+                      test "$(stat -c '%u:%g:%a' "$VOL_DIR")" = 0:0:700
+                    else
+                      mkdir -m 0700 "$VOL_DIR"
+                    fi
+                  ''
+                else
+                  ''
+                    set -eu
+                    umask 077
+                    mkdir -m 0700 -p "$VOL_DIR"
+                  '';
               teardown = ''
                 set -eu
                 rm -rf "$VOL_DIR"

@@ -22,9 +22,10 @@ import (
 	"github.com/lxc/incus/v7/shared/api"
 )
 
-const hostUsage = `Usage: household-bootstrap-host DESCRIPTOR --confirm INSTANCE
+const hostUsage = `Usage: household-bootstrap-host [--deliver-vm-credentials] DESCRIPTOR --confirm INSTANCE
 
 Deliver the Argo seed to an existing Running Incus guest, then hand off to Git reconciliation.
+With --deliver-vm-credentials, only deliver staged credentials to the declared running VM.
 The command never creates/deletes guests, publishes Git, changes host configuration, or generates credentials.
 `
 
@@ -32,11 +33,16 @@ var safeName = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
 
 const runtimeSecretStagePath = "/run/homelab-compute/secrets"
 
+// VMSecretsUnavailable is compute-guest inspect's nonzero status when the
+// running VM and SSH identity passed inspection but Secret staging did not.
+const VMSecretsUnavailable = 3
+
 type descriptor struct {
 	Project        string
 	Instance       string
 	Address        string
 	Path           string
+	VMIdentityPath string
 	RuntimeSecrets []runtimeSecret
 }
 
@@ -68,6 +74,13 @@ func RunHost(ctx context.Context, args []string, out, errOut io.Writer) (result 
 		_, _ = io.WriteString(out, hostUsage)
 		return nil
 	}
+	deliver := len(args) == 4 && args[0] == "--deliver-vm-credentials"
+	if deliver {
+		args = args[1:]
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 6*time.Minute)
+		defer cancel()
+	}
 	if len(args) != 3 || args[1] != "--confirm" {
 		_, _ = io.WriteString(errOut, hostUsage)
 		return &UsageError{Code: 2, Text: "usage: household-bootstrap-host DESCRIPTOR --confirm INSTANCE"}
@@ -86,6 +99,9 @@ func RunHost(ctx context.Context, args []string, out, errOut io.Writer) (result 
 	if !safeName.MatchString(descriptor.Project) || !safeName.MatchString(descriptor.Instance) {
 		return errors.New("invalid project or instance name")
 	}
+	if deliver && descriptor.VMIdentityPath == "" {
+		return errors.New("agent delivery requires a declared state-backed VM")
+	}
 
 	lockPath := filepath.Join("/run/lock", "compute-"+descriptor.Project+"-"+descriptor.Instance+".lock")
 	lock, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
@@ -100,25 +116,6 @@ func RunHost(ctx context.Context, args []string, out, errOut io.Writer) (result 
 		return errors.New("another compute lifecycle operation is running")
 	}
 
-	manifests, err := OpenManifests(os.Getenv("HOUSEHOLD_BOOTSTRAP_MANIFESTS"))
-	if err != nil {
-		return err
-	}
-	if err := manifests.require("namespaces.yaml", "controllers.yaml", "root.yaml"); err != nil {
-		return err
-	}
-	bootstrapPath := strings.TrimSpace(os.Getenv("HOUSEHOLD_BOOTSTRAP_BIN"))
-	if bootstrapPath == "" {
-		return errors.New("HOUSEHOLD_BOOTSTRAP_BIN is required")
-	}
-	bootstrapInfo, err := os.Stat(bootstrapPath)
-	if err != nil {
-		return fmt.Errorf("bootstrap executable is unavailable: %w", err)
-	}
-	if !bootstrapInfo.Mode().IsRegular() {
-		return fmt.Errorf("bootstrap executable is unavailable: %s", bootstrapPath)
-	}
-
 	socket := strings.TrimSpace(os.Getenv("INCUS_SOCKET"))
 	if socket == "" {
 		socket = "/var/lib/incus/unix.socket"
@@ -126,9 +123,6 @@ func RunHost(ctx context.Context, args []string, out, errOut io.Writer) (result 
 	tools := NewTools(out, errOut)
 	tools.Env = withEnvironment(tools.Env, map[string]string{"INCUS_SOCKET": socket})
 
-	if err := runComputeGuestInspect(ctx, tools.Env, descriptor.Path, lock, errOut); err != nil {
-		return fmt.Errorf("unable to validate declared compute envelope; refusing before mutation: %w", err)
-	}
 	connectionCtx, connectionCancel := context.WithCancel(ctx)
 	server, err := incus.ConnectIncusUnixWithContext(connectionCtx, socket, &incus.ConnectionArgs{
 		HTTPClient:    &http.Client{Timeout: 30 * time.Minute},
@@ -158,6 +152,39 @@ func RunHost(ctx context.Context, args []string, out, errOut io.Writer) (result 
 	}
 	if matching != 1 {
 		return fmt.Errorf("target %s/%s must already exist and be Running", descriptor.Project, descriptor.Instance)
+	}
+	if err := runComputeGuestInspect(ctx, tools.Env, descriptor.Path, lock, errOut); err != nil {
+		var exit *exec.ExitError
+		if deliver && errors.As(err, &exit) && exit.ExitCode() == VMSecretsUnavailable {
+			if err := DeliverVMIdentity(ctx, projectServer, descriptor.Instance, descriptor.VMIdentityPath); err != nil {
+				return fmt.Errorf("deliver VM identity: %w", err)
+			}
+			return errors.New("VM identity delivered but runtime Secret preflight failed")
+		}
+		return fmt.Errorf("unable to validate declared compute envelope; refusing before mutation: %w", err)
+	}
+
+	if deliver {
+		return deliverVMCredentials(ctx, projectServer, descriptor, "")
+	}
+
+	manifests, err := OpenManifests(os.Getenv("HOUSEHOLD_BOOTSTRAP_MANIFESTS"))
+	if err != nil {
+		return err
+	}
+	if err := manifests.require("namespaces.yaml", "controllers.yaml", "root.yaml"); err != nil {
+		return err
+	}
+	bootstrapPath := strings.TrimSpace(os.Getenv("HOUSEHOLD_BOOTSTRAP_BIN"))
+	if bootstrapPath == "" {
+		return errors.New("HOUSEHOLD_BOOTSTRAP_BIN is required")
+	}
+	bootstrapInfo, err := os.Stat(bootstrapPath)
+	if err != nil {
+		return fmt.Errorf("bootstrap executable is unavailable: %w", err)
+	}
+	if !bootstrapInfo.Mode().IsRegular() {
+		return fmt.Errorf("bootstrap executable is unavailable: %s", bootstrapPath)
 	}
 
 	tmp, err := os.MkdirTemp("", "household-bootstrap-")
@@ -211,8 +238,31 @@ func RunHost(ctx context.Context, args []string, out, errOut io.Writer) (result 
 			return fmt.Errorf("cannot ensure secret namespace %s: %w", namespace, runErr)
 		}
 	}
+	if descriptor.VMIdentityPath != "" {
+		runErr = deliverVMCredentials(ctx, projectServer, descriptor, runtimeGeneration)
+	} else {
+		runErr = reconcileContainer(ctx, projectServer, descriptor, runtimeGeneration)
+	}
+	if runErr != nil {
+		return fmt.Errorf("cannot reconcile staged runtime Secrets: %w", runErr)
+	}
+	if runErr = runBootstrap(ctx, tools.Env, bootstrapPath, "--fresh-cluster", out, errOut); runErr != nil {
+		return runErr
+	}
+	if runErr = runBootstrap(ctx, tools.Env, bootstrapPath, "--check-ready", out, errOut); runErr != nil {
+		return runErr
+	}
+	// Argo creates the default AppProject before the bootstrap restricts it.
+	if runErr = tools.RunKubectlPrint(ctx, "apply", "--server-side", "--force-conflicts", "--field-manager="+fieldManager, "-f", manifests.file("root.yaml")); runErr != nil {
+		return runErr
+	}
+	fmt.Fprintln(out, "Argo seed is ready and the canonical root Application was applied. Verify child synchronization before application acceptance.")
+	return runErr
+}
+
+func reconcileContainer(ctx context.Context, projectServer incus.InstanceServer, descriptor descriptor, runtimeGeneration string) error {
 	restart, restartCancel := context.WithTimeout(ctx, 2*time.Minute)
-	runErr = incusops.Exec(
+	runErr := incusops.Exec(
 		restart,
 		projectServer,
 		descriptor.Instance,
@@ -223,7 +273,7 @@ func RunHost(ctx context.Context, args []string, out, errOut io.Writer) (result 
 	)
 	restartCancel()
 	if runErr != nil {
-		return fmt.Errorf("cannot reconcile staged runtime Secrets: %w", runErr)
+		return runErr
 	}
 	wait, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	runErr = waitRuntimeSecretGeneration(wait, runtimeGeneration, func(probe context.Context, generation string) error {
@@ -243,20 +293,6 @@ func RunHost(ctx context.Context, args []string, out, errOut io.Writer) (result 
 		})
 	}
 	cancel()
-	if runErr != nil {
-		return runErr
-	}
-	if runErr = runBootstrap(ctx, tools.Env, bootstrapPath, "--fresh-cluster", out, errOut); runErr != nil {
-		return runErr
-	}
-	if runErr = runBootstrap(ctx, tools.Env, bootstrapPath, "--check-ready", out, errOut); runErr != nil {
-		return runErr
-	}
-	// Argo creates the default AppProject before the bootstrap restricts it.
-	if runErr = tools.RunKubectlPrint(ctx, "apply", "--server-side", "--force-conflicts", "--field-manager="+fieldManager, "-f", manifests.file("root.yaml")); runErr != nil {
-		return runErr
-	}
-	fmt.Fprintln(out, "Argo seed is ready and the canonical root Application was applied. Verify child synchronization before application acceptance.")
 	return runErr
 }
 
@@ -317,7 +353,14 @@ func loadDescriptor(path string) (descriptor, error) {
 	if err != nil {
 		return descriptor{}, err
 	}
-	return descriptor{Project: project, Instance: instance, Address: address, Path: resolved, RuntimeSecrets: secrets}, nil
+	target := descriptor{Project: project, Instance: instance, Address: address, Path: resolved, RuntimeSecrets: secrets}
+	if backend, _ := get("backend"); backend == string(api.InstanceTypeVM) {
+		if len(object["vmState"]) == 0 || string(object["vmState"]) == "null" {
+			return descriptor{}, errors.New("compute VM descriptor requires vmState")
+		}
+		target.VMIdentityPath, err = get("identityPath")
+	}
+	return target, err
 }
 
 func verifyPrivateDirectory(path string) error {

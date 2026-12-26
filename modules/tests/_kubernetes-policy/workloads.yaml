@@ -524,22 +524,63 @@ spec:
       failureAction: Enforce
       cel:
         variables:
-        - name: mediaJobPods
+        - name: rawMediaJobPods
           expression: '[{''name'':dyn(object.metadata.name),''namespace'':dyn(object.metadata.namespace),''pod'':dyn(object.kind
             == ''CronJob'' ? object.spec.jobTemplate.spec.template.spec : object.spec.template.spec),
             ''bootstrap'':dyn(object.kind == ''Job'' && object.metadata.name == ''media-config-seerr''
             && params.metadata.annotations.seerrPhase == ''initial'')}]'
+        - &media-job-pods
+          name: mediaJobPods
+          expression: >-
+            variables.rawMediaJobPods.map(j, {
+            'name':dyn(j.name), 'namespace':dyn(j.namespace), 'pod':dyn(j.pod), 'bootstrap':dyn(j.bootstrap),
+            'claims':dyn(params.metadata.annotations.guarded == 'true' && j.namespace == 'media' &&
+            j.name in ['media-configarr','media-config-seerr'] ?
+            (j.bootstrap ? ['coordination','seerr-state'] : ['coordination']) : []),
+            'volumes':dyn(has(j.pod.volumes) ? j.pod.volumes : []),
+            'init':dyn(has(j.pod.initContainers) ? j.pod.initContainers : []),
+            'runtime':dyn((has(j.pod.containers) ? j.pod.containers : []) +
+            (has(j.pod.ephemeralContainers) ? j.pod.ephemeralContainers : []))})
+        - &media-writers
+          name: mediaWriters
+          expression: >-
+            variables.mediaJobPods.map(j, {'name':dyn(j.name), 'namespace':dyn(j.namespace),
+            'pod':dyn(j.pod), 'bootstrap':dyn(j.bootstrap), 'guarded':dyn(j.claims.size() > 0),
+            'writers':dyn(j.runtime + j.init.filter(c,!j.claims.exists(n,c.name == 'verify-' + n)))})
         expressions:
-        - expression: &media-configuration-storage-check 'variables.mediaJobPods.all(j, (has(j.pod.volumes) ? j.pod.volumes
-            : []).all(v, !has(v.hostPath)) && (j.name in [''media-configarr'',''media-config-seerr''] && j.namespace == ''media''
+        - &media-verifiers
+          expression: >-
+            variables.mediaJobPods.all(j,j.claims.size() == 0 ? j.volumes.all(v,!has(v.hostPath)) :
+            j.pod.automountServiceAccountToken == false &&
+            j.volumes.filter(v,has(v.hostPath)).size() == j.claims.size() &&
+            j.volumes.filter(v,v.name == 'retained-api') == [{'name':dyn('retained-api'),
+            'projected':dyn({'sources':[{'serviceAccountToken':dyn({'path':dyn('token'),'expirationSeconds':dyn(600)})},
+            {'configMap':dyn({'name':dyn('kube-root-ca.crt'),'items':dyn([{'key':'ca.crt','path':'ca.crt'}])})}]})}] &&
+            j.volumes.filter(v,has(v.projected) && v.projected.sources.exists(s,has(s.serviceAccountToken))).size()
+            == (j.bootstrap ? 2 : 1) &&
+            j.claims.all(n,j.volumes.filter(v,v.name == 'history-' + n) ==
+            [{'name':dyn('history-' + n),'hostPath':dyn({'type':'File','path':params.metadata.annotations.historyRoot
+            + '/' + (n == 'coordination' ? 'media-seerr-configuration' : 'seerr')})}] &&
+            j.init.filter(c,c.name == 'verify-' + n).size() == 1 &&
+            j.init.exists(c,c.name == 'verify-' + n && c == j.init[n == 'coordination' ? 0 : 1] &&
+            c.all(k,k in ['name','image','imagePullPolicy','resources','args','securityContext','volumeMounts']) &&
+            c.image == params.metadata.annotations.retainedHelper && c.args == ['verify','/payload',
+            string(n == 'coordination' ? params.metadata.annotations.coordinationPayload : params.metadata.annotations.seerrPayload)] &&
+            c.securityContext.runAsNonRoot && c.securityContext.readOnlyRootFilesystem &&
+            !c.securityContext.allowPrivilegeEscalation && c.securityContext.capabilities.drop == ['ALL'] &&
+            !has(c.securityContext.capabilities.add) && c.volumeMounts == [
+            {'name':dyn('retained-api'),'mountPath':dyn('/var/run/secrets/kubernetes.io/serviceaccount'),'readOnly':dyn(true)},
+            {'name':dyn('history-' + n),'mountPath':dyn('/history'),'readOnly':dyn(true)},
+            {'name':dyn(n),'mountPath':dyn('/payload'),'readOnly':dyn(true)}]))) &&
+            variables.mediaWriters.all(j,!j.guarded || j.writers.all(c,!has(c.volumeMounts) ||
+            c.volumeMounts.all(m,!(m.name in ['retained-api','history-coordination','history-seerr-state']))))
+          message: Only VM verifier init containers may read the claim's history file, private API token and read-only payload.
+        - expression: &media-configuration-storage-check 'variables.mediaWriters.all(j, (j.name in [''media-configarr'',''media-config-seerr''] && j.namespace == ''media''
             ? ((has(j.pod.volumes) ? j.pod.volumes : []).filter(v, has(v.persistentVolumeClaim)).size()
             == (j.bootstrap ? 2 : 1) && (has(j.pod.volumes) ? j.pod.volumes : []).filter(v,
             v.name == ''coordination'') == [{''name'':dyn(''coordination''),''persistentVolumeClaim'':dyn({''claimName'':''media-seerr-configuration''})}]
-            && ((has(j.pod.containers) ? j.pod.containers : []) + (has(j.pod.initContainers) ? j.pod.initContainers
-            : []) + (has(j.pod.ephemeralContainers) ? j.pod.ephemeralContainers : [])).filter(c, (has(c.volumeMounts)
-            ? c.volumeMounts : []).exists(m, m.name == ''coordination'')).size() == 1 && ((has(j.pod.containers)
-            ? j.pod.containers : []) + (has(j.pod.initContainers) ? j.pod.initContainers : []) + (has(j.pod.ephemeralContainers)
-            ? j.pod.ephemeralContainers : [])).all(c, (has(c.volumeMounts) ? c.volumeMounts : []).filter(m, m.name
+            && j.writers.filter(c, (has(c.volumeMounts) ? c.volumeMounts : []).exists(m, m.name == ''coordination'')).size()
+            == 1 && j.writers.all(c, (has(c.volumeMounts) ? c.volumeMounts : []).filter(m, m.name
             == ''coordination'').size() == 0 || (c.name == (j.name == ''media-configarr'' ? ''configarr'' : ''configure'')
             && (has(c.volumeMounts) ? c.volumeMounts : []).filter(m, m.name == ''coordination'')
             == [{''name'':dyn(''coordination''),''mountPath'':dyn(''/coordination'')}])) && (j.name != ''media-config-seerr''
@@ -549,15 +590,13 @@ spec:
             (j.bootstrap ? (has(c.env) ? c.env : []).exists(e, e.name == ''SEERR_INITIAL_OWNER'' && has(e.value)
             && e.value == ''true'') : (has(c.env) ? c.env : []).all(e, e.name != ''SEERR_INITIAL_OWNER'' || (has(e.value)
             && e.value != ''true''))) && (has(c.env) ? c.env : []).exists(e, e.name == ''NODE_EXTRA_CA_CERTS'') == j.bootstrap)
-            && (has(j.pod.volumes) ? j.pod.volumes : []).exists(v, has(v.projected) && has(v.projected.sources)
+            && (has(j.pod.volumes) ? j.pod.volumes : []).exists(v, (!j.guarded || v.name != ''retained-api'')
+            && has(v.projected) && has(v.projected.sources)
             && v.projected.sources.exists(s, has(s.serviceAccountToken))) == j.bootstrap)) && (j.bootstrap
             ? ((has(j.pod.volumes) ? j.pod.volumes : []).filter(v, v.name == ''seerr-state'')
             == [{''name'':dyn(''seerr-state''),''persistentVolumeClaim'':dyn({''claimName'':''media-seerr''})}]
-            && ((has(j.pod.containers) ? j.pod.containers : []) + (has(j.pod.initContainers) ? j.pod.initContainers
-            : []) + (has(j.pod.ephemeralContainers) ? j.pod.ephemeralContainers : [])).filter(c, (has(c.volumeMounts)
-            ? c.volumeMounts : []).exists(m, m.name == ''seerr-state'')).size() == 1 && ((has(j.pod.containers)
-            ? j.pod.containers : []) + (has(j.pod.initContainers) ? j.pod.initContainers : []) + (has(j.pod.ephemeralContainers)
-            ? j.pod.ephemeralContainers : [])).all(c, (has(c.volumeMounts) ? c.volumeMounts : []).filter(m, m.name
+            && j.writers.filter(c, (has(c.volumeMounts) ? c.volumeMounts : []).exists(m, m.name == ''seerr-state'')).size()
+            == 1 && j.writers.all(c, (has(c.volumeMounts) ? c.volumeMounts : []).filter(m, m.name
             == ''seerr-state'').size() == 0 || (c.name == ''configure'' && (has(c.volumeMounts) ? c.volumeMounts : []).filter(m, m.name == ''seerr-state'')
             == [{''name'':dyn(''seerr-state''),''mountPath'':dyn(''/seerr-state''),''readOnly'':dyn(true)}]
             && (has(c.env) ? c.env : []).filter(e, e.name == ''SEERR_INITIAL_OWNER'')
@@ -566,12 +605,9 @@ spec:
             && ((has(j.pod.containers) ? j.pod.containers : []) + (has(j.pod.initContainers) ? j.pod.initContainers : [])
             + (has(j.pod.ephemeralContainers) ? j.pod.ephemeralContainers : [])).all(c,
             (has(c.volumeMounts) ? c.volumeMounts : []).all(m, m.name != ''seerr-state''))))) : ((has(j.pod.volumes)
-            ? j.pod.volumes : []).all(v, !has(v.persistentVolumeClaim)) && ((has(j.pod.containers) ? j.pod.containers
-            : []) + (has(j.pod.initContainers) ? j.pod.initContainers : []) + (has(j.pod.ephemeralContainers) ?
-            j.pod.ephemeralContainers : [])).all(c, (has(c.volumeMounts) ? c.volumeMounts : []).all(m,
+            ? j.pod.volumes : []).all(v, !has(v.persistentVolumeClaim)) && j.writers.all(c, (has(c.volumeMounts) ? c.volumeMounts : []).all(m,
             !(m.name in [''seerr-state'',''coordination'']))))) && (!(j.name in [''media-configarr'',''media-config-seerr''])
-            || ((has(j.pod.containers) ? j.pod.containers : []) + (has(j.pod.initContainers) ? j.pod.initContainers : [])
-            + (has(j.pod.ephemeralContainers) ? j.pod.ephemeralContainers : [])).all(c, (has(c.envFrom) ? c.envFrom : []).all(e,
+            || j.writers.all(c, (has(c.envFrom) ? c.envFrom : []).all(e,
             !has(e.secretRef)) && (j.name != ''media-config-seerr'' || (has(c.env) ? c.env : []).all(e,
             !has(e.valueFrom) || !has(e.valueFrom.secretKeyRef))) && (has(c.volumeMounts) ? c.volumeMounts : []).all(m, (has(j.pod.volumes) ? j.pod.volumes : [])
             .filter(v, v.name == m.name && (has(v.secret) || (has(v.projected) && has(v.projected.sources)
@@ -583,9 +619,9 @@ spec:
             i.key == i.path))))))'
           message: Only Configarr and Seerr mount the integration-owned coordination claim at /coordination;
             only the initial Seerr bootstrap Job reads private state; Seerr uses explicitly selected credentials read-only;
-            no hostPath or whole-Secret envFrom. Every Seerr pod has one container and automountServiceAccountToken
+            no writer hostPath or whole-Secret envFrom. Every Seerr pod has one container and automountServiceAccountToken
             false; only the initial bootstrap Job uses media-config-seerr-bootstrap, SEERR_INITIAL_OWNER=true,
-            NODE_EXTRA_CA_CERTS and a projected ServiceAccount token, and it must have all of them.
+            NODE_EXTRA_CA_CERTS and a writer-projected ServiceAccount token, and it must have all of them.
         paramKind:
           apiVersion: v1
           kind: Namespace
@@ -613,7 +649,7 @@ spec:
             e.file.startsWith(a.spec.source.path.substring(variables.bundle.expected.prefix.size()) + '/')
             && ((has(a.spec.source.directory) && has(a.spec.source.directory.recurse) && a.spec.source.directory.recurse)
             || !e.file.substring(a.spec.source.path.substring(variables.bundle.expected.prefix.size()).size()+1).contains('/'))))})
-        - name: mediaJobPods
+        - name: rawMediaJobPods
           expression: >-
             variables.mediaOwnership.map(x, {'name':dyn(x.entry.object.metadata.name),
             'namespace':dyn(has(x.entry.object.metadata.namespace) && x.entry.object.metadata.namespace != ''
@@ -621,12 +657,15 @@ spec:
             'pod':dyn(x.entry.object.kind == 'CronJob' ? x.entry.object.spec.jobTemplate.spec.template.spec
             : x.entry.object.spec.template.spec), 'bootstrap':dyn(x.entry.object.kind == 'Job'
             && x.entry.object.metadata.name == 'media-config-seerr' && params.metadata.annotations.seerrPhase == 'initial')})
+        - *media-job-pods
+        - *media-writers
         expressions:
         - expression: '[''Job'',''CronJob''].all(kind, [''media-configarr'',''media-config-seerr''].all(name, variables.mediaJobs.filter(j,
             j.kind == kind && j.metadata.name == name && j.metadata.namespace == ''media'').size() == 1))'
           message: Both Configarr and Seerr require one Job and one CronJob in the original configuration source.
         - expression: variables.mediaOwnership.all(x, x.owners.size() == 1) && variables.mediaJobPods.all(j, j.namespace != '')
           message: Every configuration-source Job/CronJob has one original Application owner and resolves an effective namespace.
+        - *media-verifiers
         - expression: *media-configuration-storage-check
           message: Every Job/CronJob in the configuration source obeys the storage prohibition, regardless of name;
             omitted namespace resolves through its sole Application destination.

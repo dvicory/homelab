@@ -3,6 +3,7 @@
 package main
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -84,6 +85,54 @@ func TestPendingFirstStart(t *testing.T) {
 		if pendingFirstStart(&instance) {
 			t.Fatalf("unsafe first start accepted: %+v", instance)
 		}
+	}
+}
+
+func TestInterruptedVMCreate(t *testing.T) {
+	bundle := t.TempDir()
+	for _, name := range []string{"metadata.tar.xz", "rootfs.qcow2"} {
+		if err := os.WriteFile(filepath.Join(bundle, name), []byte(name), 0o400); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fingerprint, err := imageFingerprint(bundle, "rootfs.qcow2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const id = "12345678-1234-4234-8234-123456789abc"
+	config := api.ConfigMap{
+		"user.homelab.bundle": bundle, "volatile.base_image": fingerprint,
+		"volatile.apply_template": "create", "volatile.uuid": id, "volatile.uuid.generation": id,
+	}
+	vm := api.Instance{
+		Type: string(api.InstanceTypeVM), Status: "Stopped", LastUsedAt: time.Unix(0, 0),
+		InstancePut: api.InstancePut{Config: config}, ExpandedConfig: maps.Clone(config),
+	}
+	if err := checkExistingCreate(&vm, bundle); err != nil {
+		t.Fatalf("initialized VM cannot resume: %v", err)
+	}
+	for name, change := range map[string]func(*api.Instance){
+		"unknown bundle":    func(v *api.Instance) { delete(v.Config, "user.homelab.bundle") },
+		"different bundle":  func(v *api.Instance) { v.Config["user.homelab.bundle"] = "other" },
+		"different image":   func(v *api.Instance) { v.Config["volatile.base_image"] = "other" },
+		"used":              func(v *api.Instance) { v.LastUsedAt = time.Unix(1, 0) },
+		"unknown last use":  func(v *api.Instance) { v.LastUsedAt = time.Time{} },
+		"saved state":       func(v *api.Instance) { v.Stateful = true },
+		"copy":              func(v *api.Instance) { v.Config["volatile.apply_template"] = "copy" },
+		"consumed trigger":  func(v *api.Instance) { delete(v.ExpandedConfig, "volatile.apply_template") },
+		"started":           func(v *api.Instance) { v.Config["volatile.vsock_id"] = "42" },
+		"expanded vsock":    func(v *api.Instance) { v.ExpandedConfig["volatile.vsock_id"] = "" },
+		"missing identity":  func(v *api.Instance) { delete(v.Config, "volatile.uuid") },
+		"restored snapshot": func(v *api.Instance) { v.Config["volatile.uuid.generation"] = "12345678-1234-4234-8234-123456789abd" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			other := vm
+			other.Config, other.ExpandedConfig = maps.Clone(config), maps.Clone(config)
+			change(&other)
+			if checkExistingCreate(&other, bundle) == nil {
+				t.Fatal("unsafe VM resume accepted")
+			}
+		})
 	}
 }
 
@@ -252,6 +301,98 @@ func TestBackendBoundary(t *testing.T) {
 	}
 }
 
+func TestVMStateAttachment(t *testing.T) {
+	spec := descriptor{
+		Backend: api.InstanceTypeVM, Profile: "compute", Pool: "pool", Project: "compute", Instance: "node",
+		Config: api.ConfigMap{}, ProjectConfig: api.ConfigMap{"features.storage.volumes": "true", "restricted.devices.disk": "managed"},
+		Devices: api.DevicesMap{"root": {"type": "disk", "path": "/", "pool": "pool"}},
+		VMState: &vmState{Volume: "data", FilesystemUUID: "12345678-1234-1234-1234-123456789abc"},
+	}
+	if err := checkVMDescriptor(spec); err != nil {
+		t.Fatal(err)
+	}
+	withoutState := spec
+	withoutState.VMState = nil
+	if checkVMDescriptor(withoutState) == nil {
+		t.Fatal("VM without a state volume accepted")
+	}
+	vm := &api.Instance{
+		Type:        string(api.InstanceTypeVM),
+		InstancePut: api.InstancePut{Profiles: []string{"compute"}, Devices: spec.localDevices()},
+		ExpandedDevices: api.DevicesMap{
+			"root":  spec.Devices["root"],
+			"state": {"type": "disk", "pool": "pool", "source": "data", "readonly": "false"},
+		},
+	}
+	if err := checkInstance(spec, vm); err != nil {
+		t.Fatal(err)
+	}
+	vm.Devices = nil
+	if checkInstance(spec, vm) == nil {
+		t.Fatal("inherited state disk accepted")
+	}
+	vm.Devices = spec.localDevices()
+	vm.Devices["state"]["source"] = "other"
+	if checkInstance(spec, vm) == nil {
+		t.Fatal("different local volume accepted")
+	}
+	vm.Devices = spec.localDevices()
+	vm.ExpandedDevices["state"]["path"] = "/srv/state"
+	if checkInstance(spec, vm) == nil {
+		t.Fatal("filesystem share accepted instead of block disk")
+	}
+	spec.Devices["state"] = vm.ExpandedDevices["state"]
+	if checkVMDescriptor(spec) == nil {
+		t.Fatal("state in profile accepted")
+	}
+	delete(spec.Devices, "state")
+	spec.Backend = api.InstanceTypeContainer
+	if checkVMDescriptor(spec) == nil {
+		t.Fatal("container accepted a VM block disk")
+	}
+}
+
+func TestExclusiveStateVolume(t *testing.T) {
+	spec := descriptor{Project: "compute", Instance: "node", VMState: &vmState{Volume: "data"}}
+	var volume api.StorageVolume
+	volume.Name, volume.Type, volume.ContentType = "data", "custom", "block"
+	volume.Config = api.ConfigMap{"security.shared": "false"}
+	if err := checkStateVolume(spec, &volume, false); err != nil {
+		t.Fatal(err)
+	}
+	volume.UsedBy = []string{"/1.0/instances/node?project=compute"}
+	if err := checkStateVolume(spec, &volume, true); err != nil {
+		t.Fatal(err)
+	}
+	if checkStateVolume(spec, &volume, false) == nil {
+		t.Fatal("create accepted an attached volume")
+	}
+	volume.UsedBy[0] = "/1.0/instances/other?project=compute"
+	if checkStateVolume(spec, &volume, true) == nil {
+		t.Fatal("replace accepted another owner's volume")
+	}
+	volume.UsedBy = nil
+	volume.Config["security.shared"] = "true"
+	if checkStateVolume(spec, &volume, false) == nil {
+		t.Fatal("shared volume accepted")
+	}
+	volume.Config["security.shared"] = "false"
+	volume.ContentType = "filesystem"
+	if checkStateVolume(spec, &volume, false) == nil {
+		t.Fatal("filesystem volume accepted")
+	}
+}
+
+func TestVMStateBundleMismatch(t *testing.T) {
+	bundle := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bundle, "vm-state.json"), []byte(`{"volume":"data","filesystemUUID":"12345678-1234-1234-1234-123456789abc"}`), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	if checkBundleState(bundle, &vmState{Volume: "data", FilesystemUUID: "12345678-1234-1234-1234-123456789abd"}) == nil {
+		t.Fatal("a stale bundle can select a different filesystem")
+	}
+}
+
 func TestVMFilesystemIDMap(t *testing.T) {
 	uid, gid, err := parseRawIDMap("uid 1000000-1065535 0-65535\ngid 1000000-1000504 0-504\ngid 505 505\ngid 1000506-1065535 506-65535")
 	if err != nil || !reflect.DeepEqual(uid, []idRange{{nsid: 0, hostid: 1000000, rangeN: 65536}}) || !reflect.DeepEqual(gid, []idRange{
@@ -261,8 +402,12 @@ func TestVMFilesystemIDMap(t *testing.T) {
 	}) {
 		t.Fatalf("VM map lost the media capability hole: uid=%v gid=%v err=%v", uid, gid, err)
 	}
-	vm := &api.Instance{Type: string(api.InstanceTypeVM), ExpandedConfig: api.ConfigMap{"raw.idmap": "gid 505 505"}}
-	if err := checkInstanceIDMap(vm, "volatile.idmap.next", uid, gid); err == nil {
+	vm := descriptor{
+		Backend: api.InstanceTypeVM, Config: api.ConfigMap{"raw.idmap": "gid 505 505"},
+		ProjectConfig: api.ConfigMap{"features.storage.volumes": "true", "restricted.devices.disk": "managed"},
+		VMState:       &vmState{Volume: "data", FilesystemUUID: "12345678-1234-1234-1234-123456789abc"},
+	}
+	if err := checkVMDescriptor(vm); err == nil {
 		t.Fatal("a storage grant alone must not authorize VM root access")
 	}
 	for _, raw := range []string{"", "both 100-101 0", "both 4294967296 0", "both 10-9 0-1", "other 1 1"} {

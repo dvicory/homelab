@@ -63,6 +63,7 @@ in
   };
 
   den.aspects.virtualization.compute = {
+    includes = [ den.aspects.virtualization.compute-credentials ];
     settings = {
       imports = [
         (
@@ -146,6 +147,20 @@ in
           translated ones.
         '';
       };
+      vmState = mkOption {
+        type = types.nullOr (
+          types.submodule {
+            options = {
+              volume = mkOption { type = types.strMatching "[A-Za-z0-9_-]+"; };
+              filesystemUUID = mkOption {
+                type = types.strMatching "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+              };
+            };
+          }
+        );
+        default = null;
+        description = "Existing exclusive Incus custom block volume and ext4 UUID for VM /srv/state.";
+      };
       stateRoot = mkOption {
         type = types.str;
         description = "Host-owned parent for the selected services' retained state.";
@@ -211,7 +226,7 @@ in
           mode = "0700";
         }
       ]
-      ++ [
+      ++ lib.optionals (cfg.backend == "container") [
         {
           directories = [ cfg.stateRoot ];
           user = toString (mapPlan.hostUid 0);
@@ -370,29 +385,24 @@ in
           })
           // cfg.instanceConfig
           // lib.optionalAttrs (capabilityGids != [ ]) { "raw.idmap" = idmapPlan.rawIdmap; };
-        baseDevices = lib.mapAttrs (
-          _: entry:
-          let
-            device = removeAttrs entry [ "requiredPath" ];
-          in
-          if !isContainer && (entry.type or null) == "disk" && (entry.source or null) != null then
-            removeAttrs device [
-              "propagation"
-              "recursive"
-            ]
-            // {
-              "io.bus" = "virtiofs";
-            }
+        # A VM may attach only its managed root through the profile. In
+        # particular, do not expose the host's credential staging directories.
+        profileDevices =
+          if isContainer then
+            cfg.devices
           else
-            device
+            lib.filterAttrs (_: entry: (entry.type or null) != "disk" || !(entry ? source)) cfg.devices;
+        vmShares = lib.filterAttrs (
+          name: entry: name != "identity" && (entry.type or null) == "disk" && entry ? source
         ) cfg.devices;
+        baseDevices = lib.mapAttrs (_: entry: removeAttrs entry [ "requiredPath" ]) profileDevices;
         requiredDeviceEntries = lib.filterAttrs (
           _: entry:
           (entry.type or null) == "disk"
           && (entry.required or "false") == "true"
           && (entry.source or null) != null
           && (entry.source or null) != cfg.identityPath
-        ) cfg.devices;
+        ) profileDevices;
         missingRequiredPathMetadata = lib.attrNames (
           lib.filterAttrs (_: entry: (entry.requiredPath or null) == null) requiredDeviceEntries
         );
@@ -408,9 +418,12 @@ in
         deviceDiskPaths = lib.filter (path: path != null) (
           lib.mapAttrsToList (
             _: entry: if (entry.type or null) == "disk" then entry.source or null else null
-          ) cfg.devices
+          ) profileDevices
         );
         devices =
+          assert lib.assertMsg (
+            if isContainer then cfg.vmState == null else cfg.vmState != null && stateGuestPath == "/srv/state"
+          ) "Compute VMs require vmState at /srv/state; containers use the host state directory instead.";
           assert lib.assertMsg (
             isContainer || grant == null
           ) "Compute VM accelerator delivery is not qualified; remove the accelerator grant for a VM.";
@@ -430,12 +443,12 @@ in
             "Retained paths share one writable state root; a read-only source needs its own attachment: ${lib.concatStringsSep ", " readOnlyRetained}";
           baseDevices
           // grantDevices
-          // {
+          // lib.optionalAttrs isContainer {
             state = {
               type = "disk";
               source = cfg.stateRoot;
               path = stateGuestPath;
-              ${if isContainer then "propagation" else "io.bus"} = if isContainer then "rprivate" else "virtiofs";
+              propagation = "rprivate";
               readonly = "false";
               required = "true";
             };
@@ -445,13 +458,13 @@ in
               path = "/srv/secrets";
               readonly = "true";
               required = "true";
-              ${if isContainer then null else "io.bus"} = "virtiofs";
             };
           };
         projectConfig = {
           ${adoptionOwnerKey} = "${host.name}/${cfg.instance}";
           "features.images" = "true";
           "features.networks" = "false";
+          ${if isContainer then null else "features.storage.volumes"} = "true";
           restricted = "true";
           "restricted.containers.interception" = "block";
           "restricted.containers.lowlevel" = "block";
@@ -459,8 +472,8 @@ in
             idmapPlan.permittedHostGidRanges;
           "restricted.containers.nesting" = "allow";
           "restricted.containers.privilege" = "isolated";
-          "restricted.devices.disk" = "allow";
-          "restricted.devices.disk.paths" = lib.concatStringsSep "," (
+          "restricted.devices.disk" = if isContainer then "allow" else "managed";
+          ${if isContainer then "restricted.devices.disk.paths" else null} = lib.concatStringsSep "," (
             lib.unique (
               [
                 cfg.stateRoot
@@ -548,65 +561,71 @@ in
           ${config.systemd.services.incus-preseed.script}
         '';
 
-        requiredPaths = [
-          {
+        requiredPaths =
+          lib.optional isContainer {
             path = cfg.stateRoot;
             uid = idmapPlan.hostUid 0;
             gid = idmapPlan.hostGid 0;
             mode = "0755";
             readOnly = false;
           }
-          {
-            path = cfg.identityPath;
-            uid = idmapPlan.hostUid 0;
-            gid = idmapPlan.hostGid 0;
-            mode = "0700";
-            readOnly = false;
+          ++ [
+            {
+              path = cfg.identityPath;
+              uid = idmapPlan.hostUid 0;
+              gid = idmapPlan.hostGid 0;
+              mode = "0700";
+              readOnly = false;
+            }
+            {
+              path = secretPath;
+              uid = idmapPlan.hostUid 0;
+              gid = idmapPlan.hostGid 0;
+              mode = "0700";
+              readOnly = true;
+              fsType = "tmpfs";
+            }
+          ]
+          ++ deviceRequiredPaths;
+        descriptor =
+          lib.optionalAttrs (!isContainer) {
+            inherit (cfg) vmState;
+            inherit secretPath;
           }
-          {
-            path = secretPath;
-            uid = idmapPlan.hostUid 0;
-            gid = idmapPlan.hostGid 0;
-            mode = "0700";
-            readOnly = true;
-            fsType = "tmpfs";
-          }
-        ]
-        ++ deviceRequiredPaths;
-        descriptor = {
-          inherit
-            publicKey
-            projectConfig
-            poolPath
-            networkConfig
-            requiredPaths
-            devices
-            ;
-          inherit (cfg)
-            project
-            instance
-            profile
-            pool
-            network
-            address
-            idmapBase
-            idmapSize
-            retainedPaths
-            identityPath
-            backend
-            ;
-          # The generator only matters on the workstation that runs `agenix generate`.
-          runtimeSecrets = lib.mapAttrs (_: entry: removeAttrs entry [ "generator" ]) cfg.runtimeSecrets;
-          # The profile is rendered from the effective config, so the descriptor
-          # must carry that same value or the adoption gate compares the desired
-          # envelope against something the same evaluation never produced.
-          config = instanceConfig;
-          baseConfig = cfg.instanceConfig;
-          inherit capabilityGids;
-          idmap = {
-            inherit (idmapPlan) uid gid;
+          // {
+            inherit
+              publicKey
+              projectConfig
+              poolPath
+              networkConfig
+              requiredPaths
+              devices
+              ;
+            inherit (cfg)
+              project
+              instance
+              profile
+              pool
+              network
+              address
+              idmapBase
+              idmapSize
+              retainedPaths
+              identityPath
+              backend
+              ;
+            # The generator only matters on the workstation that runs `agenix generate`.
+            runtimeSecrets = lib.mapAttrs (_: entry: removeAttrs entry [ "generator" ]) cfg.runtimeSecrets;
+            # The profile is rendered from the effective config, so the descriptor
+            # must carry that same value or the adoption gate compares the desired
+            # envelope against something the same evaluation never produced.
+            config = instanceConfig;
+            baseConfig = cfg.instanceConfig;
+            inherit capabilityGids;
+            idmap = {
+              inherit (idmapPlan) uid gid;
+            };
           };
-        };
       in
       {
         environment.systemPackages = [ computeRuntime ];
@@ -621,12 +640,10 @@ in
         # lifecycle lock; a conflict therefore aborts before preseed mutation.
         systemd.services.incus-preseed.serviceConfig.ExecStart = lib.mkForce lockedPreseed;
 
-        systemd.tmpfiles.rules = [
-          "d ${persistentStateRoot} 0755 ${toString (idmapPlan.hostUid 0)} ${toString (idmapPlan.hostGid 0)} -"
-        ];
+        systemd.tmpfiles.rules = lib.optional isContainer "d ${persistentStateRoot} 0755 ${toString (idmapPlan.hostUid 0)} ${toString (idmapPlan.hostGid 0)} -";
         # A tmpfiles rule would also write the marker onto the root filesystem
         # whenever /persist is not mounted.
-        systemd.services.compute-state-marker = {
+        systemd.services.compute-state-marker = lib.mkIf isContainer {
           description = "Mark the persistent compute state root";
           wantedBy = [ "multi-user.target" ];
           after = [ "systemd-tmpfiles-setup.service" ];
@@ -752,8 +769,8 @@ in
 
         assertions = [
           {
-            assertion = isContainer;
-            message = "Cannot activate ${cfg.instance} as a VM: the restricted Incus project cannot map guest root for virtiofs. Keep the container; do not relax project restrictions.";
+            assertion = isContainer || (vmShares == { } && capabilityGids == [ ]);
+            message = "Cannot activate ${cfg.instance} as a VM: host filesystem shares and media ID maps are not qualified in the restricted Incus project.";
           }
           {
             assertion = !directIngress || builtins.length ingressLanInterfaces == 1;

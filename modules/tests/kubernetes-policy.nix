@@ -18,6 +18,19 @@
         config.den.hosts.${cluster.hostSystem}.${cluster.hostName}.settings.virtualization.compute;
       resources = config.flake.clusterResources.prod-home;
       original = self.nixidyEnvs.${system}.prod-home;
+      directories =
+        (builtins.fromJSON (builtins.readFile (rootPath + "/assets/helper-release/verified.json")))
+        .artifacts.retained-directories-image;
+      verifierPayload =
+        child: claim:
+        builtins.toJSON {
+          ${child} = {
+            inherit (compute.retainedPaths.${child}) uid gid mode;
+            inherit claim;
+            namespace = "media";
+            pv = claim;
+          };
+        };
       python = pkgs.python3.withPackages (ps: [ ps.pyyaml ]);
       policySource = ./_kubernetes-policy;
       canonicalManifests = rootPath + "/generated/manifests/prod-home";
@@ -88,12 +101,42 @@
           bootstrap = rendered.config.build.bootstrapPackage;
         };
       renders = map mkVariant variants;
+      # Run the real VM transform, including the two-claim bootstrap and the
+      # tokenless periodic writer, without switching prod-home to a VM.
+      initial = lib.findFirst (v: v.name == "normal-initial-direct") null renders;
+      guarded =
+        (initial.rendered.override (args: {
+          modules =
+            args.modules
+            ++ lib.optionals (compute.vmState == null) [
+              config.den.aspects.kubernetes.retained-pods.k8s-manifests
+              { applications.retained-storage.annotations."argocd.argoproj.io/sync-wave" = lib.mkForce "-3"; }
+            ];
+        })).config.applications;
+      guardedSample = pkgs.writeText "guarded-policy-sample.json" (
+        builtins.toJSON {
+          apps = guarded.apps.objects;
+          media = lib.filter (
+            o:
+            lib.elem o.kind [
+              "Job"
+              "CronJob"
+              "ServiceAccount"
+            ]
+          ) guarded.media-configuration.objects;
+        }
+      );
       expectedFor =
         rendered: inventory:
         pkgs.writeText "policy-expected.json" (
           builtins.toJSON {
             environment = { inherit (environment) domain backupDomain; };
             computeResources = {
+              guarded = compute.vmState != null;
+              retainedHelper = "${directories.repository}@${directories.digest}";
+              historyRoot = "${compute.stateGuestPath}/.homelab-history";
+              coordinationPayload = verifierPayload "media-seerr-configuration" "media-seerr-configuration";
+              seerrPayload = verifierPayload "seerr" "media-seerr";
               inherit (compute) instance;
               mediaPaths = { inherit (resources.mediaPaths) data library; };
               retainedPaths.identity-kanidm = { inherit (compute.retainedPaths.identity-kanidm) guestPath; };
@@ -282,6 +325,11 @@
               python ${helper} binding --inputs ${inputsPackage} ${schemaArgs} \
                 --tools ${lib.escapeShellArg policyTools} > "$out"
             '';
+        prod-home-guarded-policy = pkgs.runCommand "prod-home-guarded-policy" { } ''
+          ${lib.getExe python} ${policySource}/test_guarded.py ${lib.getExe kyverno} \
+            ${guardedSample} ${expectedFor initial.rendered initial.cluster}
+          touch "$out"
+        '';
         prod-home-manifests-policy =
           pkgs.runCommand "prod-home-manifests-policy"
             {

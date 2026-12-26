@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
@@ -42,8 +43,10 @@ const (
 )
 
 var (
-	validName = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
-	errHelp   = errors.New("help")
+	validName    = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+	validUUID    = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+	errHelp      = errors.New("help")
+	errVMSecrets = errors.New("VM runtime Secret preflight failed")
 )
 
 const usage = "usage: compute-guest [--spec PATH] [--bundle PATH] [--confirm NAME] [--lock-fd FD] adopt|inspect|create|replace"
@@ -57,6 +60,8 @@ type cliArgs struct {
 }
 
 type descriptor struct {
+	VMState        *vmState              `json:"vmState"`
+	SecretPath     string                `json:"secretPath"`
 	Backend        api.InstanceType      `json:"backend"`
 	Project        string                `json:"project"`
 	Instance       string                `json:"instance"`
@@ -76,6 +81,11 @@ type descriptor struct {
 	IDMapBase      int64                 `json:"idmapBase"`
 	IDMapSize      int64                 `json:"idmapSize"`
 	IDMap          map[string][]idMapRow `json:"idmap"`
+}
+
+type vmState struct {
+	Volume         string `json:"volume"`
+	FilesystemUUID string `json:"filesystemUUID"`
 }
 
 type requiredPath struct {
@@ -117,6 +127,9 @@ func main() {
 			return
 		}
 		fmt.Fprintf(os.Stderr, "compute-guest: %v\n", err)
+		if errors.Is(err, errVMSecrets) {
+			os.Exit(bootstrap.VMSecretsUnavailable)
+		}
 		os.Exit(1)
 	}
 }
@@ -210,48 +223,34 @@ func run(argv []string) error {
 	if err != nil {
 		return err
 	}
+	if spec.Backend == api.InstanceTypeVM {
+		if err := checkBundleState(selected, spec.VMState); err != nil {
+			return err
+		}
+	}
 	if args.operation == "replace" && args.confirm != spec.Instance {
 		return fmt.Errorf("explicit acknowledgment required: --confirm %s", spec.Instance)
 	}
 	if args.operation == "replace" && instance == nil {
 		return errors.New("instance is absent; use create with a declared bundle")
 	}
-	var fingerprint string
 	if args.operation == "create" && instance != nil {
-		oldReference := instance.Config["user.homelab.bundle"]
-		if oldReference == "" {
-			return errors.New("existing instance has unknown image provenance; use replace")
+		if err := checkExistingCreate(instance, selected); err != nil {
+			return err
 		}
-		if selected != oldReference {
-			return errors.New("creation cannot update an existing instance; use replace")
-		}
-		if !pendingFirstStart(instance) {
-			if instance.Status != "Running" {
-				return fmt.Errorf("existing instance is %s; create will not start a previously used guest", instance.Status)
-			}
-			if err := waitReady(projectServer, spec.Instance); err != nil {
+		if instance.Status == "Running" {
+			if err := waitReady(projectServer, spec); err != nil {
 				return err
 			}
 			fmt.Printf("%s/%s already exists and conforms; its root was preserved.\n", spec.Project, spec.Instance)
 			return nil
-		}
-		var rootfsName string
-		rootfsName, err = imageRootfs(spec.Backend)
-		if err != nil {
-			return err
-		}
-		fingerprint, err = imageFingerprint(selected, rootfsName)
-		if err != nil {
-			return err
-		}
-		if instance.Config["volatile.base_image"] != fingerprint {
-			return errors.New("initialized instance has a different base image; refusing first start")
 		}
 		err = startInstance(projectServer, spec)
 	} else {
 		if err := retainBundle(spec, selected); err != nil {
 			return err
 		}
+		var fingerprint string
 		fingerprint, err = importImage(projectServer, selected, spec.Backend)
 		if err != nil {
 			return err
@@ -367,6 +366,9 @@ func loadDescriptor(path string) (descriptorData, error) {
 	if _, err := imageRootfs(spec.Backend); err != nil {
 		return descriptorData{}, err
 	}
+	if err := checkVMDescriptor(spec); err != nil {
+		return descriptorData{}, err
+	}
 	return descriptorData{spec: spec, raw: raw}, nil
 }
 
@@ -385,17 +387,33 @@ func inspectEnvelope(server, projectServer incus.InstanceServer, spec descriptor
 	if err := checkInstance(spec, instance); err != nil {
 		return nil, err
 	}
+	if err := checkVolume(projectServer, spec, instance); err != nil {
+		return nil, err
+	}
 	if err := checkIDMap(server, spec, instance, operation == "create"); err != nil {
 		return nil, err
 	}
-	if err := checkRequiredPaths(spec); err != nil {
+	// Keep inspect fail-closed, but distinguish a payload failure only after
+	// the running VM and its SSH pair have passed all other envelope checks.
+	inspectVM := operation == "inspect" && spec.VMState != nil && instance != nil && instance.Status == "Running"
+	if err := checkRequiredPaths(spec, false); err != nil {
 		return nil, err
+	}
+	if inspectVM {
+		if err := checkIdentity(spec); err != nil {
+			return nil, err
+		}
 	}
 	if err := checkRuntimeSecrets(spec, operation != "inspect"); err != nil {
+		if inspectVM {
+			return nil, fmt.Errorf("%w: %w", errVMSecrets, err)
+		}
 		return nil, err
 	}
-	if err := checkIdentity(spec); err != nil {
-		return nil, err
+	if !inspectVM {
+		if err := checkIdentity(spec); err != nil {
+			return nil, err
+		}
 	}
 	return instance, nil
 }
@@ -442,6 +460,64 @@ func currentInstance(server incus.InstanceServer, name string) (*api.Instance, e
 	return nil, nil
 }
 
+func checkVMDescriptor(spec descriptor) error {
+	if spec.VMState != nil {
+		if spec.Backend != api.InstanceTypeVM || !validName.MatchString(spec.VMState.Volume) ||
+			!validUUID.MatchString(spec.VMState.FilesystemUUID) {
+			return errors.New("invalid VM state volume or filesystem UUID")
+		}
+	}
+	if spec.Backend == api.InstanceTypeVM {
+		if spec.VMState == nil {
+			return errors.New("VM requires a state volume and filesystem UUID")
+		}
+		if spec.ProjectConfig["features.storage.volumes"] != "true" || spec.ProjectConfig["restricted.devices.disk"] != "managed" || spec.Config["raw.idmap"] != "" {
+			return errors.New("VM requires project-local managed disks without host ID mappings")
+		}
+		for name, device := range spec.Devices {
+			if name == "state" || (device["type"] == "disk" && (device["path"] != "/" || device["pool"] != spec.Pool || device["source"] != "")) {
+				return errors.New("only the managed root disk may be supplied by the VM profile")
+			}
+		}
+	}
+	return nil
+}
+
+func (spec descriptor) localDevices() api.DevicesMap {
+	if spec.VMState == nil {
+		return nil
+	}
+	return api.DevicesMap{
+		"state": {"type": "disk", "pool": spec.Pool, "source": spec.VMState.Volume, "readonly": "false"},
+	}
+}
+
+func checkVolume(server incus.InstanceServer, spec descriptor, instance *api.Instance) error {
+	if spec.VMState == nil {
+		return nil
+	}
+	volume, _, err := server.GetStoragePoolVolume(spec.Pool, "custom", spec.VMState.Volume)
+	if err != nil {
+		return fmt.Errorf("inspect existing VM state volume: %w", err)
+	}
+	return checkStateVolume(spec, volume, instance != nil)
+}
+
+func checkStateVolume(spec descriptor, volume *api.StorageVolume, attached bool) error {
+	if volume.Name != spec.VMState.Volume || volume.Type != "custom" || volume.ContentType != "block" || volume.Config["security.shared"] != "false" {
+		return errors.New("VM state requires an explicitly nonshared custom block volume")
+	}
+	// No other instance (even stopped) or profile may hold a reference.
+	owner := "/1.0/instances/" + spec.Instance
+	if spec.Project != "default" {
+		owner += "?project=" + spec.Project
+	}
+	if (!attached && len(volume.UsedBy) != 0) || (attached && (len(volume.UsedBy) != 1 || volume.UsedBy[0] != owner)) {
+		return errors.New("VM state volume has unexpected references")
+	}
+	return nil
+}
+
 func checkInstance(spec descriptor, instance *api.Instance) error {
 	if instance == nil {
 		return nil
@@ -453,17 +529,32 @@ func checkInstance(spec descriptor, instance *api.Instance) error {
 		}
 		actual[key] = value
 	}
-	if instance.Type != string(spec.Backend) || !reflect.DeepEqual(instance.Profiles, []string{spec.Profile}) || !reflect.DeepEqual(actual, spec.Config) || !reflect.DeepEqual(instance.ExpandedDevices, spec.Devices) {
+	expected := spec.Devices
+	if spec.Backend == api.InstanceTypeVM {
+		local := spec.localDevices()
+		if len(instance.Devices) != len(local) || (len(local) != 0 && !reflect.DeepEqual(instance.Devices, local)) {
+			return errors.New("existing VM has incompatible instance-local disks; refusing mutation")
+		}
+		if len(local) != 0 {
+			expected = maps.Clone(spec.Devices)
+			maps.Copy(expected, local)
+		}
+	}
+	if instance.Type != string(spec.Backend) || !reflect.DeepEqual(instance.Profiles, []string{spec.Profile}) || !reflect.DeepEqual(actual, spec.Config) || !reflect.DeepEqual(instance.ExpandedDevices, expected) {
 		return errors.New("existing instance has incompatible effective configuration; refusing mutation")
 	}
 	return nil
 }
 
-func checkRequiredPaths(spec descriptor) error {
+func checkRequiredPaths(spec descriptor, secretsOnly bool) error {
 	if len(spec.RequiredPaths) == 0 {
 		return errors.New("Nix descriptor has no required host paths")
 	}
 	for _, entry := range spec.RequiredPaths {
+		payload := spec.VMState != nil && entry.Path == spec.SecretPath && entry.Path != spec.IdentityPath
+		if payload != secretsOnly {
+			continue
+		}
 		if entry.UID == nil || entry.GID == nil || entry.Mode == nil {
 			return errors.New("malformed required host path metadata")
 		}
@@ -535,7 +626,15 @@ func checkStagedFile(path string, rootID int64, mode uint32) error {
 }
 
 func checkRuntimeSecrets(spec descriptor, requireCurrent bool) error {
+	if spec.VMState != nil {
+		if err := checkRequiredPaths(spec, true); err != nil {
+			return err
+		}
+	}
 	root := spec.Devices["secrets"]["source"]
+	if spec.Backend == api.InstanceTypeVM {
+		root = spec.SecretPath
+	}
 	if !filepath.IsAbs(root) {
 		return errors.New("runtime Secret source is not an absolute path")
 	}
@@ -586,18 +685,65 @@ func checkIdentity(spec descriptor) error {
 	return nil
 }
 
+func checkExistingCreate(instance *api.Instance, selected string) error {
+	oldReference := instance.Config["user.homelab.bundle"]
+	if oldReference == "" {
+		return errors.New("existing instance has unknown image provenance; use replace")
+	}
+	if selected != oldReference {
+		return errors.New("creation cannot update an existing instance; use replace")
+	}
+	if instance.Status == "Running" {
+		return nil
+	}
+	if !pendingFirstStart(instance) {
+		return fmt.Errorf("existing instance is %s; create will not start a previously used guest", instance.Status)
+	}
+	rootfsName, err := imageRootfs(api.InstanceType(instance.Type))
+	if err != nil {
+		return err
+	}
+	fingerprint, err := imageFingerprint(selected, rootfsName)
+	if err != nil {
+		return err
+	}
+	if instance.Config["volatile.base_image"] != fingerprint {
+		return errors.New("initialized instance has a different base image; refusing first start")
+	}
+	return nil
+}
+
 func pendingFirstStart(instance *api.Instance) bool {
 	// Incus initializes last_use_date to the Unix epoch, not Go's zero time.
-	_, local := instance.Config["volatile.idmap.current"]
-	_, expanded := instance.ExpandedConfig["volatile.idmap.current"]
-	return instance.Type == string(api.InstanceTypeContainer) && instance.Status == "Stopped" &&
-		instance.LastUsedAt.Equal(time.Unix(0, 0)) && !local && !expanded
+	if instance.Status != "Stopped" || !instance.LastUsedAt.Equal(time.Unix(0, 0)) {
+		return false
+	}
+	switch api.InstanceType(instance.Type) {
+	case api.InstanceTypeContainer:
+		_, local := instance.Config["volatile.idmap.current"]
+		_, expanded := instance.ExpandedConfig["volatile.idmap.current"]
+		return !local && !expanded
+	case api.InstanceTypeVM:
+		// Incus 7.4 QEMU clears the image's create trigger and persists the
+		// vsock ID before boot, but records last use only after boot.
+		id := instance.Config["volatile.uuid"]
+		if instance.Stateful || !validUUID.MatchString(id) {
+			return false
+		}
+		for _, config := range []api.ConfigMap{instance.Config, instance.ExpandedConfig} {
+			_, started := config["volatile.vsock_id"]
+			if started || config["volatile.apply_template"] != "create" ||
+				config["volatile.uuid"] != id || config["volatile.uuid.generation"] != id {
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
 }
 
 func checkInstanceIDMap(instance *api.Instance, required string, expectedUID, expectedGID []idRange) error {
-	if instance.Type == string(api.InstanceTypeVM) {
-		return checkVMFilesystemMap(instance.ExpandedConfig["raw.idmap"], expectedUID, expectedGID)
-	}
 	for _, key := range []string{"volatile.idmap.current", "volatile.idmap.next"} {
 		raw, local := instance.Config[key]
 		expanded, present := instance.ExpandedConfig[key]
@@ -621,14 +767,6 @@ func checkInstanceIDMap(instance *api.Instance, required string, expectedUID, ex
 		if !reflect.DeepEqual(uid, expectedUID) || !reflect.DeepEqual(gid, expectedGID) {
 			return fmt.Errorf("instance has incompatible effective ID map; refusing mutation (%s)", key)
 		}
-	}
-	return nil
-}
-
-func checkVMFilesystemMap(raw string, expectedUID, expectedGID []idRange) error {
-	uid, gid, err := parseRawIDMap(raw)
-	if err != nil || !reflect.DeepEqual(uid, expectedUID) || !reflect.DeepEqual(gid, expectedGID) {
-		return errors.New("VM filesystem mapping does not cover the declared IDs; refusing mutation")
 	}
 	return nil
 }
@@ -660,19 +798,16 @@ func checkIsolatedRange(allocations []subordinateAllocation, spec descriptor, de
 }
 
 func checkIDMap(server incus.InstanceServer, spec descriptor, instance *api.Instance, creating bool) error {
+	if spec.Backend == api.InstanceTypeVM {
+		// checkVMDescriptor disallows host filesystem devices and ID maps.
+		return nil
+	}
 	if spec.IDMapBase <= 0 || spec.IDMapSize <= 0 || spec.IDMapBase > int64(^uint64(0)>>1)-spec.IDMapSize {
 		return errors.New("Nix descriptor has an invalid ID map")
 	}
 	expectedUID, expectedGID := desiredIDMap(spec, "uid"), desiredIDMap(spec, "gid")
 	if len(expectedUID) == 0 || len(expectedGID) == 0 {
 		return errors.New("Nix descriptor carries no expected ID map")
-	}
-	// Unlike a container, a VM cannot inherit an isolated root mapping from
-	// Incus. Check the profile even on first creation, before importing data.
-	if spec.Backend == api.InstanceTypeVM {
-		if err := checkVMFilesystemMap(spec.Config["raw.idmap"], expectedUID, expectedGID); err != nil {
-			return err
-		}
 	}
 	if instance != nil {
 		required := "volatile.idmap.current"
@@ -1074,6 +1209,18 @@ func checkBundleBackend(bundle string, backend api.InstanceType) error {
 	return nil
 }
 
+func checkBundleState(bundle string, expected *vmState) error {
+	content, err := os.ReadFile(filepath.Join(bundle, "vm-state.json"))
+	if err != nil {
+		return fmt.Errorf("read VM bundle state: %w", err)
+	}
+	var actual *vmState
+	if err := json.Unmarshal(content, &actual); err != nil || !reflect.DeepEqual(actual, expected) {
+		return errors.New("VM bundle does not match declared state volume and UUID; refusing mutation")
+	}
+	return nil
+}
+
 func retainBundle(spec descriptor, bundle string) error {
 	roots := "/nix/var/nix/gcroots/homelab-compute"
 	if err := os.MkdirAll(roots, 0o700); err != nil {
@@ -1163,6 +1310,17 @@ func lifecycle(projectServer incus.InstanceServer, spec descriptor, instance *ap
 		if err != nil {
 			return err
 		}
+		if spec.Backend == api.InstanceTypeVM {
+			if current == nil || current.Status != "Stopped" {
+				return errors.New("expected a stopped VM before replacement")
+			}
+			if err := checkInstance(spec, current); err != nil {
+				return err
+			}
+			if err := checkVolume(projectServer, spec, current); err != nil {
+				return err
+			}
+		}
 		if current != nil && current.Status == "Running" {
 			return errors.New("instance is still running; refusing deletion")
 		}
@@ -1179,6 +1337,7 @@ func lifecycle(projectServer incus.InstanceServer, spec descriptor, instance *ap
 		InstancePut: api.InstancePut{
 			Config:   api.ConfigMap{"user.homelab.bundle": bundle},
 			Profiles: []string{spec.Profile},
+			Devices:  spec.localDevices(),
 		},
 		Name: spec.Instance,
 		Source: api.InstanceSource{
@@ -1199,7 +1358,14 @@ func lifecycle(projectServer incus.InstanceServer, spec descriptor, instance *ap
 	if err != nil {
 		return fmt.Errorf("inspect initialized instance: %w; retry create with the same bundle", err)
 	}
-	if err := checkInstanceIDMap(created, "volatile.idmap.next", desiredIDMap(spec, "uid"), desiredIDMap(spec, "gid")); err != nil {
+	if spec.Backend == api.InstanceTypeVM {
+		if err := checkInstance(spec, created); err != nil {
+			return err
+		}
+		if err := checkVolume(projectServer, spec, created); err != nil {
+			return err
+		}
+	} else if err := checkInstanceIDMap(created, "volatile.idmap.next", desiredIDMap(spec, "uid"), desiredIDMap(spec, "gid")); err != nil {
 		return err
 	}
 	return startInstance(projectServer, spec)
@@ -1213,7 +1379,7 @@ func startInstance(projectServer incus.InstanceServer, spec descriptor) error {
 	if err := waitOperation(projectServer, op, operationTimeout, "start instance"); err != nil {
 		return err
 	}
-	if err := waitReady(projectServer, spec.Instance); err != nil {
+	if err := waitReady(projectServer, spec); err != nil {
 		return err
 	}
 
@@ -1255,11 +1421,31 @@ func waitOperation(server incus.InstanceServer, op incus.Operation, timeout time
 	return nil
 }
 
-func waitReady(server incus.InstanceServer, name string) error {
+func waitReady(server incus.InstanceServer, spec descriptor) error {
+	name := spec.Instance
+	deliverIdentity := spec.Backend == api.InstanceTypeVM
 	deadline := time.Now().Add(readinessBudget)
 	layer := "guest management"
 	var lastErr error
 	for time.Now().Before(deadline) {
+		if deliverIdentity {
+			layer = "Incus agent"
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			err := incusops.Exec(ctx, server, name, []string{"true"}, strings.NewReader(""), io.Discard, io.Discard)
+			cancel()
+			if err != nil {
+				lastErr = err
+				sleepReadiness(deadline)
+				continue
+			}
+			ctx, cancel = context.WithDeadline(context.Background(), deadline)
+			err = bootstrap.DeliverVMIdentity(ctx, server, name, spec.IdentityPath)
+			cancel()
+			if err != nil {
+				return fmt.Errorf("deliver VM SSH identity: %w", err)
+			}
+			deliverIdentity = false
+		}
 		layer = "guest management and K3s service"
 		var managementOutput, managementError bytes.Buffer
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -1267,6 +1453,13 @@ func waitReady(server incus.InstanceServer, name string) error {
 		cancel()
 		if err != nil {
 			lastErr = err
+			sleepReadiness(deadline)
+			continue
+		}
+
+		// systemctl is-active succeeds if *any* requested unit is active.
+		if spec.Backend == api.InstanceTypeVM && strings.TrimSpace(managementOutput.String()) != "active\nactive" {
+			lastErr = errors.New("expected both sshd and k3s to be active")
 			sleepReadiness(deadline)
 			continue
 		}

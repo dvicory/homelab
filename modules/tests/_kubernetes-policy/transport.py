@@ -92,6 +92,8 @@ def facts_resource(expected):
     data = {key: raw_string(expected[key]) for key in
             ("repository", "revision", "prefix", "project", "destination", "appendNameWithEnv")}
     data.update({
+        **{key: raw_string(compute[key]) for key in
+           ("guarded", "retainedHelper", "historyRoot", "coordinationPayload", "seerrPayload")},
         "jellyfinUid": raw_string(expected["retainedPaths"]["jellyfin-config"]["uid"]),
         "jellyfinGid": raw_string(expected["retainedPaths"]["jellyfin-config"]["gid"]),
         "sabnzbdUid": raw_string(expected["retainedPaths"]["sabnzbd"]["uid"]),
