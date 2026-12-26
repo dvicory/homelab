@@ -1,4 +1,4 @@
-# Tailscale mesh VPN. A single reusable auth key (shared across all hosts)
+# Management Tailscale. A reusable auth key shared by management hosts
 # enables headless first-boot authentication. After the first boot, the
 # node identity persists in /var/lib/tailscale and the auth key is no
 # longer needed. If the auth key secret is absent, falls back to
@@ -47,29 +47,7 @@ in
 
         services.tailscale = {
           enable = true;
-          package = pkgs.tailscale.overrideAttrs (
-            final: old:
-            let
-              version = "1.106.5";
-            in
-            assert lib.assertMsg (lib.versionAtLeast version old.version)
-              "Tailscale ${old.version} supersedes the ${version} release override; remove the release override and refresh its dependency patch.";
-            {
-              inherit version;
-              src = pkgs.fetchFromGitHub {
-                owner = "tailscale";
-                repo = "tailscale";
-                tag = "v${final.version}";
-                hash = "sha256-A8aF0VnBCGVS4tUPtZhesNIFZhhA/Yy6vyNmVWJBV3I=";
-              };
-              # Keep actual Go symbols available to the binary auditor.
-              ldflags = lib.remove "-s" old.ldflags;
-              dontStrip = true;
-              # Update sftp and x/net; x/net requires x/crypto v0.60.0.
-              patches = (old.patches or [ ]) ++ [ ./tailscale-go-security.patch ];
-              vendorHash = "sha256-bF02hiVzodD5x/NB17NOCsTNStF8h5tbXeaZEPd0GfQ=";
-            }
-          );
+          package = import ./_tailscale-package.nix { inherit pkgs lib; };
           openFirewall = false;
           authKeyFile = lib.mkIf secretExists config.age.secrets.tailscale-auth-key.path;
         };

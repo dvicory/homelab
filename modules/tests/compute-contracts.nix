@@ -338,12 +338,64 @@ let
       let
         ingress = config.den.clusters.prod-home.ingress;
       in
-      ingress.mode == "direct"
-      && builtins.elem ingress.nodePort (guest.networking.firewall.interfaces.eth0.allowedTCPPorts or [ ])
+      ingress.public == null
+      && tcpOnlyOn guest.networking.firewall "eth0" ingress.nodePort
       && !(builtins.elem ingress.nodePort host.networking.firewall.allowedTCPPorts)
       && !(builtins.elem 443 host.networking.firewall.allowedTCPPorts)
       && !(builtins.elem 80 host.networking.firewall.allowedTCPPorts)
       && !(builtins.elem 6443 host.networking.firewall.allowedTCPPorts);
+    public-receiver-is-guest-only =
+      let
+        public = {
+          nodePort = 30444;
+          originAddress = "100.64.0.1";
+          peerAddress = "100.64.0.2";
+          peerIPv6Address = "fd7a:115c:a1e0::2";
+        };
+        fixture = extendModules {
+          modules = [ { den.clusters.prod-home.ingress.public = lib.mkForce public; } ];
+        };
+        machines = fixture.config.flake.nixosConfigurations;
+        origin = machines.${compute.instance}.config;
+        hypervisor = machines.hvn-hyp1.config;
+        tailnet = origin.services.tailscale;
+        envelope = builtins.fromJSON hypervisor.environment.etc."homelab/compute.json".text;
+        mappedRoot = toString compute.idmapBase;
+      in
+      tailnet.enable
+      && tailnet.package.drvPath == hypervisor.services.tailscale.package.drvPath
+      && tailnet.authKeyFile == "/srv/secrets/tailscale-auth-key"
+      && !(builtins.elem tailnet.interfaceName origin.networking.firewall.trustedInterfaces)
+      && tcpOnlyOn origin.networking.firewall tailnet.interfaceName public.nodePort
+      && tcpOnlyOn origin.networking.firewall "eth0" config.den.clusters.prod-home.ingress.nodePort
+      &&
+        lib.sort builtins.lessThan origin.services.k3s.extraKubeProxyConfig.nodePortAddresses
+        == lib.sort builtins.lessThan [
+          "${compute.address}/32"
+          "${public.originAddress}/32"
+        ]
+      && envelope.devices.tailscale-state.path == "/var/lib/tailscale"
+      && lib.any (
+        entry:
+        entry.directory == envelope.devices.tailscale-state.source
+        && entry.user == mappedRoot
+        && entry.group == mappedRoot
+        && entry.mode == "0700"
+      ) hypervisor.environment.persistence."/persist".directories
+      && !(envelope.runtimeSecrets ? tailscale-auth-key)
+      && !(hypervisor.networking.nftables.tables ? public-transport)
+      && lib.all (machine: machine.systemd.services.nftables.serviceConfig.ExecStop == [ ]) [
+        origin
+        hypervisor
+      ];
+    public-transport-disabled-on-fleet =
+      config.den.clusters.prod-home.ingress.public == null
+      && !guest.services.tailscale.enable
+      && !(descriptor.devices ? tailscale-state)
+      && !(host.secretRequests ? compute-1-tailscale-auth-key)
+      && builtins.all (configuration: !(configuration.config.services.haproxy.enable or false)) (
+        builtins.attrValues self.nixosConfigurations
+      );
   };
   failures = builtins.attrNames (lib.filterAttrs (_: passed: !passed) assertions);
 in

@@ -17,11 +17,11 @@ Cert-manager uses the existing direct Cloudflare DNS-01 solver. If the
 token must change, use the existing agenix/rekey runtime-secret flow;
 never put the token in manifests or command arguments.
 
-The Gateway references `identity/kanidm-tls` through a name-scoped
-ReferenceGrant. Each independent public edge needs its own
-`tls.identity.certificate` and `tls.identity.key` inputs covering the
-canonical identity name. Application wildcard certificates are not a
-substitute. Cert-manager remains the only writer of cluster TLS Secrets.
+The private and public Gateways reference `identity/kanidm-tls` through
+a name-scoped ReferenceGrant. The relay passes TLS through and needs no
+application certificate or key. Application wildcard certificates cannot
+replace the canonical identity certificate. Cert-manager remains the only
+writer of cluster TLS Secrets.
 
 ## Configure application sign-in
 

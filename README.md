@@ -17,26 +17,30 @@ NixOS homelab and nix-darwin workstation configuration, composed with
 
 ### `prod-home`
 
-- **Kubernetes API:** `1.36.7`; ingress `direct` on NodePort `30443`.
+- **Kubernetes API:** `1.36.7`; private Gateway NodePort `30443`.
+- **Public Gateway:** not configured.
 - **Persistent state:** `/var/lib/homelab/compute-1/state` on [`hvn-hyp1`](modules/den/hosts/hvn-hyp1/default.nix), mounted at `/srv/state` in the guest. [Paths and owners](docs/operations.md#retained-state).
 - **GitOps:** [generated manifests](generated/manifests/prod-home/), tracked from `main` by Argo CD. [Deployment runbook](docs/operations.md#deploy-configuration).
 
-| Backend | Canonical hostname | Exposure | Gateway sign-in | In manifests |
+| Backend | Canonical hostname | Public entry allowed | Gateway sign-in | Gateway route generated |
 | --- | --- | --- | --- | --- |
-| `argocd/argocd-server` | [`argocd.plus2.danielvicory.dev`](https://argocd.plus2.danielvicory.dev/) | `public` | Admin required | yes |
-| `monitoring/grafana` | [`grafana.plus2.danielvicory.dev`](https://grafana.plus2.danielvicory.dev/) | `public` | Admin required | yes |
-| `portal/homarr` | [`home.plus2.danielvicory.dev`](https://home.plus2.danielvicory.dev/) | `private` | None | yes |
-| `identity/kanidm` | [`id.bzfx.net`](https://id.bzfx.net/) | `public` | None | yes |
-| `jellyfin/jellyfin` | [`jellyfin.plus2.danielvicory.dev`](https://jellyfin.plus2.danielvicory.dev/) | `private` | None | yes |
-| `media/prowlarr` | [`prowlarr.plus2.danielvicory.dev`](https://prowlarr.plus2.danielvicory.dev/) | `public` | Admin required | yes |
-| `media/radarr` | [`radarr.plus2.danielvicory.dev`](https://radarr.plus2.danielvicory.dev/) | `public` | Admin required | yes |
-| `media/seerr` | [`requests.plus2.danielvicory.dev`](https://requests.plus2.danielvicory.dev/) | `public` | None | yes |
-| `media/sabnzbd` | [`sabnzbd.plus2.danielvicory.dev`](https://sabnzbd.plus2.danielvicory.dev/) | `public` | Admin required | yes |
-| `media/sonarr` | [`sonarr.plus2.danielvicory.dev`](https://sonarr.plus2.danielvicory.dev/) | `public` | Admin required | yes |
-| `media/sonarr-4k` | [`sonarr-4k.plus2.danielvicory.dev`](https://sonarr-4k.plus2.danielvicory.dev/) | `public` | Admin required | yes |
+| `argocd/argocd-server` | [`argocd.plus2.danielvicory.dev`](https://argocd.plus2.danielvicory.dev/) | yes | Admin required | yes |
+| `monitoring/grafana` | [`grafana.plus2.danielvicory.dev`](https://grafana.plus2.danielvicory.dev/) | yes | Admin required | yes |
+| `portal/homarr` | [`home.plus2.danielvicory.dev`](https://home.plus2.danielvicory.dev/) | no | None | yes |
+| `identity/kanidm` | [`id.bzfx.net`](https://id.bzfx.net/) | yes | None | yes |
+| `jellyfin/jellyfin` | [`jellyfin.plus2.danielvicory.dev`](https://jellyfin.plus2.danielvicory.dev/) | no | None | yes |
+| `media/prowlarr` | [`prowlarr.plus2.danielvicory.dev`](https://prowlarr.plus2.danielvicory.dev/) | yes | Admin required | yes |
+| `media/radarr` | [`radarr.plus2.danielvicory.dev`](https://radarr.plus2.danielvicory.dev/) | yes | Admin required | yes |
+| `media/seerr` | [`requests.plus2.danielvicory.dev`](https://requests.plus2.danielvicory.dev/) | yes | None | yes |
+| `media/sabnzbd` | [`sabnzbd.plus2.danielvicory.dev`](https://sabnzbd.plus2.danielvicory.dev/) | yes | Admin required | yes |
+| `media/sonarr` | [`sonarr.plus2.danielvicory.dev`](https://sonarr.plus2.danielvicory.dev/) | yes | Admin required | yes |
+| `media/sonarr-4k` | [`sonarr-4k.plus2.danielvicory.dev`](https://sonarr-4k.plus2.danielvicory.dev/) | yes | Admin required | yes |
 
-Routes reflect generated manifests, not live health.
-See the [route inventory](docs/operations.md#declared-routes) for secondary hostnames and publication gates.
+**Public entry allowed** means the service may use the public Gateway
+once configured. **Gateway route generated** means the manifests include
+an HTTPRoute, which can be private only. Bootstrap requirements can
+withhold a route. Apps can require sign-in even if the Gateway does not.
+[Route details and bootstrap requirements](docs/operations.md#declared-routes)
 
 ## Operate and recover
 
