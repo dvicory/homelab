@@ -373,10 +373,16 @@ This deactivates projects without deleting their history.
    ```
 
 5. Drain work and take a recovery point. Set `initialMirror=true`
-   with `advisoryRefresh=false`. Wait for each mirror, including its
-   metrics step, to reach `COMPLETED`. If NVD fails or its state is
-   uncertain, stop and assess recovery before retrying. Do not edit
-   its watermarks. Set `initialMirror=false` before importing.
+   with `advisoryRefresh=false`. The scheduler is off; `configure`
+   does not start mirrors. As administrator, send
+   `POST /api/v2/vuln-data-sources/{name}/mirror-runs` once for
+   `nvd`, then for `osv` (Go only), one source at a time.
+   On `202 Accepted`, poll the returned `Location` with `GET`.
+   Check that `started_at` belongs to this request, not an older run.
+   Wait for `COMPLETED` including `refresh-vulnerability-metrics`
+   before proceeding. If any NVD attempt fails, retries automatically
+   or has uncertain state, stop and assess recovery before retrying.
+   Do not edit its watermarks. Set `initialMirror=false` before importing.
 6. Give a dedicated team only `VIEW_PORTFOLIO`, `PORTFOLIO_MANAGEMENT`
    and `BOM_UPLOAD`. These grants cover the entire instance. Enroll
    its API key and a read-only GitHub token through agenix as
@@ -385,7 +391,10 @@ This deactivates projects without deleting their history.
    Enable `automaticInventory` and start `dependency-track-sync.service`.
    The default scope includes desired hosts and referenced images;
    select exported packages separately.
-7. Run project analyses sequentially. Request
+7. Send `POST /api/v1/finding/project/{uuid}/analyze` for one
+   active leaf project at a time. Poll `GET /api/v1/event/token/{token}`
+   until `processing=false` and `status=COMPLETED` before starting
+   the next project. After all projects complete, request
    `GET /api/v1/metrics/portfolio/refresh` and wait for completion.
    Verify counts before enabling `advisoryRefresh` and the daily timer.
 
