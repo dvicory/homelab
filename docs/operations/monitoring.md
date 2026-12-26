@@ -166,11 +166,12 @@ existence alone does not prove that its intended filesystem is mounted.
 
 Use the generated [runtime-secret inventory and procedure](../operations.md#runtime-secret-references)
 for source names, encryption, rekeying and staging. Never put plaintext in
-Git, manifests, command arguments, logs or reports. Delivery sources may
-end in LF or CRLF: runtime-secret staging removes trailing line endings
-before Alertmanager reads the files. Empty staged values are refused.
-Missing credential files do not stop Alertmanager, but sends through
-that integration fail.
+Git, manifests, command arguments, logs or reports. The Pushover token
+and user key may end in LF or CRLF: staging removes trailing line endings
+from those two private copies before Alertmanager reads them. Other
+delivery values are preserved byte-for-byte. Empty staged values are
+refused. Missing credential files do not stop Alertmanager, but sends
+through that integration fail.
 
 - **Pushover:** rotate the application token or user key with the provider,
   then update the matching encrypted source.

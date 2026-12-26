@@ -128,25 +128,34 @@ in
           else
             ""
         ) secretNames;
-        normalizeRuntimeSecret = pkgs.writeShellScript "normalize-runtime-secret" ''
+        prepareRuntimeSecret = pkgs.writeShellScript "prepare-runtime-secret" ''
           set -eu
-          file=$1
-          original="$(${pkgs.coreutils}/bin/stat -c %s -- "$file")"
-          size=$original
-          while [ "$size" -gt 0 ]; do
-            byte="$(${pkgs.coreutils}/bin/od -An -tu1 -j "$((size - 1))" -N 1 -- "$file")"
-            [ "$byte" -eq 10 ] || break
-            size=$((size - 1))
-            if [ "$size" -gt 0 ]; then
-              byte="$(${pkgs.coreutils}/bin/od -An -tu1 -j "$((size - 1))" -N 1 -- "$file")"
-              if [ "$byte" -eq 13 ]; then
+          file=$2
+          ${pkgs.coreutils}/bin/install -m 0600 -- "$1" "$file"
+          # Only these fixed-format Pushover identifiers accept editor terminators.
+          # Generic payloads, including intentional final newlines, stay byte-exact.
+          case "$3/$4/$5" in
+            monitoring/alertmanager-delivery/pushover-token|monitoring/alertmanager-delivery/pushover-user-key)
+              original="$(${pkgs.coreutils}/bin/stat -c %s -- "$file")"
+              size=$original
+              while [ "$size" -gt 0 ]; do
+                byte="$(${pkgs.coreutils}/bin/od -An -tu1 -j "$((size - 1))" -N 1 -- "$file")"
+                [ "$byte" -eq 10 ] || break
                 size=$((size - 1))
+                if [ "$size" -gt 0 ]; then
+                  byte="$(${pkgs.coreutils}/bin/od -An -tu1 -j "$((size - 1))" -N 1 -- "$file")"
+                  if [ "$byte" -eq 13 ]; then
+                    size=$((size - 1))
+                  fi
+                fi
+              done
+              if [ "$size" -ne "$original" ]; then
+                ${pkgs.coreutils}/bin/truncate -s "$size" -- "$file"
               fi
-            fi
-          done
-          if [ "$size" -ne "$original" ]; then
-            ${pkgs.coreutils}/bin/truncate -s "$size" -- "$file"
-          fi
+              ;;
+          esac
+          test -s "$file"
+          ${pkgs.coreutils}/bin/chmod 0400 -- "$file"
         '';
         stageRuntimeSecrets = pkgs.writeShellScript "stage-kubernetes-runtime-secrets" ''
           set -eu
@@ -174,11 +183,16 @@ in
           ${lib.optionalString (secretNames != [ ]) ''
             agenixRoot="$(readlink -e /run/agenix)"
             test -d "$agenixRoot"
-            ${lib.concatMapStringsSep "\n" (name: ''
-              install -m 0400 "$agenixRoot/${name}" "$sourceSnapshot/${name}"
-              ${normalizeRuntimeSecret} "$sourceSnapshot/${name}"
-              test -s "$sourceSnapshot/${name}"
-            '') secretNames}
+            ${lib.concatMapStringsSep "\n" (
+              name:
+              let
+                entry = cfg.runtimeSecrets.${name};
+              in
+              ''
+                ${prepareRuntimeSecret} "$agenixRoot/${name}" "$sourceSnapshot/${name}" \
+                  ${lib.escapeShellArgs [ entry.namespace entry.name entry.key ]}
+              ''
+            ) secretNames}
           ''}
           ${argoValidation}
           {
@@ -238,7 +252,7 @@ in
       assert lib.assertMsg (invalidSourceNames == [ ])
         "Runtime Secret source names must be basename-only identifiers: ${lib.concatStringsSep ", " invalidSourceNames}";
       {
-        system.build.normalize-runtime-secret = normalizeRuntimeSecret;
+        system.build.prepare-runtime-secret = prepareRuntimeSecret;
 
         secretRequests = lib.genAttrs (lib.filter delivered secretNames) (
           name:

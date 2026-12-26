@@ -172,12 +172,13 @@ Manage operator secrets with `agenix edit` and rekey under
 Never put plaintext credentials or recovery output in Git, Nix
 outputs, images, documentation, or logs.
 
-Kubernetes runtime-secret staging removes trailing LF and CRLF line
-endings from its private copies before publication, so normal
-editor-added final newlines are accepted. Encrypted sources and
-decrypted agenix files remain unchanged. Embedded line breaks, spaces
-and other bytes are preserved; empty staged values are refused.
-This cleanup does not apply to host disk keys or other agenix consumers.
+Runtime-secret staging preserves generic payloads byte-for-byte, including
+intentional final line endings. Only the Pushover token and user key in
+`monitoring/alertmanager-delivery` have trailing LF and CRLF removed from
+private staging copies. Encrypted sources and decrypted agenix files
+remain unchanged. Empty staged values are refused; a generic nonempty
+newline-only value is preserved. Host disk keys and other agenix consumers
+do not pass through this cleanup.
 
 Track new encrypted sources with `jj file track` before running
 `agenix rekey`, so the Git-backed flake includes their conditional
