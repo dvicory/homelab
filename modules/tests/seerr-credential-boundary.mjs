@@ -69,6 +69,8 @@ const server = createServer(async (request, response) => {
     case 'POST /api/v1/settings/main':
       return reply(200, body);
     case 'POST /api/v1/settings/jellyfin/library/sync':
+      // An administrator changes an unmanaged field while the helper discovers libraries.
+      if (sonarr.length) sonarr[0].tags = [42];
       // Upstream 3.5 refreshes metadata but preserves existing enabled flags.
       libraries = folders.map(folder => ({
         id: folder.Id, name: folder.Name, type: { movies: 'movie', tvshows: 'show', music: 'artist' }[folder.CollectionType],
@@ -215,6 +217,8 @@ try {
   ], 'new API must enable exactly the declared libraries, including disabling undeclared ones');
   assert.equal(initialized, 1, 'initialization follows successful full sync');
   assert.equal(scanDetected4k, true, 'the first full scan must detect the new 4K server');
+  const serverWrite = method => requests.find(r => r.method === method && /^\/api\/v1\/settings\/sonarr(?:\/1)?$/.test(r.path)).body;
+  assert(!('id' in serverWrite('POST')), 'server creation must omit the read-only id');
   assert.deepEqual(requests.filter(request => request.method === 'PUT').map(({ path, body }) => ({ path, body })), [
     { path: '/api/v1/settings/jellyfin/library/movies', body: { enabled: true } },
     { path: '/api/v1/settings/jellyfin/library/music', body: { enabled: false } },
@@ -222,6 +226,10 @@ try {
   requests.length = 0;
   const repeated = await run();
   assert.equal(repeated.code, 0, repeated.output);
+  const update = serverWrite('PUT');
+  assert(!('id' in update), 'server replacement must omit the read-only id');
+  assert.deepEqual(sonarr[0].tags, [42], 'an edit made during discovery must survive replacement');
+  assert.deepEqual(requests.findLast(r => r.path === '/api/v1/settings/sonarr/test').body, update);
   const libraryWrites = () => requests.filter(request => request.method === 'PUT' && request.path.startsWith('/api/v1/settings/jellyfin/library/'));
   assert.equal(libraryWrites().length, 0, 'unchanged flags need no repeated writes');
   libraries.find(library => library.id === 'shows').enabled = false;
