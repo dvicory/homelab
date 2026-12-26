@@ -62,7 +62,7 @@ def identity(value):
 
 def target_key(provenance):
     declaration = (provenance["target"] if provenance["kind"] == "nix" else
-                   [provenance["source"], provenance.get("pointer", "")])
+                   [provenance["source"], provenance.get("pointer") or ""])
     return identity([provenance["kind"], provenance["system"], declaration])
 
 
@@ -536,12 +536,13 @@ def failed_target(record, attempt, client):
 
 def retire_target(record, run, checkpoint, client):
     """Keep the last good inventory and its archive; never delete projects."""
-    if record.get("pending") or record.get("retiring"):
+    if record.get("pending"):
         raise ValueError("finish the interrupted inventory transition before retirement")
     if record.get("collection"):
         source = record["source"]
         collection = client.project(project_name(source), "collection", collection=True,
                                     cached=record["collection"], identity=project_identity(source))
+        retire_history(client, record, checkpoint)
         # Persist before PATCH so a retry or a returning declaration can recover.
         record["retirement"] = {"run": run, "status": "pending"}
         checkpoint()
@@ -593,6 +594,14 @@ def refresh(args, database, checkpoint, client):
     checkpoint()
     def selected(entry):
         return entry["id"] in args.target if args.target else entry["state"] in states
+    def resume_pending(target, result):
+        pending = database["targets"].get(target, {}).get("pending")
+        if pending:
+            # Only resume the journaled original, bound to this declaration.
+            options = argparse.Namespace(**vars(args))
+            options.inventory = Path(pending["archive"])
+            result["operation"] = "resume-pending"
+            synchronize(options, database, checkpoint, client, expected_target=target)
     try:
         evidence = args.state_dir / "acquisitions"
         evidence.mkdir(exist_ok=True)
@@ -674,14 +683,8 @@ def refresh(args, database, checkpoint, client):
                     artifact = security_artifacts.acquire_planned(
                         entry, receipt, artifacts, args.repository, inventory, archive_directory=archives)
                     save(directory / (target + "-artifact.json"), artifact)
+                    resume_pending(target, result)
                     options = argparse.Namespace(**vars(args))
-                    pending = database["targets"].get(target, {}).get("pending")
-                    if pending:
-                        # Resume only the previously admitted journaled original, once,
-                        # before moving to a newer producer inventory.
-                        options.inventory = Path(pending["archive"])
-                        result["operation"] = "resume-pending"
-                        synchronize(options, database, checkpoint, client, expected_target=target)
                     options.inventory = inventory
                     result["operation"] = "import"
                     synchronize(options, database, checkpoint, client, expected_target=target)
@@ -729,11 +732,14 @@ def refresh(args, database, checkpoint, client):
             approvals = [old["source"]["id"] for old in missing.values() if old["source"]["id"] in retire]
             if set(approvals) != retire or len(approvals) != len(retire) or any(e["id"] in retire for e in all_entries):
                 raise ValueError("retirement requires a previously known, absent declaration ID")
-            if retiring and (run_id is not None or receipt["run"]["conclusion"] != "success"):
-                raise ValueError("retirement requires the latest successful producer run, not a replay")
+            if retiring and (args.branch != "main" or run_id is not None or receipt["run"]["conclusion"] != "success"
+                             or any(entry.get("inventoryFailure") for entry in plan["unsupported"])):
+                raise ValueError("retirement requires the latest complete successful main run, not a replay")
             attempt["operation"] = "retire"
             for target, item in retiring.items():
                 if target in database["targets"]:
+                    resume_pending(target, attempt)
+                    attempt["operation"] = "retire"
                     retire_target(database["targets"][target], attempt["run"], checkpoint, client)
                 item.update(coverage="retired", selected=False, retiredByRun=attempt["run"])
                 checkpoint()
@@ -1056,8 +1062,9 @@ def main():
                         if not matches:
                             coverage = "missing-unknown"
                     database["expected"].append({"source": entry, "coverage": coverage})
-                database["expected"].extend({"source": entry, "coverage": "unsupported-unknown"}
-                                            for entry in plan["unsupported"])
+                database["expected"].extend(
+                    {"source": entry, "coverage": "failed-unknown" if entry.get("inventoryFailure") else "unsupported-unknown"}
+                    for entry in plan["unsupported"])
             print(json.dumps(database, indent=2))
             return 0
         if not 1 <= args.timeout <= 3600:

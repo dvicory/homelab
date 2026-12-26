@@ -342,6 +342,10 @@ def refresh_regression():
                     "resolvedImage": "example.invalid/" + letter + "@sha256:" + "c" * 64,
                     "ociPlatform": "linux/amd64"}
         missing, available = entry("a"), entry("d")
+        host_image = dict(available)
+        del host_image["pointer"]
+        assert sync.target_key(host_image) == sync.target_key(dict(host_image, pointer=None))
+        assert sync.target_key(available) != sync.target_key(dict(available, pointer="/other/image"))
         previous_current = {"revision": ["last-good"], "projects": {"image": "last-good-project"}}
         database = {"schema": 1, "targets": {sync.target_key(missing): {
             "source": missing, "current": copy.deepcopy(previous_current), "history": [], "receipts": [],
@@ -466,6 +470,64 @@ def refresh_regression():
             record = clean["targets"][sync.target_key(available)]
             record["pending"] = {key: pending[key] for key in ("revision", "revisionId", "hashes", "contentHashes")}
             record["pending"].update(archive=str(original), projects={}, complete=[])
+            # A removed declaration may still have an interrupted import. No
+            # resume until approved, and no retirement until history is drained.
+            trial = copy.deepcopy(clean)
+            journal = root / "retirement.json"
+            def persist():
+                sync.save(journal, trial)
+            plan["entries"] = [renamed]
+            previous_active, active = active, projects.copy()
+            old_leaf = previous["projects"]["image"]
+            new_leaf = sync.project_identity(available, pending["revisionId"], "image")
+            for approval, failure in (([], False), ([available["id"]], True)):
+                args.retire = approval
+                plan["unsupported"] = [dict(missing, state="exported", inventoryFailure=True)] if failure else []
+                try:
+                    sync.refresh(args, trial, persist, client)
+                except ValueError:
+                    pass
+                else:
+                    raise AssertionError("resumed retirement without approval or complete evidence")
+                assert trial["targets"][target]["pending"] == record["pending"]
+                assert projects <= active and new_leaf not in active
+            plan["unsupported"] = []
+            interrupted_record = trial["targets"][target]
+            interrupted_record["pending"]["archive"] = trial["targets"][sync.target_key(renamed)]["current"]["archive"]
+            try:
+                sync.refresh(args, trial, persist, client)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("retirement resumed another declaration's archive")
+            assert interrupted_record["current"] == previous and projects <= active
+            assert "retirement" not in interrupted_record
+            interrupted_record["pending"]["archive"] = str(original)
+            lookup = client.project
+            def reject_history(*values, **options):
+                if options.get("cached") == old_leaf:
+                    raise ValueError("historical project ownership changed")
+                return lookup(*values, **options)
+            with patch.object(client, "project", reject_history):
+                try:
+                    sync.refresh(args, trial, persist, client)
+                except ValueError:
+                    pass
+                else:
+                    raise AssertionError("retired after a failed history identity check")
+            trial = sync.load(journal)
+            recovered = trial["targets"][target]
+            assert recovered["retiring"] == [old_leaf] and "retirement" not in recovered
+            assert projects | {new_leaf} <= active
+            sync.refresh(args, trial, persist, client)
+            assert trial["expected"][target]["coverage"] == "retired"
+            assert not recovered["retiring"] and "pending" not in recovered
+            assert recovered["current"]["archive"] == str(original) and previous in recovered["history"]
+            assert not (projects | {new_leaf}) & active
+            security_artifacts.verify(original, available["inventoryKey"])
+            args.retire = []
+            active = previous_active
+            plan["entries"] = [available]
             sync.refresh(args, clean, lambda: None, client)
             assert "pending" not in record and record["current"]["revision"] == good["revision"]
             assert any(item["revision"] == pending["revision"] for item in record["history"])
@@ -560,6 +622,9 @@ def refresh_regression():
             assert catalogue["expected"][sync.target_key(unsupported)]["coverage"] == "unsupported-unknown"
             catalogue_current = copy.deepcopy(catalogue["targets"][sync.target_key(available)]["current"])
             unsupported["inventoryFailure"] = True
+            sync.save(supplied, {"entries": [], "unsupported": [unsupported, dict(available, reason="local-only")]})
+            expected = json.loads(subprocess.check_output(report))["expected"]
+            assert [item["coverage"] for item in expected] == ["failed-unknown", "unsupported-unknown"]
             try:
                 sync.refresh(args, catalogue, lambda: None, client)
             except ValueError:
