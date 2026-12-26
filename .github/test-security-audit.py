@@ -20,8 +20,16 @@ spec = importlib.util.spec_from_file_location("audit", Path(__file__).with_name(
 audit = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(audit)
 
-assert list(audit.images({"spec": {"containers": [{"name": "main", "image": "registry/app@sha256:abc"}]},
-                          "metadata": {"name": "not-an-image"}})) == [("registry/app@sha256:abc", "/spec/containers/main/image")]
+pod = {"spec": {"containers": [{
+    "name": "main", "image": "registry/app:v1",
+    "command": ["controller", "--helper-image", "busybox:1"],
+    "args": ["--acme-http01-solver-image=registry/solver:v1", "--image-pull-policy=Always"],
+}]}, "metadata": {"name": "not-an-image"}}
+assert list(audit.images(pod)) == [
+    ("registry/app:v1", "/spec/containers/main/image"),
+    ("busybox:1", "/spec/containers/main/command/--helper-image"),
+    ("registry/solver:v1", "/spec/containers/main/args/--acme-http01-solver-image"),
+]
 
 inventory = {
     "x86_64-linux": {"nativeSupported": True,
@@ -54,6 +62,8 @@ digest = "sha256:" + "a" * 64
 assert audit.image_reference("registry.example:5000/app:tag@" + digest) == (
     "registry.example:5000/app", "registry.example:5000/app@" + digest)
 rejects(audit.image_reference, "registry/app:tag@not-a-digest")
+for command in [["--helper-image"], ["--helper-image", "--debug"], ["--helper-image="]]:
+    rejects(list, audit.images({"command": command}))
 
 
 def capture(*args):
@@ -243,6 +253,9 @@ def check_trusted_restore(directory, row):
         execution.assert_not_called()
     provenance = json.loads((directory / "provenance.json").read_text())
     assert provenance["sourceRevision"] == "b" * 40 and provenance["requestedByRevision"] == sha
+    if row["kind"] == "oci":
+        for field in ("pointer", "references", "image"):
+            assert (field in row, row.get(field)) == (field in provenance, provenance.get(field))
     artifact = {"id": 1, "name": f"security-inventory-v1-{row['id']}-{row['inventoryKey']}",
                 "expired": False, "created_at": "2026-11-06", "size_in_bytes": 1024,
                 "workflow_run": {"id": 2, "head_branch": branch, "head_sha": sha}}
@@ -368,6 +381,13 @@ def check_oci_cache_reuse():
             (directory / "archive.cdx.json").unlink()
             audit.security_artifacts.seal(directory, row["inventoryKey"])
             check_trusted_restore(directory, row)
+            # Host containers have no Kubernetes pointer or manifest references.
+            row.pop("pointer")
+            row.pop("references")
+            with patch.object(audit, "current_entry", return_value=row):
+                audit.collect(argparse.Namespace(entry="resolved.json", directory=str(directory)))
+            reused = json.loads((directory / "provenance.json").read_text())
+            assert "pointer" not in reused and "references" not in reused
         finally:
             os.chdir(previous)
 

@@ -63,6 +63,16 @@ def images(value, pointer=""):
                 yield from images(child, location)
     elif isinstance(value, list):
         for index, child in enumerate(value):
+            # Controllers can start additional pods from image-valued flags.
+            if isinstance(child, str) and pointer.endswith(("/command", "/args")):
+                flag, equals, image = child.partition("=")
+                if re.fullmatch(r"--(?:[\w-]+-)?image", flag):
+                    if not equals:
+                        image = value[index + 1] if index + 1 < len(value) else None
+                    if not isinstance(image, str) or not image or image.startswith("-"):
+                        raise ValueError(f"missing image for {flag} at {pointer}")
+                    yield image, pointer + "/" + flag
+                continue
             slot = child.get("name", index) if isinstance(child, dict) else index
             yield from images(child, pointer + "/" + str(slot))
 
@@ -226,7 +236,12 @@ def collect(args):
         security_artifacts.verify(directory, row["inventoryKey"], entry=row)
         original = json.loads((directory / "provenance.json").read_text())
         if row["kind"] == "oci":
-            original.update({field: row.get(field) for field in ("pointer", "image", "references")})
+            original["image"] = row["image"]
+            for field in ("pointer", "references"):
+                if field in row:
+                    original[field] = row[field]
+                else:
+                    original.pop(field, None)
         save(directory / "provenance.json", dict(original, reused=True,
              target=row.get("target"), state=row["state"],
              source=row.get("source"), location=row.get("location"), update=row.get("update"),
