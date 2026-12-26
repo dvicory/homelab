@@ -26,8 +26,8 @@ let
   };
   image = {
     repository = "docker.io/victoriametrics/victoria-metrics";
-    tag = "v1.158.0";
-    digest = "sha256:ba4d76cc1259e3cd11333778b303a9ba3e0929c7d6331888596abb056b31e4af";
+    tag = "v1.159.0";
+    digest = "sha256:96d3d5b7f49e031b9fab57f4972ac792486fa0efa562bcc3b3113dffb6e1ea14";
     pullPolicy = "IfNotPresent";
   };
   # Native routes are probed on a health path; administrator routes at the
