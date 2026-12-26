@@ -174,25 +174,13 @@ Manage operator secrets with `agenix edit` and rekey under
 Never put plaintext credentials or recovery output in Git, Nix
 outputs, images, documentation, or logs.
 
-For a single-line credential that must not end in a newline, run this
-in Bash at the repository root, replacing `<source>` with its table
-entry. Input is hidden and kept out of command arguments; the temporary
-editor contains only commands, never the credential:
-
-```sh
-(
-  set +x
-  umask 077
-  editor=$(mktemp)
-  trap 'rm -f "$editor"' EXIT
-  cat >"$editor" <<'BASH'
-IFS= read -rsp 'Secret: ' value || exit 1
-printf '\n'
-printf '%s' "$value" > "$1"
-BASH
-  EDITOR="bash $editor" agenix edit ".secrets/hosts/compute-1/<source>.age"
-)
-```
+Runtime-secret staging preserves generic payloads byte-for-byte, including
+intentional final line endings. Only the Pushover token and user key in
+`monitoring/alertmanager-delivery` have trailing LF and CRLF removed from
+private staging copies. Encrypted sources and decrypted agenix files
+remain unchanged. Empty staged values are refused; a generic nonempty
+newline-only value is preserved. Host disk keys and other agenix consumers
+do not pass through this cleanup.
 
 Track new encrypted sources with `jj file track` before running
 `agenix rekey`, so the Git-backed flake includes their conditional
