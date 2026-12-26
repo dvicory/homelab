@@ -671,8 +671,8 @@ def variant_binding(root):
     if (not crds.is_file() or crds.resolve() != crds.absolute() or discovery.is_symlink()
             or load(discovery)["spec"]["crds"] != [target] or data.count(target.encode()) != 1):
         raise NativeRejection("source-mismatch", f"Unbound discovery CRDs: {discovery}")
-    # Reports contain native paths and unordered results. They are evidence
-    # checked by the native prepared marker, not inputs to Kyverno.
+    # Reports contain native paths. They are evidence checked by the native
+    # prepared marker, not inputs to Kyverno.
     if not (root / "schema-report.json").is_file():
         raise NativeRejection("source-mismatch", f"Missing native schema report: {root}")
     return [content_binding(root, exclude=("schema-report.json", discovery.name)),
