@@ -144,6 +144,19 @@ def assert_secret_absent(values: dict[str, bytes], *payloads: bytes | str, conte
 
 
 
+def _retained_owner(descriptor: dict, entry: dict) -> tuple[int, int]:
+    # Storage groups can map directly to the host amid otherwise shifted IDs.
+    def host_id(kind):
+        guest = entry[kind]
+        for row in descriptor["idmap"][kind]:
+            offset = guest - row["nsid"]
+            if 0 <= offset < row["range"]:
+                return row["hostid"] + offset
+        raise AssertionError(f"unmapped retained {kind} {guest}")
+
+    return host_id("uid"), host_id("gid")
+
+
 def descriptor_paths(descriptor: dict) -> list[Path]:
     paths = [Path(entry["path"]) for entry in descriptor["requiredPaths"]]
     paths.extend(Path(entry["guestPath"]) for entry in descriptor["retainedPaths"].values())
@@ -1584,8 +1597,7 @@ def verify_helper_selection(runtime: Runtime, kubeconfig: Path, origin: GitOrigi
                 job = wait_for(f"automatic helper-only {label} creates the retained directory", applied, timeout=300)
                 wait_argo_synced(kubeconfig, ("retained-storage",))
                 info = probe.stat()
-                check(info.st_uid == runtime.descriptor["idmapBase"] + probe_entry["uid"]
-                      and info.st_gid == runtime.descriptor["idmapBase"] + probe_entry["gid"]
+                check((info.st_uid, info.st_gid) == _retained_owner(runtime.descriptor, probe_entry)
                       and stat.S_IMODE(info.st_mode) == int(probe_entry["mode"], 8),
                       f"{label}: the helper recreates the canonical mapped ownership and mode")
                 current = marker.stat()
@@ -2002,9 +2014,9 @@ def run_scenario(args: argparse.Namespace) -> None:
                 for name, entry in descriptor["retainedPaths"].items():
                     target = Path(entry["path"])
                     permissions = target.stat()
+                    owner = _retained_owner(descriptor, entry)
                     check(permissions.st_mode & 0o7777 == int(entry["mode"], 8)
-                          and permissions.st_uid == descriptor["idmapBase"] + entry["uid"]
-                          and permissions.st_gid == descriptor["idmapBase"] + entry["gid"],
+                          and (permissions.st_uid, permissions.st_gid) == owner,
                           f"directory Job creates {name} with its declared mapped identity and permissions")
                     probe = entry["guestPath"] + "/.retained-permission-probe"
                     result = completed(
@@ -2014,9 +2026,9 @@ def run_scenario(args: argparse.Namespace) -> None:
                         "printf retained > " + shlex.quote(probe))
                     check(result.returncode == 0, f"{name} is writable by its declared guest identity")
                     written = Path(entry["path"]) / ".retained-permission-probe"
+                    written_stat = written.stat()
                     check(written.read_text() == "retained"
-                          and written.stat().st_uid == descriptor["idmapBase"] + entry["uid"]
-                          and written.stat().st_gid == descriptor["idmapBase"] + entry["gid"],
+                          and (written_stat.st_uid, written_stat.st_gid) == owner,
                           f"{name} retains data with the declared mapped owner")
                     written.unlink()
             wait_for("Jellarr post-health reconciliation", runtime.jellarr_ready, timeout=600)
