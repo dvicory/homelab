@@ -393,14 +393,14 @@ jobs:
           upstream-cache-filter: true
 
       - name: Download Darwin Linux builder closure
-        if: matrix.system == 'aarch64-darwin' && matrix.group == 'darwinConfigurations'
+        if: &import-builder matrix.system == 'aarch64-darwin' && (matrix.group == 'darwinConfigurations' || matrix.linuxBuilder)
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: darwin-builder-${{ github.run_id }}
           path: ${{ runner.temp }}/darwin-builder-cache
 
       - name: Import Darwin Linux builder closure
-        if: matrix.system == 'aarch64-darwin' && matrix.group == 'darwinConfigurations'
+        if: *import-builder
         run: |
           system_path=$(cat "$RUNNER_TEMP/darwin-builder-cache/system-path")
           sudo nix copy --option require-sigs false --from "file://$RUNNER_TEMP/darwin-builder-cache" "$system_path"
@@ -417,6 +417,7 @@ jobs:
           SYSTEM: ${{ matrix.system }}
           GROUP: ${{ matrix.group }}
           CHECK: ${{ matrix.check }}
+          INCLUDE_OUTPUTS: ${{ matrix.includeOutputs || false }}
           NIX_SAMPLE: ${{ (matrix.group == 'checks' || matrix.group == 'runtime') && format('{0}/nix.jsonl', runner.temp) || '' }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           GRAPH_DIGEST: ${{ env.DARWIN_GRAPH }}
@@ -435,9 +436,8 @@ jobs:
           if [ "$GROUP" = checks ] && [ -z "$CHECK" ]; then
             if [ -s "$RUNNER_TEMP/check-projection.json" ]; then
               echo 'Using the current Darwin check graph from ARM Linux.'
-            elif [[ "$RUNNER_OS" == Linux && "$GITHUB_EVENT_NAME" == pull_request ]]; then
-              # Resolve deployment checks and their system outputs in the same store.
-              python3 .github/ci/nix_timing.py nix eval --json ".#hostedCiArtifacts.$SYSTEM.linuxBatch" > "$RUNNER_TEMP/check-projection.json"
+            elif [ "$INCLUDE_OUTPUTS" = true ]; then
+              python3 .github/ci/nix_timing.py nix eval --json ".#hostedCiArtifacts.$SYSTEM.prBatch" > "$RUNNER_TEMP/check-projection.json"
             elif [ "$SYSTEM" = x86_64-linux ]; then
               python3 .github/ci/plan_runtime.py --inventory > "$RUNNER_TEMP/runtime-inventory.json"
               python3 .github/ci/nix_timing.py nix eval --json ".#hostedCiArtifacts.$SYSTEM" \
@@ -537,6 +537,8 @@ jobs:
         system: ${{ fromJSON(needs.plan.outputs.topology).linux }}
         include:
           - group: checks
+            includeOutputs: true
+            linuxBuilder: false
             check: ""
             artifact: ""
             requirements: {kvm: false, uidRange: false, cgroups: false}
@@ -611,7 +613,7 @@ jobs:
   darwin-build:
     needs: [plan, bootstrap-darwin-builder]
     if: needs.bootstrap-darwin-builder.outputs.dispatch == 'true'
-    name: ${{ matrix.group }} (${{ matrix.system }})
+    name: ${{ matrix.includeOutputs && 'Checks and outputs' || matrix.group }} (${{ matrix.system }})
     env:
       DARWIN_GRAPH: ${{ needs.bootstrap-darwin-builder.outputs.graph }}
       DARWIN_ARCHIVE: ${{ needs.bootstrap-darwin-builder.outputs.graph_archive }}
