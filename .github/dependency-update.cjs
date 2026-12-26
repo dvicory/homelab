@@ -63,7 +63,7 @@ module.exports = {
   requireConfig: 'ignored',
   enabledManagers: ['custom.regex'],
   customManagers,
-  dependencyDashboard: false,
+  dependencyDashboard: { enabled: false },
   vulnerabilityAlerts: { enabled: false },
   automerge: false,
   platformAutomerge: false,
