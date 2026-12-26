@@ -3,7 +3,8 @@ from io import BytesIO, StringIO
 import json
 from zipfile import ZIP_DEFLATED, ZipFile
 
-from nix_metrics import collect, refresh_comparison
+from evidence import FORMAT, proof_name
+from nix_metrics import MAX_DRVS, collect, refresh_comparison
 from nix_timing import consume
 
 
@@ -23,6 +24,7 @@ def test_nix_metrics():
               for kind in [105, 0, 108, 0, 105, 0]]
     consume(['@nix ' + json.dumps(e) for e in events], StringIO(), iter(range(6)).__next__, sample=sample)
     files, runs = {}, {1: [], 2: []}
+    downloads = []
 
     def add(run, name, data):
         aid = len(files) + 1
@@ -32,6 +34,7 @@ def test_nix_metrics():
     conclusion = 'success'
     def api(path, binary=False):
         if binary:
+            downloads.append(path)
             return files[int(path.split('/')[2])]
         if path.startswith('actions/workflows/'):
             assert f'head_sha={base}' in path
@@ -68,7 +71,16 @@ def test_nix_metrics():
     add(1, 'ci-receipt-x86_64-linux-runtime-c-1', archive(**{'groups.json': {}, 'nix.jsonl': worker}))
     add(2, 'check-inventory-x86_64-linux-checks-2', archive(**{'check-inventory.json': {
         'runtime': [dict(name=e['name'], drvPath=drv) for e in batch]}}))
-    data = collect(dict(id=1), api)
+    jobs = [dict(id=123, name='Checks and outputs (x86_64-linux)', run_attempt=1),
+            dict(id=124, name='runtime (2) / c (x86_64-linux)', run_attempt=1)]
+    data = collect(dict(id=1, run_attempt=1, event='pull_request'), api, jobs)
+    assert len(downloads) == len(set(downloads))
+    group, vm = data['activities']
+    assert group['jobId'] == 123 and vm['jobId'] == 124 and vm['check'] == 'c'
+    assert group['evaluationSeconds'] == 3 and group['memory'] == 256 and vm['evaluationSeconds'] is None
+    assert group['substituted'] == group['substitutionSeconds'] == 1
+    assert group['drvs'] == [(drv[11:], 1)] * 2 and vm['drvs'] == [(drv[11:], 1)]
+    assert not data['activitiesTruncated']
     assert data['baseSha'] == base
     assert data['total'] == 3 and data['reused'] == 2 and data['changed'] == 1 and data['workload'] == 'narrow'
     assert data['invalidated'] == ['x86_64-linux: files/CI.md']
@@ -84,14 +96,14 @@ def test_nix_metrics():
     assert data['expensive'] == [dict(name='tool', seconds=3, count=3)]
     assert 'private' not in json.dumps(data) and '/nix/store' not in json.dumps(data)
     conclusion = None
-    pending = collect(dict(id=1), api)
+    pending = collect(dict(id=1, run_attempt=1, event='pull_request'), api, jobs)
     assert pending['pendingBase'] and pending['unchangedMisses'] is pending['repeatDispatches'] is None
     conclusion = 'success'
     # The PR's fast receipt disappears while main is building. Retain the
     # original job measurements and compare the complete saved identities.
     runs[1][0]['expired'] = True
     refreshed = refresh_comparison(json.loads(json.dumps(pending)), api)
-    assert refreshed == data
+    assert refreshed == json.loads(json.dumps(data))
     runs[1][0]['expired'] = False
     original = files.copy()
     for aid, system in zip((1, 3, 5), SYSTEMS):
@@ -147,5 +159,57 @@ def test_nix_metrics():
         raise AssertionError('persisted a partial page of artifacts')
 
 
+def test_partial_activities():
+    system = 'x86_64-linux'
+    run = dict(id=3, run_attempt=2, event='push')
+    job = dict(id=8, name=f'checks ({system})', run_attempt=1)
+    receipt = dict(system=system, group='checks', role='build', attempt=1, check='foo')
+    sample = dict(built=1, buildSeconds=2, substituted=0, substitutionSeconds=0,
+                  drvs=[['a' * 32 + '-x.drv', 2]], evaluation=0, memory=5, base=None, env='private')
+    item = dict(id=10, name=f'ci-receipt-{system}-checks-group-3', expired=False, size_in_bytes=100)
+
+    def api(path, binary=False):
+        if binary:
+            return archive(**{'groups.json': dict(receipts=[receipt]), 'nix.jsonl': sample})
+        return dict(total_count=1, artifacts=[item])
+
+    data = collect(run, api, [job, job | dict(id=9, run_attempt=2)])
+    assert data['total'] is None and data['activities'][0]['jobId'] == 8
+    assert data['activities'][0]['evaluationSeconds'] == 0 and 'private' not in json.dumps(data)
+    assert collect(run, api, [job, job | dict(id=10)])['activities'][0]['jobId'] is None
+    receipt['reusedFrom'] = '7'
+    assert collect(run, api, [job])['activities'][0]['attempt'] is None
+    sample.update(built=MAX_DRVS+1, drvs=sample['drvs'] * (MAX_DRVS+1), buildSeconds=2*(MAX_DRVS+1))
+    data = collect(run, api)
+    assert data['activitiesTruncated'] and len(data['activities'][0]['drvs']) == MAX_DRVS
+    assert data['built'] == MAX_DRVS+1 and data['duplicates'] == MAX_DRVS
+    for invalid in (['/nix/store/private.drv', 1], ['a' * 32 + '-x.drv', True]):
+        sample.update(drvs=[invalid])
+        data = collect(run, api)
+        assert data is None
+    item['expired'] = True
+    assert collect(run, api) is None
+
+
+def test_publication():
+    run = dict(id=123, run_attempt=1, event='push', head_sha='a' * 40)
+    proof = dict(format=FORMAT, run='123', attempt=1, event='push', source=run['head_sha'],
+                 plan={'x86_64-linux': {}}, builds=[], results={'app': {}})
+    def api(path, binary=False):
+        if binary:
+            return archive(**{'proof.json': proof})
+        return dict(total_count=1, artifacts=[dict(id=1, name=proof_name(1), expired=False, size_in_bytes=512)])
+
+    assert collect(run, api)['publication'] == dict(partial=False, builds=0, native=1, failed=0)
+    proof.update(partial=True, failed=[{}])
+    assert collect(run, api)['publication'] == dict(partial=True, builds=0, native=1, failed=1)
+    proof['failed'] = None
+    assert collect(run, api) is None
+    proof.update(failed=[], format='incompatible')
+    assert collect(run, api) is None
+
+
 if __name__ == '__main__':
     test_nix_metrics()
+    test_partial_activities()
+    test_publication()

@@ -272,21 +272,21 @@ jobs:
         name: Record failed declarations, never setup or queue failures
         if: >-
           failure() &&
-          (github.event_name == 'push' || github.event_name == 'schedule') &&
-          (steps.execute.outcome == 'failure' || (github.job == 'native-applications' && steps.execute.outcome == 'success'))
+          (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'pull_request') &&
+          (steps.execute.outcome == 'failure' || (github.event_name != 'pull_request' && github.job == 'native-applications' && steps.execute.outcome == 'success'))
         run: |
           if test -s "$RUNNER_TEMP/ci-artifact.json"; then
             jq -s . "$RUNNER_TEMP/ci-artifact.json" > "$RUNNER_TEMP/failed.json"
           fi
       - &upload-failure
-        name: Save failed inputs for independent runs
+        name: Save failed inputs separately from PR diagnostics
         if: failure() && steps.failed-inputs.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: ci-failure-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ${{ github.event_name == 'pull_request' && 'ci-metrics-failure' || 'ci-failure' }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/failed.json
           if-no-files-found: ignore
-          retention-days: 90
+          retention-days: ${{ github.event_name == 'pull_request' && 7 || 90 }}
       - name: Export the built Linux builder for macOS
         if: steps.darwin.outputs.bootstrap == 'true'
         run: |

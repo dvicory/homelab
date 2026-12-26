@@ -1,8 +1,11 @@
 """Run offline with python3 -B .github/ci/test_metrics.py."""
 from datetime import datetime, timedelta, timezone
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from metrics import CAPACITY, associate, capacity_jobs, diagnose, mark_superseded, measure, provenance, pull, render, update
+from metrics import CAPACITY, associate, capacity_jobs, diagnose, mark_overlap, mark_superseded, measure, provenance, pull, render, update
 
 
 start = datetime(2026, 1, 1, tzinfo=timezone.utc)
@@ -57,6 +60,9 @@ assert skipped['state'] == 'other' and skipped['retry'] is None
 for verdict in ('success', 'failure'):
     rerun = measure(run, [passed, last | dict(conclusion=verdict)], 9, set())
     assert rerun['state'] == verdict and rerun['firstGreenAt'] == int(start.timestamp()) + 210
+overlap = dict(created=late['created'] + 300, completed=late['created'] + 320)
+mark_overlap([late, overlap])
+assert late['completed'] == late['created'] + 330 and late['overlappingRuns'] == overlap['overlappingRuns'] == 1
 
 legacy = job(9, 'All required CI', 170, 177, 180, 'failure')
 old_path = measure(run, [linux, legacy, gate, carried, retry, last], 9, set())
@@ -122,23 +128,24 @@ merge = source | dict(pull_requests=[], referenced_workflows=[
 with patch('metrics.api', return_value=dict(parents=[dict(sha='c'*40), dict(sha=sha)])):
     assert provenance(merge, None)['baseSha'] == 'c'*40
     assert provenance(merge | dict(head_sha=revision), None)['baseSha'] is None
-with patch('metrics.recent', return_value=[source]), patch('metrics.pages', return_value=[linux, last]):
-    assert update({}, [], start)['backfill']
+with TemporaryDirectory() as tmp, patch('metrics.recent', return_value=[source]), patch('metrics.pages', return_value=[linux, last]):
+    assert update({}, [], start, Path(tmp))['backfill']
 pending = dict(checks=[], misses=None, workers=[], dispatches=[])
-with patch('metrics.recent', return_value=[source]), patch('metrics.pages', return_value=[linux, passed]), \
+with TemporaryDirectory() as tmp, patch('metrics.recent', return_value=[source]), patch('metrics.pages', return_value=[linux, passed]), \
         patch('metrics.api', return_value={'workflow_runs': []}), \
         patch('nix_metrics.collect', side_effect=[dict(pendingBase=pending, reused=7, baseSha=sha), None]):
-    snapshot = update({}, [], start)
+    directory = Path(tmp)
+    snapshot = update({}, [], start, directory)
     assert snapshot['updated'] == int(start.timestamp()) and snapshot['coverage']['pendingBase'] == 1
     saved, = snapshot['runs']
     assert saved['workflowSha'] == revision and saved['headSha'] == sha and saved['baseSource'] == 'github'
     source.update(old, run_attempt=1, referenced_workflows=[])
-    refreshed = update(snapshot, [pr], start)
+    refreshed = update(snapshot, [pr], start, directory)
     saved, = refreshed['runs']
     assert saved['nix']['reused'] == 7 and saved['baseSha'] == sha and saved['baseSource'] == 'github'
     assert saved['workflowSha'] == revision and refreshed['coverage']['pendingBase'] == 0
     source['run_attempt'] = 2
-    retried, = update(refreshed, [pr], start)['runs']
+    retried, = update(refreshed, [pr], start, directory)['runs']
     assert retried['nix'] is None and retried['baseSha'] is None
 
 failures = [dict(id=i, step='Build', cause='Unknown') for i in range(25)]
@@ -147,3 +154,47 @@ with patch('diagnosis.cause', side_effect=[None, None] + ['Unknown']*22 + ['Buil
     assert diagnose([dict(failures=failures)]) == 0
     assert [failures[i]['cause'] for i in (0, 1, 24)] == ['Build', 'Unknown', 'Tests']
     assert diagnose([dict(failures=failures)]) == 0 and fetch.call_count == 27
+
+with TemporaryDirectory() as tmp, patch('metrics.recent', return_value=[source]), \
+        patch('metrics.pages', return_value=[failed, failed | dict(id=99, name='Other'), gate]), \
+        patch('nix_metrics.collect', return_value=None), patch('diagnosis.cause', side_effect=['Tests', 'Unknown']) as fetch:
+    prior = update({}, [pr], start, Path(tmp))
+    prior['runs'][0].pop('detail')
+    backfilled, = update(prior, [pr], start, Path(tmp))['runs']
+    assert [(f['cause'], f['diagnosesLeft']) for f in backfilled['failures']] == [('Tests', 0), ('Unknown', 0)]
+    assert fetch.call_count == 2
+
+periods = [dict(created=t, completed=t+s) for t, s in [(0, 10), (5, 6), (10, 10), (10, 0)]]
+mark_overlap(periods)
+assert [r['overlappingRuns'] for r in periods] == [1, 2, 1, 0]
+
+cancelled = source | dict(run_attempt=1, conclusion='cancelled')
+with TemporaryDirectory() as tmp, patch('metrics.recent', return_value=[cancelled]), \
+        patch('metrics.pages', return_value=[]) as jobs:
+    history = update({}, [pr], start, Path(tmp))
+    row, = update(history, [pr], start, Path(tmp))['runs']
+    assert row['state'] == 'cancelled' and row['completed'] is None and row['overlappingRuns'] is None
+    assert jobs.call_count == 1
+
+nightly = source | dict(id=42, run_attempt=1, event='schedule', head_branch='main')
+main = nightly | dict(id=43, event='push')
+night_gate = passed | dict(name='Nightly independent CI')
+native = job(41, 'native', 0, 10, 90) | dict(steps=[
+    dict(name='Install Nix', started_at=at(10), completed_at=at(15), conclusion='success'),
+    dict(name='Run complete declared native acceptance', started_at=at(16), completed_at=at(86), conclusion='success')])
+with TemporaryDirectory() as tmp, patch('metrics.recent', return_value=[nightly, main]), \
+        patch('metrics.pages', side_effect=[[native, night_gate], [linux, gate]]), \
+        patch('nix_metrics.collect', side_effect=[dict(members=[dict(name='observed')], activities=[]), None]):
+    result = update({}, [pr], start, Path(tmp))
+    assert not result['runs'] and result['coverage']['independent'] == 2
+    assert {r['event']: r['state'] for r in result['independent']} == {'schedule': 'success', 'push': 'failure'}
+    assert all(r['number'] is None and r['overlappingRuns'] == 1 for r in result['independent'])
+    detail = json.loads((Path(tmp) / 'runs/42.json').read_bytes())
+    assert detail['jobs'][0]['phases'] == {'Setup': 5, 'Tests': 70} and detail['jobs'][0]['queueSeconds'] == 10
+    assert detail['members'][0]['name'] == 'observed' and 'members' not in result['independent'][0]['nix']
+    # Rows without a workflow end must be refreshed even when details exist.
+    result['independent'][0].pop('completed')
+    with patch('metrics.recent', return_value=[nightly]), patch('metrics.pages', return_value=[native, night_gate]), \
+            patch('nix_metrics.collect', return_value=None):
+        updated = update(result, [pr], start, Path(tmp))
+        assert all(r['overlappingRuns'] == 1 for r in updated['independent'])
