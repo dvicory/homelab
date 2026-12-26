@@ -1789,10 +1789,11 @@ import(process.argv[1]);
                     if app == "radarr":
                         seerr_write("/settings/radarr", "POST", {**template, "name": "Radarr 4K (Homelab)", "is4k": True, "isDefault": False})
                     else:
-                        server = seerr_baseline["sonarr-4k"]
-                        seerr_write("/settings/sonarr/" + str(server["id"]), "PUT",
-                                    {**server, "activeDirectory": arrs["sonarr"]["root"]})
-                        drifted = one(seerr_api("/settings/sonarr"), "id", server["id"])
+                        server = dict(seerr_baseline["sonarr-4k"])
+                        server_id = server.pop("id")
+                        server["activeDirectory"] = arrs["sonarr"]["root"]
+                        seerr_write("/settings/sonarr/" + str(server_id), "PUT", server)
+                        drifted = one(seerr_api("/settings/sonarr"), "id", server_id)
                         require(drifted["activeDirectory"] == arrs["sonarr"]["root"], "Seerr did not retain 4K root drift")
                     unmanaged_connections[app] = [item for item in seerr_api("/settings/" + app) if item["id"] in created]
                     require(len(unmanaged_connections[app]) == 2, "fixture Seerr did not retain unmanaged connections")
