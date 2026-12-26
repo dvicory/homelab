@@ -56,7 +56,6 @@ jobs:
     name: Prepare declarations with read-only upstream Renovate
     if: github.repository == 'dvicory/homelab'
     runs-on: ubuntu-26.04
-    # Each branch regenerates manifests in its own Nix store, sequentially.
     timeout-minutes: 180
     permissions:
       contents: read
@@ -70,6 +69,8 @@ jobs:
           persist-credentials: false
       - name: Install Nix
         uses: cachix/install-nix-action@448cde739abec1eaf0646249e3d25bb8d9bc7702 # v31.11.2
+      - name: Build the job-local Nix base before supplying Renovate credentials
+        run: python3 .github/dependency-update.py --warm-base
       - name: Validate native configuration and prepare complete candidates
         env:
           RENOVATE_TOKEN: ${{ github.token }}

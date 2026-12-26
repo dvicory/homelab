@@ -19,6 +19,7 @@ CERT_IMAGE = re.compile(r'image "(quay\.io/jetstack/cert-manager-[a-z]+)" "(sha2
 NIX_IMAGE = "docker.io/nixos/nix@sha256:f159a58f390677f41e8e900a74b6e2f9c7f27b364122ae6acf7a652ce6c551c0"
 TRUSTED_ROOT = pathlib.Path(__file__).resolve().parent.parent
 CANDIDATES = TRUSTED_ROOT / ".github/dependency-update-candidates"
+BASE_IMAGE = TRUSTED_ROOT / ".github/dependency-update-base"
 MAX_BYTES = 32 * 1024 * 1024
 MAX_FILES = 4096
 
@@ -250,14 +251,14 @@ def disposable_source():
             os.environ.update(old_env)
 
 
-def generate_in_disposable(input_changed=False):
+def generate_in_disposable(input_changed=False, *, image=NIX_IMAGE, warm=False):
     # The index lives outside the mount. Freeze repaired owners and the
     # already-refreshed lock, even if a writer restores their HEAD contents.
     subprocess.run(["git", "add", "--update"], check=True)
     owner = pathlib.Path.cwd().stat()
     # Keep package builders unprivileged; root builds can leave Nix's purity HOME behind.
-    command = [
-        "docker", "run", "--rm", "--interactive", "--cap-drop=ALL",
+    options = [
+        "--interactive", "--cap-drop=ALL",
         "--cap-add=DAC_OVERRIDE", "--cap-add=CHOWN", "--cap-add=FOWNER",
         "--cap-add=SETUID", "--cap-add=SETGID", "--cap-add=KILL", "--security-opt=no-new-privileges",
         "--memory=4g", "--cpus=2", "--pids-limit=256",
@@ -265,7 +266,7 @@ def generate_in_disposable(input_changed=False):
         "--tmpfs", "/work/.git", "--tmpfs", "/tmp:exec",
         "--env", f"OUTPUT_OWNER={owner.st_uid}:{owner.st_gid}", "--env", "NIX_REMOTE=local",
         "--env", "NIX_CONFIG=experimental-features = nix-command flakes\nmax-jobs = 1\ncores = 2\naccept-flake-config = false\nsandbox = false\nbuild-users-group = nixbld",
-        "--workdir", "/work", NIX_IMAGE,
+        "--workdir", "/work", image,
     ]
     setup = """set -euo pipefail
 fix_ownership() {
@@ -292,7 +293,15 @@ while IFS= read -r app; do
   fi
 done <<< "$apps"
 """
-    subprocess.run(command, input=setup, text=True, check=True)
+    if warm:
+        # Only the clean checkout seeds the store. Candidate writes die with their container.
+        container = run("docker", "create", *options)
+        try:
+            subprocess.run(["docker", "start", "-ai", container], input=setup, text=True, check=True)
+            return run("docker", "commit", container)
+        finally:
+            subprocess.run(["docker", "rm", "-f", container], check=True)
+    subprocess.run(["docker", "run", "--rm", *options], input=setup, text=True, check=True)
     for name in changed_paths(staged_base=True):
         if input_changed and name in ("flake.nix", "flake.lock"):
             continue
@@ -356,9 +365,12 @@ def prepare_declaration():
         metadata = json.loads(data.read_text())
         metadata["revision"] = run("git", "rev-parse", "HEAD")
         key = validate_metadata(metadata)
+        image = BASE_IMAGE.read_text().strip()
+        if not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
+            raise ValueError("expected a local immutable Nix image ID")
         # Renovate's main revision may differ from the workflow ref.
         with disposable_source():
-            generate_in_disposable(repair_owners())
+            generate_in_disposable(repair_owners(), image=image)
             write_patch(CANDIDATES / (key + ".patch"), declarations=True)
         (CANDIDATES / (key + ".json")).write_text(json.dumps(metadata, sort_keys=True) + "\n")
     except BaseException:
@@ -572,6 +584,13 @@ if __name__ == "__main__":
     args = sys.argv[1:]
     if args == ["--self-test"]:
         self_test()
+    elif args == ["--warm-base"]:
+        if changed_paths():
+            raise ValueError("only an unchanged checkout can seed the Nix store")
+        with disposable_source():
+            image = generate_in_disposable(warm=True)
+        with BASE_IMAGE.open("x") as output:
+            output.write(image)
     elif len(args) == 2 and args[0] == "--preview-lock":
         preview_lock(args[1])
     elif args == ["--prepare-declaration"]:
@@ -579,4 +598,4 @@ if __name__ == "__main__":
     elif args == ["--seal-candidates"]:
         seal_candidates()
     else:
-        raise SystemExit("usage: dependency-update.py --self-test|--preview-lock PATH|--prepare-declaration|--seal-candidates")
+        raise SystemExit("usage: dependency-update.py --self-test|--warm-base|--preview-lock PATH|--prepare-declaration|--seal-candidates")
