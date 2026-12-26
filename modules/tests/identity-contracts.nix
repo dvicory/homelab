@@ -92,7 +92,6 @@
       normalArgocd = argocdConfigs (withPhase "normal");
       normalOidc = builtins.fromJSON normalArgocd.cm."oidc.config";
       argocdRoute = cluster.routes.argocd;
-      clientSecrets = clients: lib.concatMap (client: client.secrets) clients;
       sharedSecretObjects =
         key: labels:
         (config.flake.nixidyEnvs.${system}.prod-home.override (args: {
@@ -288,18 +287,18 @@
             }
           ]
         # No `create`: the Job can only read and patch its one declared Secret.
+        && role.rules != [ ]
         && lib.all (
           rule:
-          rule.resources == [ "secrets" ]
-          && (rule.resourceNames or [ ]) == [ declared.name ]
-          && lib.all (
-            verb:
-            builtins.elem verb [
-              "get"
-              "patch"
-            ]
-          ) rule.verbs
-        ) role.rules;
+          rule.apiGroups == [ "" ]
+          && rule.resources == [ "secrets" ]
+          && rule.resourceNames == [ declared.name ]
+        ) role.rules
+        &&
+          lib.sort builtins.lessThan (lib.unique (lib.concatMap (rule: rule.verbs) role.rules)) == [
+            "get"
+            "patch"
+          ];
       failures = lib.filterAttrs (_: value: !value) {
         # Change server configuration without changing its image, ports or storage.
         server-config-rollout =
@@ -427,9 +426,18 @@
         # and every entry's Secret, Role and RoleBinding are declared without
         # `create` rights in both activated phases.
         client-secrets-declared-without-create =
-          lib.sort builtins.lessThan (map (client: client.name) normalClients)
-          == builtins.attrNames normalState.systems.oauth2
-          && lib.all (publicationIntact normalObjects) (clientSecrets normalClients);
+          normalClients != [ ]
+          &&
+            lib.sort builtins.lessThan (map (client: client.name) normalClients)
+            == builtins.attrNames normalState.systems.oauth2
+          && provisionClients provisioningObjects == normalClients
+          && lib.all (
+            client:
+            client.secrets != [ ]
+            && lib.all (
+              secret: publicationIntact provisioningObjects secret && publicationIntact normalObjects secret
+            ) client.secrets
+          ) normalClients;
         client-secret-destinations-distinct =
           publicationIntact (sharedSecretObjects "other-client-secret" { }) (
             oidcClients.argocd.secret // { namespace = argocdRoute.namespace; }

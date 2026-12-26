@@ -4,7 +4,7 @@ Homarr runs in the `portal` namespace. It is an application start page, not an
 authorization proxy for linked services. On the LAN or Tailscale, open the
 primary `home` URL in [Declared routes](../operations.md#declared-routes)
 and choose **Login with Homelab**. Both Home hostnames use the private
-household Gateway, not the public edges. Jellyfin and Seerr still enforce
+household Gateway, not the public Gateway. Jellyfin and Seerr still enforce
 their own sign-in and permissions.
 
 ## Prerequisites
@@ -32,8 +32,8 @@ their own sign-in and permissions.
 Keep `settings.kubernetes.services.homarr.phase = "initial"` for bootstrap or
 recovery. Follow [Deploy configuration](../operations.md#deploy-configuration)
 and [Lifecycle and bootstrap](../operations.md#lifecycle-and-bootstrap).
-`initial` withholds both Gateway and edge routes and isolates the Pod;
-`ready` admits only the Gateway on TCP 7575.
+`initial` withholds the route and isolates the Pod. `ready` admits only
+the private Gateway on TCP 7575 under the current route policy.
 
 Before onboarding, confirm identity provisioning completed, both runtime
 Secrets have their expected **key names**, and the workload becomes Ready:
@@ -55,8 +55,8 @@ expected during `initial`.
 ## Private onboarding and initial UI setup
 
 First-run onboarding can be claimed anonymously. Do not publish either hostname
-before completing this section. The `initial` phase withholds both Gateway and
-edge routes and isolates the Pod; it is not merely a hidden `/init` page.
+before completing this section. The `initial` phase isolates the Pod;
+it does not just hide the `/init` page.
 
 For the wizard alone, port-forward privately:
 
@@ -72,7 +72,7 @@ product analytics. The initial board can be `daniel-home`.
 Do not create a local credentials user or enable credentials authentication.
 
 OIDC cannot return to an unregistered localhost origin. To finish signed-in
-configuration **without opening the public route**, preserve the registered
+configuration **without publishing the route**, preserve the registered
 canonical HTTPS origin through an operator-only local TLS proxy. One disposable
 option is Caddy on the operator's workstation:
 
