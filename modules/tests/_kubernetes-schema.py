@@ -179,10 +179,13 @@ def validate(args):
                "-kubernetes-version", kubernetes_version, "-schema-location",
                str(args.schemas / "{{.Group}}__{{.ResourceKind}}__{{.ResourceAPIVersion}}.json"), *paths]
     result = subprocess.run(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    args.report.write_text(result.stdout)
     if result.stderr:
         print(result.stderr, file=sys.stderr, end="")
     report = json.loads(result.stdout)
+    # Parallel kubeconform workers finish out of order. Prepared policy shards
+    # bind the report bytes, so order whole rows without dropping duplicates.
+    report["resources"].sort(key=lambda row: json.dumps(row, sort_keys=True))
+    args.report.write_text(json.dumps(report, sort_keys=True) + "\n")
     summary = report["summary"]
     actual = Counter()
     for resource in report["resources"]:

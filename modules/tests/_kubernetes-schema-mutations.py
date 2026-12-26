@@ -67,16 +67,19 @@ def main():
         work = Path(temporary)
         manifests = work / "manifests"
         manifests.mkdir()
-        (manifests / "case.yaml").write_text(
-            "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: schema-positive\n")
+        # One file, out of order, with a repeated identity: preserve both rows.
+        (manifests / "case.yaml").write_text("---\n".join(
+            f"apiVersion: v1\nkind: Namespace\nmetadata:\n  name: {name}\n"
+            for name in ("zulu", "alpha", "alpha")))
         report = work / "report.json"
         subprocess.run([sys.executable, str(args.helper), "validate", "--manifests", str(manifests),
                         "--schemas", str(args.schemas), "--report", str(report),
                         "--kubeconform", str(args.kubeconform)], check=True)
         result = json.loads(report.read_text())
-        assert result["summary"] == {"valid": 1, "invalid": 0, "errors": 0, "skipped": 0}
+        assert result["summary"] == {"valid": 3, "invalid": 0, "errors": 0, "skipped": 0}
         assert [(row["kind"], row["version"], row["name"], row["status"])
-                for row in result["resources"]] == [("Namespace", "v1", "schema-positive", "statusValid")]
+                for row in result["resources"]] == [
+                    ("Namespace", "v1", name, "statusValid") for name in ("alpha", "alpha", "zulu")]
 
     deployment = load("identity/Deployment-kanidm.yaml")
     broken = copy.deepcopy(deployment)
