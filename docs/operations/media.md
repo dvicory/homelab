@@ -25,11 +25,37 @@ cluster access it comes from and do not expose it to other users. Do not
 broaden NetworkPolicy or media-directory modes to fix access. Arr and
 SABnzbd receive media access through their declared group.
 
-SABnzbd's managed download permissions are `2770`: directories retain
-setgid and inherit the shared media group; completed files use `660`.
-Do not replace this with `770`, which breaks group inheritance for later
-downloads. This policy covers fresh downloads; it does not repair existing
-content with incorrect ownership or permissions.
+SABnzbd runs with its own user and `media` as its primary group.
+Keep download directories at `2770` and completed files at `660`.
+An archive can clear group inheritance inside a subfolder before
+writing a file. The primary group keeps the file accessible even then.
+This does not repair existing downloads or library files.
+
+### Migrate an existing SABnzbd configuration
+
+**Before merging the group change**, schedule a download pause. Skip
+this procedure for new installations. Use the guest path and target
+UID:GID in [Retained state](../operations.md#retained-state), not the
+shifted host IDs. Never change the group of the whole media tree.
+
+1. Drain downloads and post-processing, pause the queue and defer new
+   requests. Disable automatic sync on `apps` first, then `retained-storage`
+   and `sabnzbd`. Wait for each operation to finish and verify all holds.
+2. Scale `media/deployment/sabnzbd` to zero. Wait for its Pod to disappear.
+   Verify the retained mount, the real `sabnzbd` directory (`757:757`,
+   mode `0700`) and `sabnzbd.ini` (`0600`). Stop on any mismatch.
+   Take and verify a cold backup preserving ownership and modes.
+3. Inside the guest, change **only the directory's group** to the target
+   GID with `chgrp`, without `-R`. Keep `0700`. Merge, then manually sync
+   `retained-storage` at the merged revision. Require the new
+   `retained-directories` Job to succeed before syncing `sabnzbd`.
+4. Verify the running service's UID:GID, owner-only configuration and
+   a nested download's group and readability by its importer. The image
+   updates ownership inside `/config` at startup. Restore previous sync
+   policies, `apps` last, and resume the queue and requests.
+5. On failure keep the holds, stop SABnzbd again and restore the cold
+   backup. Revert the change in Git and sync `retained-storage`, then
+   `sabnzbd` at the revert revision. Verify before lifting the holds.
 
 ## A request is missing from Jellyfin
 

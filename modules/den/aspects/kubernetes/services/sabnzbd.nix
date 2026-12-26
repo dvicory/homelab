@@ -1,10 +1,11 @@
 { config, lib, ... }:
 let
   fleetGroups = config.den.groups or { };
-  # Container IDs coincide with host service-account numbers by convention only.
   identity = {
     uid = 757;
-    gid = 757;
+    # Extractors can clear setgid on a subdirectory before writing its files.
+    # SAB restores modes, not ownership, so new files need this group by default.
+    gid = fleetGroups.media.gid;
   };
   app = {
     namespace = "media";
@@ -46,7 +47,6 @@ let
       inherit key;
     };
   };
-  mediaGid = fleetGroups.media.gid;
   inherit (lib) mkOption types;
   # SABnzbd has no web login: the Gateway's Kanidm sign-in is the only one.
   # The API key stays for Radarr, Sonarr and Configarr.
@@ -159,7 +159,7 @@ in
       generators.${app.apiSecretKey} = "api-key";
     in
     {
-      # LinuxServer PUID/PGID are guest-local; media is a supplemental capability.
+      # The shared group must not grant access to SABnzbd's private settings.
       retainedPaths.sabnzbd = {
         inherit (identity) uid gid;
         mode = "0700";
@@ -281,12 +281,11 @@ in
         annotations."argocd.argoproj.io/sync-wave" = "1";
         helm.releases.sabnzbd = {
           chart = charts.bjw-s-labs.app-template;
-          values = lib.recursiveUpdate (import ./_linuxserver-media.nix mediaGid) {
+          values = {
             fullnameOverride = app.service;
             defaultPodOptions = {
               nodeSelector."kubernetes.io/hostname" = computeResources.instance;
               automountServiceAccountToken = false;
-              securityContext.supplementalGroups = [ mediaGid ];
             };
             controllers.main = {
               type = "deployment";

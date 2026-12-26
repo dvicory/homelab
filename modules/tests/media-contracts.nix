@@ -689,9 +689,9 @@
                 for instance in instances.values()
             }
 
-            # Native media-acquisition-mounts covers the /data hostPath and mounts;
-            # the media group membership is not covered natively.
-            for name in ("radarr", "sonarr", "sonarr-4k", "sabnzbd"):
+            # Native media-acquisition-identity binds SAB's PGID to the retained GID.
+            assert str(sabnzbd_identity["gid"]) == media_gid and sabnzbd_identity["mode"] == "0700"
+            for name in ("radarr", "sonarr", "sonarr-4k"):
                 pod = find("Deployment", name)["spec"]["template"]["spec"]
                 assert media_gid in pod["securityContext"]["supplementalGroups"], name
 
