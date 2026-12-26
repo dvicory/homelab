@@ -187,7 +187,7 @@ def job_times(attempts, created):
 
 def measure(run, jobs, number, capacity):
     created = stamp(run['created_at'])
-    completed = created
+    completed = None
     attempts = [[] for _ in range(run['run_attempt'])]
     if any(not 1 <= j['run_attempt'] <= len(attempts) for j in jobs):
         raise ValueError('Workflow attempt changed while fetching jobs')
@@ -195,7 +195,7 @@ def measure(run, jobs, number, capacity):
     failures = []
     feedback = None
     for j in executions(jobs):
-        completed = max(completed, stamp(j['completed_at']))
+        completed = max(completed or created, stamp(j['completed_at']))
         attempts[j['run_attempt'] - 1].append(j)
         seconds = 0
         if j['runner_id'] and j['started_at']:
@@ -400,7 +400,8 @@ def update(history, pulls, now, directory):
         ident = run['id']
         previous = runs.get(ident)
         same_attempt = previous and previous['attempts'] == run['run_attempt']
-        indexed = same_attempt and previous.get('detail') and previous.get('completed') is not None
+        # A cancellation before dispatch has a known empty job list but no end time.
+        indexed = same_attempt and previous.get('detail') and 'completed' in previous
         if indexed and not (previous['nix'] or {}).get('pendingBase'):
             continue
         if added >= 32 or requests >= 300:

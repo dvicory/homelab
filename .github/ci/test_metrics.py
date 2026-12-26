@@ -168,6 +168,14 @@ periods = [dict(created=t, completed=t+s) for t, s in [(0, 10), (5, 6), (10, 10)
 mark_overlap(periods)
 assert [r['overlappingRuns'] for r in periods] == [1, 2, 1, 0]
 
+cancelled = source | dict(run_attempt=1, conclusion='cancelled')
+with TemporaryDirectory() as tmp, patch('metrics.recent', return_value=[cancelled]), \
+        patch('metrics.pages', return_value=[]) as jobs:
+    history = update({}, [pr], start, Path(tmp))
+    row, = update(history, [pr], start, Path(tmp))['runs']
+    assert row['state'] == 'cancelled' and row['completed'] is None and row['overlappingRuns'] is None
+    assert jobs.call_count == 1
+
 nightly = source | dict(id=42, run_attempt=1, event='schedule', head_branch='main')
 main = nightly | dict(id=43, event='push')
 night_gate = passed | dict(name='Nightly independent CI')
