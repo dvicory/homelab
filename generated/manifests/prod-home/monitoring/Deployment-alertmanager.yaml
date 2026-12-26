@@ -23,7 +23,7 @@ spec:
   template:
     metadata:
       annotations:
-        homelab.danielvicory/config-sha256: 9ddf16f34a8136d530ae448323af63d8fa4182afae44204756b4bb544652167b
+        homelab.danielvicory/config-sha256: 7ebdfe1dc0c44727b8186303e7955acbbe1276c06483949cd59a4aeab4e9967f
       labels:
         app.kubernetes.io/controller: main
         app.kubernetes.io/instance: alertmanager

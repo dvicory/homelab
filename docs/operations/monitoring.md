@@ -410,6 +410,70 @@ through a successful scrape; old or incomplete samples are not recovery.
 Scrape freshness and the rule's hold affect when absence becomes visible;
 it is not timed directly from unmount.
 
+## Household media
+
+Open [Household media](https://grafana.plus2.danielvicory.dev/d/homelab-media)
+as an administrator. Gaps mean unknown, not zero. Each Exportarr
+Pod gets one application's API key, not a read-only token. It can
+reach that application and cluster DNS. Only VictoriaMetrics can
+scrape the Pods. Raw scrapes may include names, paths and health
+messages; the collector discards them before storage. Don't paste
+raw output into a ticket. No probe starts searches or repairs queues.
+
+- **Pending for 30 minutes or blocked for 5:** open the named Arr
+  queue. A backlog can include several successive jobs, not necessarily
+  one old download. Check the import reason, destination space and
+  shared group before retrying. Do not redownload an imported file.
+- **Download client or indexer:** inspect the application's health
+  checks and queue. A release waiting for an unavailable download
+  client counts even if the health check is clear. Check client
+  settings or Prowlarr. SABnzbd may be paused for maintenance.
+- **Incomplete acquisition data:** check the affected Deployment
+  (for example, `exportarr-sonarr`) in `media`, its network policy
+  and [key rotation](media.md#rotate-media-api-keys). If one Arr
+  endpoint fails, readings from the other still count. Both
+  must report no client trouble before that warning clears.
+- **Acceleration degraded:** follow [Jellyfin diagnostics](jellyfin.md#check-hardware-acceleration).
+  The scheduled check tests access and driver capabilities, not an
+  encode. Declared software mode is not a failure.
+- **Cache pressure:** check active transcodes and segment cleanup.
+  At 64 GiB the Pod can be evicted. This measures the whole cache,
+  not free space on the underlying filesystem.
+- **Jellyfin telemetry unavailable:** check `jellyfin-diagnostics`
+  and `diagnostic-metrics` in the Jellyfin Pod. The sampler waits a
+  minute between checks; readings expire independently after three
+  minutes. A Pod replacement starts with no prior readings.
+
+Test alerts with `monitoring-rules` and the disposable application
+checks. Do not inject faults into the live alert pipeline.
+
+### Activate or roll back Jellyfin diagnostics
+
+**Before publishing the listener**, restrict `gateway-jellyfin-backend-ingress`
+to Jellyfin's HTTP port (TCP `8096`).
+Kubernetes combines all matching allow rules. The previous Gateway policy
+admitted the Gateway proxy and Jellyfin namespace to the diagnostics
+port. Application waves do not order independent automatic syncs.
+
+Use a policy-only rollout first, or hold automated sync on `apps`
+and `jellyfin` before merging. Record their previous policies, let
+existing operations finish and confirm both holds persist. Sync
+`gateway` to the reviewed revision. Verify the live rule and its
+enforcement before syncing `jellyfin` outside active playback. Check
+HTTP health and fresh metrics, then restore the previous automation
+on `jellyfin` and finally `apps`.
+
+`media-acquisition` applies its exporter policies before its Pods.
+For whole-application removal, hold `apps` and `media-acquisition`,
+scale the exporters to zero, and verify their Pods have terminated
+before deleting the Application. Do not rely on cascading deletion
+to keep the policies until the last Pod stops.
+
+For rollback, also hold `gateway` **before** reverting. Remove the
+diagnostic listener and wait for every old Pod serving it to terminate
+before allowing any broader Gateway policy. Stop if the holds or
+effective port restrictions cannot be verified.
+
 ## Coverage limits
 
 Endpoint probes start inside the guest. They cannot prove the host's DNAT,

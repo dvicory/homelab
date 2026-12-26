@@ -514,6 +514,10 @@ scenarios:
   mutate: '(.bundle.resources[] | select(.object.kind == "NetworkPolicy" and .object.metadata.name == "gateway-jellyfin-backend-ingress")
     | .object["spec"]["ingress"]) += [{"from": [{"ipBlock": {"cidr": "0.0.0.0/0"}}]}]'
   fail: [{backend-isolation-shape: networking.k8s.io/v1/NetworkPolicy/jellyfin/gateway-jellyfin-backend-ingress}, effective-ingress-authority]
+- name: jellyfin-diagnostics-cannot-reach-application-port
+  mutate: '(.bundle.resources[] | select(.object.kind == "NetworkPolicy" and .object.metadata.name == "jellyfin-diagnostics-ingress")
+    | .object.spec.ingress[0].ports[0].port) = 8096'
+  fail: [effective-ingress-authority]
 - name: backend-isolation-wrong-selector
   base: networking.k8s.io/v1/NetworkPolicy/jellyfin/gateway-jellyfin-backend-ingress
   mutate: .spec.podSelector.matchLabels["app.kubernetes.io/name"] = "argocd-server"

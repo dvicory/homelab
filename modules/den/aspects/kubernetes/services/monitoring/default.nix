@@ -68,6 +68,16 @@ in
   };
 
   den.aspects.kubernetes.services.monitoring = {
+    settings.integration = lib.mkOption {
+      type = lib.types.attrs;
+      readOnly = true;
+      description = "VictoriaMetrics peer for private metrics NetworkPolicies.";
+      default.scraper = {
+        namespaceSelector.matchLabels."kubernetes.io/metadata.name" = namespace;
+        podSelector.matchLabels = labelsFor "victoriametrics";
+      };
+    };
+
     includes = [
       den.aspects.kubernetes.services.monitoring.alerting
       den.aspects.kubernetes.services.monitoring.dashboards
@@ -160,6 +170,38 @@ in
           job_name = job;
           static_configs = [ { inherit targets; } ];
         };
+        inherit (import ../_media-endpoints.nix { inherit cluster routes lib; }) exporters;
+        diagnostics = cluster.settings.kubernetes.services.jellyfin.integration.diagnostics;
+        address = endpoint: "${endpoint.service}.${endpoint.namespace}.svc:${toString endpoint.port}";
+        # Never retain Exportarr's URLs, health messages, library or provider
+        # details. The queue needs all three enums to distinguish its buckets.
+        acquisition = {
+          job_name = "media-acquisition";
+          static_configs = map (source: {
+            targets = [ (address source) ];
+            labels = {
+              inherit (source) app;
+              instance_name = source.target.service;
+            };
+          }) exporters;
+          metric_relabel_configs = [
+            {
+              action = "keep";
+              source_labels = [ "app" "__name__" ];
+              regex = "radarr;radarr_(queue_total|system_health_issues)|sonarr;sonarr_(queue_total|system_health_issues)|prowlarr;prowlarr_system_health_issues|sabnzbd;sabnzbd_paused";
+            }
+            {
+              source_labels = [ "source" "type" ];
+              regex = "(DownloadClientCheck|DownloadClientStatusCheck|IndexerDownloadClientCheck|IndexerStatusCheck|IndexerLongTermStatusCheck);(warning|error)";
+              target_label = "check";
+              replacement = "$1";
+            }
+            {
+              action = "labelkeep";
+              regex = "__name__|job|instance|app|instance_name|status|download_state|download_status|check";
+            }
+          ];
+        };
         # K3s signs serving-kubelet.crt with ServerCA (also projected as the
         # ServiceAccount CA), including the node's internal IPs in its SANs.
         kubeletJob = job: path: {
@@ -201,6 +243,8 @@ in
               (kubeletJob "cadvisor" "/metrics/cadvisor")
               (static "argocd" [ "argocd-application-controller-metrics.argocd.svc:8082" ])
               (static "cert-manager" [ "cert-manager.cert-manager.svc:9402" ])
+              acquisition
+              (static "jellyfin-diagnostics" [ (address diagnostics) ])
               (static "kube-state-metrics" [ (serviceAddress "kube-state-metrics" 8080) ])
               {
                 job_name = "blackbox";

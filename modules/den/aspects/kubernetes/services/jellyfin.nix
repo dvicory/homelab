@@ -16,6 +16,11 @@ let
     service = "jellyfin";
     port = 8096;
     host = "jellyfin.jellyfin.svc.cluster.local";
+    diagnostics = {
+      inherit namespace;
+      service = "jellyfin-diagnostics";
+      port = 9707;
+    };
     adminSecret = {
       name = "jellyfin-admin";
       key = "password";
@@ -171,6 +176,7 @@ in
       jellarrImage = "${jellarrArtifact.repository}@${jellarrArtifact.digest}";
       administrator = cluster.settings.kubernetes.services.jellyfin.administrator;
       transcoding = cluster.settings.kubernetes.services.jellyfin.transcoding;
+      inherit (integration) diagnostics;
       inherit (computeResources) accelerator;
       encoding =
         if transcoding == "software" then
@@ -232,6 +238,90 @@ in
         allowPrivilegeEscalation = false;
         capabilities.drop = [ "ALL" ];
       };
+      hardware = transcoding == "hardware";
+      diagnosticContainer = {
+        imagePullPolicy = "IfNotPresent";
+        securityContext = containerSecurity // {
+          readOnlyRootFilesystem = true;
+        };
+        resources = {
+          requests = {
+            cpu = "10m";
+            memory = "32Mi";
+          };
+          limits = {
+            cpu = "250m";
+            memory = "128Mi";
+          };
+        };
+      };
+      # Only the sampler needs the stock Intel driver stack. Publish each
+      # sample atomically so a failed walk never refreshes an old cache size.
+      sampleDiagnostics = ''
+        publish() {
+          now=$(date +%s) &&
+            printf '%s %s\n' "$now" "$2" > "/diagnostics/$1.tmp" &&
+            mv "/diagnostics/$1.tmp" "/diagnostics/$1"
+        }
+        ${lib.optionalString hardware ''
+          node=${lib.escapeShellArg accelerator.path}
+          usable() {
+            [ -c "$node" ] && [ "$(stat -c '%g %a' "$node")" = "${toString gpuRenderGid} 660" ] || return 1
+            info=$(timeout -k 2 10 /usr/lib/jellyfin-ffmpeg/vainfo --display drm --device "$node" 2>&1) || return 1
+            printf '%s\n' "$info" | grep -Eq '^vainfo: Driver version: Intel iHD driver ' &&
+              printf '%s\n' "$info" | grep -Eq '^[[:space:]]*VAProfile[[:alnum:]_]+[[:space:]]*:[[:space:]]+VAEntrypointEncSlice(LP)?[[:space:]]*$'
+          }
+        ''}
+        tab=$(printf '\t')
+        while :; do
+          result=0
+          ${lib.optionalString hardware ''if usable; then result=1; fi''}
+          publish acceleration "$result"
+          if usage=$(timeout -k 2 30 du -sx -B1 /cache 2>/dev/null); then
+            bytes=''${usage%%[[:space:]]*}
+            case "$bytes" in
+              ""|*[!0-9]*) ;;
+              *) [ "$usage" = "$bytes$tab"/cache ] && publish cache "$bytes" ;;
+            esac
+          fi
+          sleep 60
+        done
+      '';
+      # Serve only two fixed, numeric records. The HTTP process never sees
+      # Jellyfin's devices, cache, library, configuration or credentials.
+      serveDiagnostics = ''
+        const fs = require('node:fs');
+        const required = ${if hardware then "1" else "0"};
+        function read(name) {
+          let text;
+          try {
+            text = fs.readFileSync('/diagnostics/' + name, 'utf8');
+          } catch (error) {
+            if (error.code !== 'ENOENT') console.error(name, error.code);
+            return;
+          }
+          const sample = /^([1-9]\d*) (0|[1-9]\d*)\n$/.exec(text);
+          if (!sample) return;
+          const timestamp = Number(sample[1]), value = Number(sample[2]);
+          if (Number.isSafeInteger(value) && timestamp <= Date.now() / 1000) return {timestamp, value};
+        }
+        const server = require('node:http').createServer((req, res) => {
+          if (req.method !== 'GET' || req.url !== '/metrics') return res.writeHead(404).end();
+          const gpu = read('acceleration'), cache = read('cache');
+          res.writeHead(200, {'Content-Type': 'text/plain; version=0.0.4; charset=utf-8'});
+          res.write('homelab_jellyfin_acceleration_required ' + required + '\n');
+          if (gpu && gpu.value <= required) {
+            if (required) res.write('homelab_jellyfin_acceleration_usable ' + gpu.value + '\n');
+            res.write('homelab_jellyfin_acceleration_observed_timestamp_seconds ' + gpu.timestamp + '\n');
+          }
+          if (cache) {
+            res.write('homelab_jellyfin_cache_bytes ' + cache.value + '\n');
+            res.write('homelab_jellyfin_cache_observed_timestamp_seconds ' + cache.timestamp + '\n');
+          }
+          res.end();
+        });
+        server.listen(${toString diagnostics.port});
+      '';
       # JSON is valid YAML, and generating it keeps the libraries in one list.
       jellarrConfig = builtins.toJSON {
         version = 1;
@@ -514,6 +604,7 @@ in
               selector.matchLabels = labels;
               template = {
                 metadata.labels = labels;
+                metadata.annotations."kubectl.kubernetes.io/default-container" = "jellyfin";
                 spec = {
                   automountServiceAccountToken = false;
                   enableServiceLinks = false;
@@ -679,6 +770,48 @@ in
                         }
                       ];
                     }
+                    (diagnosticContainer // {
+                      name = "jellyfin-diagnostics";
+                      image = runtimeImage;
+                      command = [
+                        "/bin/sh"
+                        "-c"
+                      ];
+                      args = [ sampleDiagnostics ];
+                      volumeMounts = [
+                        {
+                          name = "diagnostics";
+                          mountPath = "/diagnostics";
+                        }
+                        {
+                          name = "cache";
+                          mountPath = "/cache";
+                          readOnly = true;
+                        }
+                      ]
+                      ++ lib.optional hardware {
+                        name = "dri";
+                        mountPath = "/dev/dri";
+                        readOnly = true;
+                        mountPropagation = "HostToContainer";
+                      };
+                    })
+                    (diagnosticContainer // {
+                      name = "diagnostic-metrics";
+                      image = jellarrImage;
+                      command = [
+                        "node"
+                        "-e"
+                      ];
+                      args = [ serveDiagnostics ];
+                      volumeMounts = [
+                        {
+                          name = "diagnostics";
+                          mountPath = "/diagnostics";
+                          readOnly = true;
+                        }
+                      ];
+                    })
                   ];
                   volumes = [
                     {
@@ -698,6 +831,13 @@ in
                       name = "cache";
                       emptyDir = {
                         sizeLimit = "64Gi";
+                      };
+                    }
+                    {
+                      name = "diagnostics";
+                      emptyDir = {
+                        medium = "Memory";
+                        sizeLimit = "1Mi";
                       };
                     }
                     {
@@ -757,6 +897,49 @@ in
                   port = integration.port;
                   targetPort = integration.port;
                   protocol = "TCP";
+                }
+              ];
+            };
+          }
+          {
+            apiVersion = "v1";
+            kind = "Service";
+            metadata = {
+              name = diagnostics.service;
+              inherit namespace;
+            };
+            spec = {
+              type = "ClusterIP";
+              selector = labels;
+              ports = [
+                {
+                  name = "metrics";
+                  inherit (diagnostics) port;
+                  targetPort = diagnostics.port;
+                  protocol = "TCP";
+                }
+              ];
+            };
+          }
+          {
+            apiVersion = "networking.k8s.io/v1";
+            kind = "NetworkPolicy";
+            metadata = {
+              name = "${diagnostics.service}-ingress";
+              inherit namespace;
+            };
+            spec = {
+              podSelector.matchLabels = labels;
+              policyTypes = [ "Ingress" ];
+              ingress = [
+                {
+                  from = [ cluster.settings.kubernetes.services.monitoring.integration.scraper ];
+                  ports = [
+                    {
+                      protocol = "TCP";
+                      inherit (diagnostics) port;
+                    }
+                  ];
                 }
               ];
             };

@@ -182,6 +182,19 @@ It prints the declared acceleration type, then `STATE` and `REASON`:
 | `usable` | Jellyfin opens the render node and the Intel iHD driver lists encode profiles. With `--transcode`, a 5-second QSV test encode also succeeded. | 0 |
 | `software` | Software transcoding is declared. This is not a fault. | 0 |
 | `degraded` | Hardware mode is declared and Jellyfin cannot use the GPU. `REASON` names the first failed step, and the check prints host facts: the host render nodes, the PCI device and driver behind `renderD128`, `compute-accelerator-source.service`, the Incus device, and the guest's `/dev/dri`. | 1 |
+| `unknown` | The check could not read the configuration or run the probe. This does not establish a GPU fault. | 2 |
+
+The dashboard uses the native `/health` probe for availability. For GPU and
+cache warnings, `jellyfin-diagnostics` runs alongside Jellyfin with the same
+driver image and user. It checks the render device and encode profiles without
+encoding, and measures disk usage under `/cache` through a read-only mount.
+`diagnostic-metrics` serves only the numeric readings and timestamps. Neither
+container mounts `/config` or the library. The host script above is manual.
+
+If a reading is missing, check both containers in the running Pod. The sampler
+waits a minute between checks. A failed cache scan does not update its timestamp
+or invalidate the GPU result. Readings expire after three minutes and do not
+survive Pod replacement. A failed driver check does not fail playback readiness.
 
 `compute-accelerator-source.service` fails, with a `DRIFT` line in its log,
 when `renderD128` on the host no longer belongs to the declared PCI device.

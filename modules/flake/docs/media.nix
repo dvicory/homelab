@@ -169,6 +169,13 @@ in
         | `PROWLARR_API_KEY` | `deployment/prowlarr` | Configarr |
         | `SEERR_API_KEY` | `statefulset/seerr` | Seerr helper |
 
+        Each Exportarr instance reads just its application's key at startup.
+        After rotating or rolling back that key, restart only the matching
+        exporter, for example `kubectl -n media rollout restart deployment/exportarr-radarr`.
+        Verify that the API reports on the Household media dashboard. Arr keys
+        must be 20–32 alphanumeric characters; the standard generator makes 32.
+        Exporter failure does not block the application's recovery.
+
         Fence **all** old writers before publication: a Job that already read
         the old Secret can restore old connection credentials later. CronJob
         concurrency and process locks do not fence generations, and hook

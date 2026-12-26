@@ -75,17 +75,13 @@ let
       (throw "Jellyfin render has no Jellarr ConfigMap")
       rendered.applications.jellyfin-configuration.objects
     ).data."config.yml";
-  # Jellarr configuration rendered for a declared transcoding mode.
-  jellarrConfigFor =
+  renderMode =
     transcoding:
-    let
-      rendered = renderJellyfinWith {
-        cluster = lib.recursiveUpdate releaseCluster {
-          settings.kubernetes.services.jellyfin = { inherit transcoding; };
-        };
+    renderJellyfinWith {
+      cluster = lib.recursiveUpdate releaseCluster {
+        settings.kubernetes.services.jellyfin = { inherit transcoding; };
       };
-    in
-    configurationFor rendered;
+    };
   # One side of selected A moves; everything else is its shipped package.
   drift =
     {
@@ -255,12 +251,11 @@ let
           && plugin.directory == "LDAP Authentication_${plugin.version}";
         # Provisioning must see empty /config before plugin installation.
         plugin-installation-after-provisioning =
-          builtins.length pod.containers == 1
-          &&
-            map (container: container.name) pod.initContainers == [
-              "provision"
-              "plugins"
-            ];
+          map (container: container.name) pod.initContainers == [
+            "provision"
+            "plugins"
+          ];
+        stock-server-only = runtime.name == "jellyfin" && !(runtime ? command) && !(runtime ? args);
         plugin-installer-selected-image =
           installer.image == provisioner.image
           &&
@@ -307,9 +302,16 @@ in
       environment = ../../generated/manifests/prod-home;
       encodingVariants = pkgs.writeText "jellyfin-encoding-variants.json" (
         builtins.toJSON {
-          hardware = jellarrConfigFor "hardware";
-          software = jellarrConfigFor "software";
+          hardware = configurationFor (renderMode "hardware");
+          software = configurationFor (renderMode "software");
         }
+      );
+      diagnosticVariants = pkgs.writeText "jellyfin-diagnostics.json" (
+        builtins.unsafeDiscardStringContext (
+          builtins.toJSON (
+            lib.genAttrs [ "hardware" "software" ] (mode: builtins.tail (podFor (renderMode mode)).containers)
+          )
+        )
       );
       # Validate with selected A's native CLI, never the guest's Linux binary.
       # A exports this package only on Linux; Darwin keeps its existing skip.
@@ -337,6 +339,7 @@ in
         ) "Jellyfin household contract checks failed: ${lib.concatStringsSep ", " householdFailures}";
         pkgs.runCommand "jellyfin-contracts"
           {
+            __darwinAllowLocalNetworking = true;
             nativeBuildInputs = [
               python
               pkgs.nodejs
@@ -349,6 +352,7 @@ in
             python - ${environment} ${renderedImages} ${encodingVariants} <<'PY'
             import copy
             import json
+            import subprocess
             import pathlib
             import sys
             import yaml
@@ -364,6 +368,75 @@ in
                 "provisioner": pod["initContainers"][0]["image"],
                 "runtime": pod["containers"][0]["image"],
             }, "the release-drift harness renders the delivered Jellyfin images"
+            diagnostics = json.loads(pathlib.Path("${diagnosticVariants}").read_text())
+            # Exercise the delivered containers for the selected mode and
+            # the alternate render for the other one.
+            diagnostics["${releaseCluster.settings.kubernetes.services.jellyfin.transcoding}"] = pod["containers"][1:]
+            assert not pod["automountServiceAccountToken"]
+            for mode, (sampler, endpoint) in diagnostics.items():
+                hardware = mode == "hardware"
+                assert sampler["image"] == release_render["runtime"]
+                mounts = {m["name"]: m for m in sampler["volumeMounts"]}
+                assert set(mounts) == ({"cache", "diagnostics", "dri"} if hardware else {"cache", "diagnostics"})
+                assert mounts["cache"]["readOnly"] and (not hardware or mounts["dri"]["readOnly"])
+                assert endpoint["volumeMounts"] == [dict(name="diagnostics", mountPath="/diagnostics", readOnly=True)]
+                for sidecar in (sampler, endpoint):
+                    assert not sidecar.get("env") and not sidecar.get("envFrom")
+                    assert not any(p in sidecar for p in ("readinessProbe", "livenessProbe", "startupProbe"))
+                    security = sidecar["securityContext"]
+                    assert security["readOnlyRootFilesystem"] and not security["allowPrivilegeEscalation"]
+                    assert security["capabilities"]["drop"] == ["ALL"] and not security.get("privileged")
+
+                # Run one pass of the delivered sampler without a render device.
+                root = pathlib.Path(mode)
+                cache = root / "cache"
+                records = root / "diagnostics"
+                cache.mkdir(parents=True)
+                records.mkdir()
+                (cache / "transcode").write_bytes(b"x" * 65536)
+                (root / "outside").write_bytes(b"x" * 131072)
+                sample, = sampler["args"]
+                sample = sample.replace("/diagnostics/", "diagnostics/").replace("/cache", "./cache").replace("/dev/dri/", "missing/")
+                def collect():
+                    subprocess.run(["bash", "-c", "sleep() { exit 0; }\n" + sample], cwd=root, check=True, timeout=5)
+                collect()
+                size = sum(p.stat().st_blocks * 512 for p in (cache, cache / "transcode"))
+                assert int((records / "cache").read_text().split()[1]) == size
+                high_usage = 55 * 1024**3
+                previous = f"123 {high_usage}\n"
+                (records / "cache").write_text(previous)
+                cache.rename(root / "unavailable")
+                collect()
+                assert (records / "cache").read_text() == previous
+
+                # Exercise the real handler, including one bad reading at a time.
+                script, = endpoint["args"]
+                script = script.replace("/diagnostics/", "diagnostics/").replace("listen(9707)", "listen(0, '127.0.0.1')")
+                def scrape():
+                    result = subprocess.run([*endpoint["command"], script + """
+                      server.once('listening', async () => {
+                        const response = await fetch('http://127.0.0.1:' + server.address().port + '/metrics');
+                        console.log(await response.text());
+                        server.close();
+                      });
+                    """], cwd=root, check=True, capture_output=True, text=True, timeout=10)
+                    return {name.removeprefix("homelab_jellyfin_"): int(value)
+                            for name, value in (line.split() for line in result.stdout.strip().splitlines())}
+                observed = scrape()
+                assert observed["cache_bytes"] == high_usage and observed["cache_observed_timestamp_seconds"] == 123
+                assert observed["acceleration_required"] == int(hardware)
+                assert observed["acceleration_observed_timestamp_seconds"] > 123
+                assert observed.get("acceleration_usable") == (0 if hardware else None)
+                (records / "acceleration").write_text("123 2\n")
+                broken = scrape()
+                assert "acceleration_usable" not in broken and "acceleration_observed_timestamp_seconds" not in broken
+                assert broken["cache_bytes"] == observed["cache_bytes"]
+                collect()
+                (records / "cache").write_text("123 0\n456 1\n")
+                broken = scrape()
+                assert "cache_bytes" not in broken and "cache_observed_timestamp_seconds" not in broken
+                assert broken["acceleration_observed_timestamp_seconds"] > 123
+                assert broken.get("acceleration_usable") == (0 if hardware else None)
 
             configuration = yaml.safe_load(
                 (environment / "jellyfin-configuration" / "ConfigMap-jellarr-configuration.yaml").read_text()

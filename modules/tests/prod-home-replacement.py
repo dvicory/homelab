@@ -400,13 +400,11 @@ class Runtime(ComputeGuest):
     def verify_stock_runtime(self) -> None:
         expected = f"{STOCK_RUNTIME_IMAGE}@{STOCK_RUNTIME_DIGEST}"
         deployment = self.kubectl_json("get", "deployment/jellyfin", "-o", "json", namespace="jellyfin")
-        pod = self.kubectl_json(
-            "get", "pods", "-l", "app.kubernetes.io/name=jellyfin", "-o", "json", namespace="jellyfin"
-        )["items"][0]
+        pod = ready_jellyfin_pod(self)
         containers = deployment["spec"]["template"]["spec"]["containers"]
-        check(len(containers) == 1 and containers[0]["image"] == expected,
+        check(containers[0]["name"] == "jellyfin" and containers[0]["image"] == expected,
               "Jellyfin deployment declares the pinned stock runtime image")
-        running = pod["status"]["containerStatuses"][0]
+        running = next(c for c in pod["status"]["containerStatuses"] if c["name"] == "jellyfin")
         check(
             STOCK_RUNTIME_DIGEST in running.get("imageID", "")
             and "jellyfin/jellyfin" in running.get("imageID", ""),
@@ -989,7 +987,7 @@ def provision_fault_deployment(production: dict) -> dict:
     """
     pod = json_copy(production["spec"]["template"]["spec"])
     provision = [container for container in pod.get("initContainers", []) if container["name"] == "provision"]
-    check(len(provision) == 1 and len(pod.get("containers", [])) == 1,
+    check(len(provision) == 1 and [c["name"] for c in pod["containers"]].count("jellyfin") == 1,
           "the delivered Jellyfin Pod has one provisioner init and one stock runtime")
     administrator = [entry for entry in provision[0].get("env", []) if entry["name"] == "JELLYFIN_ADMINISTRATOR"]
     check(len(administrator) == 1 and administrator[0].get("value") != PROVISION_FAULT_ADMINISTRATOR,
@@ -1383,6 +1381,28 @@ def probe_pod(runtime: Runtime, kubeconfig: Path, workspace: Path, name: str, *,
 
 def verify_accelerator(runtime: Runtime, kubeconfig: Path, workspace: Path, smoke, base: str, token: str,
                        check_script: Path, source_check: str) -> None:
+    def diagnostics():
+        # Bound the process, not the URL: kubectl's --request-timeout adds
+        # ?timeout=... to the proxied request. The endpoint accepts GET /metrics only.
+        try:
+            text = runtime.kubectl("get", "--raw",
+                                   "/api/v1/namespaces/jellyfin/services/http:jellyfin-diagnostics:metrics/proxy/metrics",
+                                   timeout=5)
+            usage = runtime.kubectl("exec", "deployment/jellyfin", "-c", "jellyfin", "--",
+                                    "du", "-s", "-B1", "/cache", namespace="jellyfin", timeout=5)
+        except subprocess.TimeoutExpired as error:
+            raise ScenarioError("Jellyfin diagnostic observation timed out") from error
+        readings = {key.removeprefix("homelab_jellyfin_"): int(value)
+                    for key, value in (line.split() for line in text.splitlines())}
+        if not {"acceleration_required", "acceleration_usable", "acceleration_observed_timestamp_seconds",
+                "cache_bytes", "cache_observed_timestamp_seconds"} <= readings.keys():
+            return None
+        # Check the application container's view, not the sampler's mount.
+        # Startup and background cleanup can change the baseline between scrapes.
+        actual = int(usage.split()[0])
+        assert readings["cache_bytes"] == actual, f"diagnostics={readings['cache_bytes']} Jellyfin={actual}"
+        return readings
+
     with phase("accelerator-absent"):
         check(not Path(RENDER_NODE).exists(), "the fixture host has no render node yet")
         check(runtime.guest("stat", "-c", "%F %a", "/dev/dri") == "directory 755"
@@ -1398,6 +1418,17 @@ def verify_accelerator(runtime: Runtime, kubeconfig: Path, workspace: Path, smok
         check(result.returncode == 1 and "STATE: degraded" in result.stdout
               and "missing in the Jellyfin container" in result.stdout,
               "the documented acceleration check reports the render node missing")
+        # Measure a real cache change through the delivered Service. An
+        # exporter stuck at zero, or reading the backing disk, cannot pass.
+        before = wait_for("first complete diagnostic sample", diagnostics, timeout=150)
+        check(before["acceleration_required"] == 1 and before["acceleration_usable"] == 0,
+              "the live diagnostic endpoint reports the missing device, not software mode")
+        written = in_jellyfin(runtime, "dd", "if=/dev/urandom", "of=/cache/probe", "bs=1M", "count=16", "conv=fsync")
+        check(written.returncode == 0, "write a disposable cache sample")
+        grown = wait_for("Jellyfin observes the allocated cache blocks", diagnostics, timeout=150)
+        check(grown["cache_bytes"] > before["cache_bytes"]
+              and grown["cache_observed_timestamp_seconds"] > before["cache_observed_timestamp_seconds"],
+              "a new observation tracks growth from the actual starting size")
 
     with phase("jellarr-writes-only-declared-encoding-keys"):
         # The owner set throttling and segment deletion by hand. A rerun of the
@@ -1432,6 +1463,11 @@ def verify_accelerator(runtime: Runtime, kubeconfig: Path, workspace: Path, smok
         print(f"ACCELERATOR_HOTPLUG running_pod_sees_node={live.returncode == 0 and live.stdout.strip() == CHARACTER_NODE}"
               f" output={(live.stdout + live.stderr).strip()!r}", flush=True)
         restart_jellyfin(runtime, kubeconfig)
+        after = wait_for("replacement's first complete diagnostic sample", diagnostics, timeout=150)
+        check(after["cache_observed_timestamp_seconds"] > grown["cache_observed_timestamp_seconds"]
+              and after["cache_bytes"] != grown["cache_bytes"]
+              and in_jellyfin(runtime, "test", "!", "-e", "/cache/probe").returncode == 0,
+              "the replacement reports its own emptyDir, not its predecessor's cache")
 
     with phase("granted-workload-holds-only-the-render-interface"):
         check(in_jellyfin(runtime, "stat", "-c", "%F %g %a", RENDER_NODE).stdout.strip() == CHARACTER_NODE,
@@ -2259,10 +2295,12 @@ def run_scenario(args: argparse.Namespace) -> None:
                           f"guest UID {uid} with group {gid} {'can' if may_write else 'cannot'} modify shared media")
                 probes = [(jellyfin_pod["metadata"]["name"], "/media/.returned"),
                           ("media-writer-probe", "/data/library/.returned")]
-                before_containers = {
-                    name: runtime.kubectl_json("get", "pod", name, "-o", "json", namespace="jellyfin")["status"]["containerStatuses"][0]["containerID"]
-                    for name, _ in probes
-                }
+                def media_container_id(name):
+                    pod = runtime.kubectl_json("get", "pod", name, "-o", "json", namespace="jellyfin")
+                    container = pod["spec"]["containers"][0]["name"]
+                    return next(c["containerID"] for c in pod["status"]["containerStatuses"] if c["name"] == container)
+
+                before_containers = {name: media_container_id(name) for name, _ in probes}
                 before_init = runtime.guest("cat", "/proc/1/stat").split()[21]
                 with phase("media-loss-and-return"):
                     runtime.stop_media()
@@ -2282,8 +2320,7 @@ def run_scenario(args: argparse.Namespace) -> None:
                     for name, path in probes:
                         visible = completed("kubectl", "--kubeconfig", str(kubeconfig), "-n", "jellyfin",
                                             "exec", name, "--", "cat", path)
-                        current = runtime.kubectl_json("get", "pod", name, "-o", "json", namespace="jellyfin")
-                        unchanged = current["status"]["containerStatuses"][0].get("containerID") == before_containers[name]
+                        unchanged = media_container_id(name) == before_containers[name]
                         print(f"MEDIA_RETURN pod={name} same_container={unchanged} new_mount_visible={visible.returncode == 0 and visible.stdout.strip() == 'new mount'}", flush=True)
                     # A fresh pod must attach the restored source even when an
                     # existing subtree bind cannot follow replacement of its root.

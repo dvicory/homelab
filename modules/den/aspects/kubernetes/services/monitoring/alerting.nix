@@ -32,6 +32,8 @@ let
     "cadvisor"
     "argocd"
     "cert-manager"
+    "media-acquisition"
+    "jellyfin-diagnostics"
     "kube-state-metrics"
     "blackbox"
     "victoriametrics"
@@ -87,14 +89,15 @@ let
       # same identity has explicit healthy evidence. default_rollup respects
       # resolution staleness markers, so later absence cannot resurrect it.
       held = selector: "last_over_time(${selector}[2h])";
-      storageAlert =
-        name: severity: forDuration: fault: recovered: summary: extraLabels:
+      storageAlert = conditionAlert "host-storage";
+      conditionAlert =
+        alertgroup: name: severity: forDuration: fault: recovered: summary: extraLabels:
         let
           matchers = lib.concatStringsSep "," (
             lib.mapAttrsToList (key: value: "${key}=${quote value}") (
               extraLabels
               // {
-                alertgroup = "host-storage";
+                inherit alertgroup;
                 alertname = name;
                 alertstate = "firing";
                 inherit severity;
@@ -517,6 +520,114 @@ let
           '' "Metrics history is {{ $value | humanize1024 }}B, expected under 9 GiB." { })
         ];
 
+      # Media is not a heartbeat prerequisite. Keep known faults open
+      # through a telemetry outage, but never start one on absent evidence.
+      mediaAlert = name: conditionAlert "media" name "warning";
+      # Exportarr emits a zero for an empty queue/health list but no data
+      # for a failed endpoint. Use only evidence from the current scrape.
+      exporterUp = ''up{job="media-acquisition"} == 1'';
+      queue = ''__name__=~"(radarr|sonarr)_queue_total",job="media-acquisition"'';
+      health = ''__name__=~"(radarr|sonarr|prowlarr)_system_health_issues",job="media-acquisition"'';
+      byApp = "by (cluster, job, instance, app, instance_name)";
+      seen = selector: ''group ${byApp} ({${selector}}) and (${exporterUp})'';
+      queueUp = seen queue;
+      healthUp = seen health;
+      arrUp = "(${queueUp}) and (${healthUp})";
+      paused = ''sabnzbd_paused{job="media-acquisition"} and (${exporterUp})'';
+      complete = ''
+        (${arrUp}) or (${seen ''${health},app="prowlarr"''}) or ((${paused}) * 0 + 1)
+        or ((${exporterUp}) * 0)
+      '';
+      # Health checks signal presence, not message count. Multiple messages
+      # can share a check after the free text is discarded.
+      problem = selector: ''max ${byApp} ({${selector}} > 0) and (${exporterUp})'';
+      imports = state: ''
+        (sum ${byApp} ({${queue},download_state="${state}"}) and (${exporterUp}))
+        or ((${queueUp}) * 0)
+      '';
+      acquisitionSignals = {
+        import_pending = imports "importPending";
+        import_blocked = imports "importBlocked";
+        download_paused = paused;
+        indexer_unavailable = ''
+          (${problem ''${health},check=~"Indexer(LongTerm)?StatusCheck"''}) or ((${healthUp}) * 0)
+        '';
+        # Either endpoint can prove the fault. Only both can clear it.
+        download_client_unavailable = ''
+          (${problem ''${health},app=~"radarr|sonarr",check=~"DownloadClient(Status)?Check|IndexerDownloadClientCheck"''})
+          or ((${problem ''${queue},status="downloadClientUnavailable"''}) > bool 0)
+          or ((${arrUp}) * 0)
+        '';
+      };
+      acquisitionAlert =
+        name: duration: metric: summary:
+        let
+          observed = acquisitionSignals.${metric};
+        in
+        mediaAlert name duration "(${observed}) > 0" "(${observed}) == 0" summary { };
+      jellyfin = ''job="jellyfin-diagnostics"'';
+      jellyfinUp = "up{${jellyfin}} == 1";
+      jellyfinFreshSeconds = 3 * 60;
+      # Warn at roughly 80% of the 64 GiB cache, before kubelet eviction.
+      cacheWarningGiB = 51;
+      jellyfinFresh = signal: ''
+        (time() - homelab_jellyfin_${signal}_observed_timestamp_seconds{${jellyfin}} <= ${toString jellyfinFreshSeconds})
+        and (${jellyfinUp})
+      '';
+      required = "homelab_jellyfin_acceleration_required{${jellyfin}}";
+      # Dashboard states: 0 degraded, 1 usable, 2 software by choice.
+      acceleration = ''
+        (
+          (homelab_jellyfin_acceleration_usable{${jellyfin}} and (${required} == 1))
+          or ((${required} == 0) + 2)
+        ) and (${jellyfinFresh "acceleration"})
+      '';
+      cache = ''
+        (homelab_jellyfin_cache_bytes{${jellyfin}} >= 0)
+        and (${jellyfinFresh "cache"})
+      '';
+      media = [
+        (mediaAlert "MediaTelemetryUnavailable" "5m" "(${complete}) == 0" "(${complete}) == 1"
+          "Exportarr has incomplete data for {{ $labels.instance_name }}. Check API access and key rotation."
+          { }
+        )
+        (acquisitionAlert "MediaImportPending" "30m" "import_pending"
+          "{{ $labels.instance_name }} has a persistent import backlog. Check Activity → Queue before requesting again."
+        )
+        (acquisitionAlert "MediaImportBlocked" "5m" "import_blocked"
+          "{{ $labels.instance_name }} reports a blocked import. Check its queue reason, completed path and group access."
+        )
+        (acquisitionAlert "MediaDownloadClientUnavailable" "10m" "download_client_unavailable"
+          "{{ $labels.instance_name }} reports download client trouble. Check its SABnzbd connection and credentials."
+        )
+        (acquisitionAlert "MediaIndexerUnavailable" "15m" "indexer_unavailable"
+          "{{ $labels.instance_name }} reports indexer failures. Inspect System → Status and the Prowlarr connection."
+        )
+        (acquisitionAlert "MediaDownloadPaused" "30m" "download_paused"
+          "SABnzbd is paused. Check free space and maintenance before resuming."
+        )
+        (mediaAlert "JellyfinAccelerationDegraded" "3m" "(${acceleration}) == 0" "(${acceleration}) > 0"
+          "Jellyfin cannot use its declared GPU. Check the render node and driver; direct play can still work."
+          { }
+        )
+        (mediaAlert "JellyfinCachePressure" "2m"
+          "(${cache}) >= ${gib cacheWarningGiB}"
+          "(${cache}) < ${gib cacheWarningGiB}"
+          "Jellyfin cache has reached ${toString cacheWarningGiB} GiB of 64 GiB. Check active transcodes and segment deletion before eviction."
+          { }
+        )
+      ]
+      ++ lib.mapAttrsToList (
+        signal: observation:
+        mediaAlert "JellyfinTelemetryUnavailable" "3m"
+          "(${jellyfinUp}) unless (${observation})"
+          "(${jellyfinUp}) and (${observation})"
+          "Jellyfin ${signal} observation is missing or stale. Check the diagnostic containers in the running pod."
+          {
+            inherit signal;
+          }
+      ) { inherit acceleration cache; };
+
       delivery = [
         (alert "AlertDeliveryFailing" "critical" "0s" ''
           sum by (integration) (
@@ -561,6 +672,9 @@ let
           * on (namespace, pod) group_left () ${activePods}
         '';
       dashboards = [
+        (record "homelab_media_source_up" complete)
+        (record "homelab:jellyfin_acceleration:state" acceleration)
+        (record "homelab:jellyfin_cache_bytes:fresh" cache)
         (record "node_namespace_pod_container:container_cpu_usage_seconds_total:sum_rate5m" ''
           sum by (cluster, namespace, pod, container, node) (
             rate(container_cpu_usage_seconds_total{job="cadvisor", image!=""}[5m])
@@ -570,7 +684,7 @@ let
         (resource "requests" "memory")
         (resource "limits" "cpu")
         (resource "limits" "memory")
-      ];
+      ] ++ lib.mapAttrsToList (name: expr: record "homelab_media_${name}" expr) acquisitionSignals;
     in
     {
       groups = lib.mapAttrsToList (name: rules: { inherit name rules; }) {
@@ -579,6 +693,7 @@ let
         host-storage = hostStorage;
         host-services = hostServices;
         endpoints = endpoints;
+        inherit media;
         missing-telemetry = sourceDown ++ staleness;
         monitoring-storage = storage;
         delivery = delivery;
@@ -636,6 +751,8 @@ let
             "namespace"
             "host"
             "instance"
+            "instance_name"
+            "signal"
           ];
           group_wait = "30s";
           group_interval = "2m";
