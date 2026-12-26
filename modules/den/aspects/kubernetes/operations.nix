@@ -1,5 +1,6 @@
 {
   config,
+  den,
   lib,
   ...
 }:
@@ -15,6 +16,68 @@ let
   '';
   computeInstance =
     config.den.hosts.${cluster.hostSystem}.${cluster.hostName}.settings.virtualization.compute.instance;
+  guest = config.den.hosts.${cluster.hostSystem}.${computeInstance};
+  firewallCheck = lib.removeSuffix "\n" ''
+    incus --project compute exec ${computeInstance} -- \
+      journalctl -u k3s -b --no-pager -o cat |
+      grep -E 'Failed to execute iptables-restore|Failed to run iptables-restore|nftables sync failed|Message too long'
+  '';
+  verifyNetwork =
+    if guest.hasAspect den.aspects.services.cilium then
+      ''
+        After a reboot or a `CiliumEnforcerUnavailable` alert, check on
+        the host as root:
+
+        ```sh
+        incus --project compute exec ${computeInstance} -- \
+          k3s kubectl -n kube-system rollout status ds/cilium --timeout=2m
+        incus --project compute exec ${computeInstance} -- \
+          k3s kubectl -n kube-system exec ds/cilium -c cilium-agent -- cilium-dbg status --brief
+        ${firewallCheck}
+        ```
+
+        The rollout and agent checks must succeed. The journal check must
+        print nothing. A match means a firewall update failed, even if the
+        agent itself is healthy.
+
+        While the agent is down, new Pods can wait for networking and
+        existing Pods can still use their previous permissions. If the agent
+        is healthy but the alert persists, check kube-state-metrics.
+
+        Before reopening ingress, test a new connection from an authorized
+        caller and from an outsider to the same backend. If you revoked
+        access, use the former caller as the outsider. A successful rollout
+        does not prove the revocation took effect. If the caller still gets
+        through, keep the affected workload isolated.
+      ''
+    else
+      ''
+        kube-network-policies (`kube-system/kube-network-policies`) enforces
+        NetworkPolicy; K3s's embedded controller is disabled. After every host
+        reboot, guest restart or guest replacement, check on the host, as root:
+
+        ```sh
+        incus --project compute exec ${computeInstance} -- \
+          k3s kubectl -n kube-system rollout status daemonset/kube-network-policies --timeout=2m
+        ${firewallCheck}
+        ```
+
+        The first command must report the DaemonSet rolled out. The second
+        must print nothing; a line means kube-proxy (in either its iptables or
+        its nftables mode) or another component failed to update the guest's
+        firewall.
+
+        A Ready enforcer reports metrics, not packet enforcement. Verify
+        both an allowed and a denied connection before opening ingress.
+        On startup or a DaemonSet update, traffic may pass before rules are
+        installed. A crash with rules still installed blocks **all** new Pod
+        connections until the enforcer returns.
+
+        To investigate a refusal, temporarily enable verdict logging:
+        set `--log-verdicts` to `all` in
+        `kubernetes.services.network-policy`; Argo reverts edits made only in
+        the cluster.
+      '';
   retainedPaths =
     config.den.hosts.${cluster.hostSystem}.${cluster.hostName}.settings.virtualization.compute.retainedPaths;
   runtimeSecrets = config.flake.clusterResources.prod-home.runtimeSecrets;
@@ -362,33 +425,7 @@ in
 
         ### NetworkPolicy enforcement after a reboot
 
-        kube-network-policies (`kube-system/kube-network-policies`) enforces
-        NetworkPolicy; K3s's embedded controller is disabled. After every host
-        reboot, guest restart or guest replacement, check on the host, as root:
-
-        ```sh
-        incus --project compute exec ${computeInstance} -- \
-          k3s kubectl -n kube-system rollout status daemonset/kube-network-policies --timeout=2m
-        incus --project compute exec ${computeInstance} -- \
-          journalctl -u k3s -b --no-pager -o cat |
-          grep -E 'Failed to execute iptables-restore|Failed to run iptables-restore|nftables sync failed|Message too long'
-        ```
-
-        The first command must report the DaemonSet rolled out. The second
-        must print nothing; a line means kube-proxy (in either its iptables or
-        its nftables mode) or another component failed to update the guest's
-        firewall.
-
-        A Ready enforcer reports metrics, not packet enforcement. Verify
-        both an allowed and a denied connection before opening ingress.
-        On startup or a DaemonSet update, traffic may pass before rules are
-        installed. A crash with rules still installed blocks **all** new Pod
-        connections until the enforcer returns.
-
-        To investigate a refusal, temporarily enable verdict logging:
-        set `--log-verdicts` to `all` in
-        `kubernetes.services.network-policy`; Argo reverts edits made only in
-        the cluster.
+        ${lib.removeSuffix "\n" verifyNetwork}
 
         ### Remove kube-router's leftover rules
 

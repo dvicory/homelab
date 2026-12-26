@@ -5,6 +5,8 @@
 # Alert cases pin a time bound from the fleet-monitoring spec: the alert is
 # expected to fire by the bound and, where the spec says so, not before.
 {
+  config,
+  den,
   lib,
   self,
   ...
@@ -1612,7 +1614,12 @@ let
 in
 {
   perSystem =
-    { pkgs, system, ... }:
+    {
+      ciliumTrial,
+      pkgs,
+      system,
+      ...
+    }:
     let
       # Native rendering remains covered by prod-home-manifests-fresh.
       rulesManifest = ../../generated/manifests/prod-home/monitoring/ConfigMap-vmalert-rules.yaml;
@@ -1623,6 +1630,60 @@ in
         (lib.findFirst (
           object: object.kind == "ConfigMap" && object.metadata.name == name
         ) (throw "monitoring ConfigMap ${name} is not rendered") objects).data;
+      ciliumRules =
+        pkgs.writeText "cilium-rules.json"
+          (data ciliumTrial.nixidyEnvs.${system}.prod-home.config.applications.monitoring.objects
+            "vmalert-rules"
+          )."rules.json";
+      ciliumTests =
+        let
+          labels = {
+            namespace = "kube-system";
+            daemonset = "cilium";
+          };
+          desired = series "kube_daemonset_status_desired_number_scheduled";
+          ready = series "kube_daemonset_status_number_ready";
+          expectCilium = time: expect time "workloads" "CiliumEnforcerUnavailable";
+          unavailable = name: wanted: running: {
+            inherit name;
+            interval = "30s";
+            input_series = [
+              (series "up" ksm "1x20")
+              (desired (ksm // labels) "${wanted} 1x14")
+              (ready (ksm // labels) "${running} 1x14")
+            ]
+            ++
+              lib.concatMap
+                (other: [
+                  (desired other "1x20")
+                  (ready other "1x20")
+                ])
+                [
+                  (ksm // labels // { namespace = "other"; })
+                  (ksm // labels // { daemonset = "other"; })
+                  (ksm // labels // { job = "other"; })
+                ];
+            metricsql_expr_test = [
+              (expectCilium "1m30s" [ ])
+              (expectCilium "2m" [ (labels // { severity = "critical"; }) ])
+              (expectCilium "6m" [ ])
+            ];
+          };
+        in
+        pkgs.writeText "cilium-tests.json" (
+          builtins.toJSON {
+            rule_files = [ "rules.json" ];
+            evaluation_interval = "30s";
+            tests = [
+              (unavailable "Cilium is missing" "_x7" "_x7")
+              (unavailable "Cilium readiness is missing" "1x7" "_x7")
+              (unavailable "Cilium desired count is missing" "_x7" "1x7")
+              (unavailable "Cilium has no scheduled target" "0x7" "0x7")
+              (unavailable "Cilium is not ready" "1x7" "0x7")
+              (unavailable "Cilium is only partially ready" "2x7" "1x7")
+            ];
+          }
+        );
       testFile = pkgs.writeText "tests.json" (
         builtins.toJSON {
           rule_files = [ "rules.json" ];
@@ -1640,8 +1701,7 @@ in
             let
               # Render the production aspect with each rollout's host expectations.
               aspect = import ../den/aspects/kubernetes/services/monitoring/alerting.nix {
-                inherit lib;
-                config = { };
+                inherit config den lib;
                 inputs.self.nixosConfigurations.${hostName}.config.homelab.monitoring = hvn // {
                   requiredMounts = stage.expected;
                 };
@@ -1650,6 +1710,7 @@ in
                 (aspect.den.aspects.kubernetes.services.monitoring.alerting.k8s-manifests {
                   cluster = {
                     inherit hostName;
+                    inherit (config.den.clusters.prod-home) hostSystem;
                   };
                   routes = { };
                   computeResources.instance = "compute-1";
@@ -1685,6 +1746,7 @@ in
                           }) stage.missing
                         ))
                         (expect "6m" "host-storage" "HostRequiredMountMissing" [ ])
+                        (expect "6m" "workloads" "CiliumEnforcerUnavailable" [ ])
                       ];
                     }
                   ];
@@ -1722,6 +1784,14 @@ in
           ];
     in
     {
+      checks.${if system == "x86_64-linux" then "monitoring-cilium" else null} =
+        pkgs.runCommand "monitoring-cilium" { nativeBuildInputs = [ pkgs.victoriametrics ]; }
+          ''
+            cp ${ciliumRules} rules.json
+            cp ${ciliumTests} tests.json
+            vmalert-tool unittest --files=tests.json
+            touch $out
+          '';
       checks.monitoring-rules =
         pkgs.runCommand "monitoring-rules"
           {

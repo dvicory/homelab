@@ -7,6 +7,7 @@
 # routing against the fleet-monitoring delivery requirement.
 {
   config,
+  den,
   inputs,
   lib,
   ...
@@ -63,12 +64,13 @@ let
   };
 
   rulesFor =
-    host:
+    host: ciliumEnabled:
     let
       gib = n: toString (n * 1024 * 1024 * 1024);
       days = n: toString (n * 86400);
       node = ''job="host-node"'';
       ksm = ''job="kube-state-metrics"'';
+      cilium = ''${ksm}, namespace="kube-system", daemonset="cilium"'';
       quote = builtins.toJSON;
       alert =
         name: severity: forDuration: expr: summary: extraLabels:
@@ -574,7 +576,24 @@ let
     in
     {
       groups = lib.mapAttrsToList (name: rules: { inherit name rules; }) {
-        workloads = workloads;
+        workloads =
+          workloads
+          ++ lib.optional ciliumEnabled (
+            # Keep one alert identity through missing, unscheduled and unready
+            # states. Missing either gauge must not count as recovery.
+            alert "CiliumEnforcerUnavailable" "critical" "2m"
+              ''
+                vector(1) unless on () (
+                  kube_daemonset_status_number_ready{${cilium}}
+                  == (kube_daemonset_status_desired_number_scheduled{${cilium}} > 0)
+                )
+              ''
+              "Cannot confirm Cilium availability. Check kube-state-metrics and kubectl -n kube-system describe ds/cilium. Readiness does not prove policy convergence; test traffic for pending revocations."
+              {
+                namespace = "kube-system";
+                daemonset = "cilium";
+              }
+          );
         gitops = gitops;
         host-storage = hostStorage;
         host-services = hostServices;
@@ -850,7 +869,8 @@ in
         grafanaUrl = if routes ? grafana then "https://${builtins.head routes.grafana.hostnames}" else null;
         grafanaPods = lib.optional (routes ? grafana) routes.grafana.backendPodSelector;
         nodeSelector."kubernetes.io/hostname" = computeResources.instance;
-        rulesConfig = builtins.toJSON (rulesFor host);
+        guest = config.den.hosts.${cluster.hostSystem}.${computeResources.instance};
+        rulesConfig = builtins.toJSON (rulesFor host (guest.hasAspect den.aspects.services.cilium));
         alertmanager = alertmanagerFor grafanaUrl;
         alertmanagerConfig = builtins.toJSON alertmanager.config;
         victoriametrics = "http://victoriametrics.${namespace}.svc:8428";
