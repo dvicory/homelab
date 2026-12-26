@@ -9,7 +9,7 @@ import zlib
 from urllib.parse import quote, unquote
 
 from evidence import FORMAT, proof_name
-from verify import executed
+from verify import executed, inactive_darwin_slots
 
 DRV = re.compile(r'[0-9abcdfghijklmnpqrsvwxyz]{32}-([A-Za-z0-9+._?=-]{1,207})\.drv')
 CHECK_NAME = re.compile(r'(?!.*nix/store/)(?!.*\.\.)(?!.*//)[A-Za-z0-9+._@=-][A-Za-z0-9+._@=/:-]{0,127}')
@@ -354,6 +354,16 @@ def collect(run, api, jobs=()):
 
     rid = run['id']
     artifacts = _artifacts(api, rid)
+    bootstrap = f'ci-receipt-bootstrap-{rid}'
+    if run.get('event') == 'pull_request' and run.get('run_attempt', 1) > 1 and bootstrap in artifacts:
+        try:
+            inactive = inactive_darwin_slots(read(artifacts[bootstrap], 'groups.json'), rid)
+        except (AttributeError, ValueError):
+            # The current Darwin layout is unknown. Keep unrelated samples.
+            inactive = {name for name in artifacts if name == bootstrap or name.startswith(
+                ('ci-receipt-aarch64-darwin-', 'check-inventory-aarch64-darwin-'))}
+        for name in inactive:
+            artifacts.pop(name, None)
     expected, vms = _inventory(api, rid, artifacts)
     checks, misses = _checks(api, rid, artifacts, expected, current=True)
     reused = len(checks) - len(misses) if misses is not None else None

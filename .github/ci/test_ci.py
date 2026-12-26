@@ -343,9 +343,37 @@ def test_verification():
     _, rows, transfer = darwin_plan(combined, graph, builder, history)
     assert [r["group"] for r in rows] == ["tools"] and transfer["tools"]["paths"] == [build("changed")["drvPath"]]
     fallback, rows, transfer = darwin_plan(dict.fromkeys(groups(mac)), {}, builder, history)
-    assert not transfer
-    assert {r["group"] for r in rows} == set(groups(mac)) and not fallback["inventories"]
-    assert builder not in fallback["artifacts"]
+    worker, = rows
+    assert worker["group"] == "checks" and worker["includeOutputs"] and worker["linuxBuilder"]
+    assert not transfer and not fallback["inventories"] and builder not in fallback["artifacts"]
+    with TemporaryDirectory() as scratch:
+        root = Path(scratch)
+        save("required-check-inventory-1/check-inventory.json", plan)
+        save("ci-receipt-bootstrap-1/groups.json", fallback)
+        mac_batch = [d for d in batch if d["system"] == mac]
+        current, _ = resolve_outputs(mac_batch, history)
+        save("ci-receipt-aarch64-darwin-checks-group-1/groups.json", current)
+        save("check-inventory-aarch64-darwin-checks-1/check-inventory.json", inventories[mac])
+        stale, _ = resolve_outputs(declared(mac, groups(mac)["packages"]), history)
+        save("ci-receipt-aarch64-darwin-packages-group-1/groups.json", stale)
+        _, actual, carried, _, observed = load(root, "1", pr_retry=True)
+        assert actual == {mac: inventories[mac]} and observed == mac_batch and carried == current["receipts"]
+        # A bootstrap-only retry must also retire the previous check inventory.
+        save("ci-receipt-bootstrap-1/groups.json", darwin)
+        _, actual, carried, _, observed = load(root, "1", pr_retry=True)
+        assert actual == darwin["inventories"] and carried == darwin["receipts"] and observed == darwin["artifacts"]
+    # A partially resolved projection must not rebuild or double report its hits.
+    unresolved = dict.fromkeys(groups(mac))
+    unresolved["checks"] = groups(mac)["checks"]
+    partial, rows, transfer = darwin_plan(unresolved, graph, builder, history)
+    assert {r["group"] for r in rows} == set(unresolved) - {"checks"}
+    assert not transfer and partial["inventories"][mac] == inventories[mac]
+    # Independent runs never include checks here; keep their workers separate.
+    del unresolved["checks"]
+    _, rows, _ = darwin_plan(unresolved, {}, builder, [])
+    assert {r["group"] for r in rows} == set(unresolved)
+    _, rows, _ = darwin_plan({"checks": None, "tools": None}, {}, builder, history)
+    assert len(rows) == 1 and rows[0]["includeOutputs"] and not rows[0]["linuxBuilder"]
 
     previous = [{"run": "7", "builds": receipts}]
     reused = copy.deepcopy(receipts)

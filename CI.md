@@ -330,7 +330,9 @@ uses `plan_runtime.py` to dispatch misses. Required CI compares the original
 batches with the independent inventory. `rewind.sh` selects or qualifies a driver. `nix_timing.py`
 records build times and import-from-derivation inputs. `evaluation_inputs.sh`
 transfers unresolved Darwin recipes and sources from ARM Linux. A Mac
-evaluates them itself if the graph cannot be prepared, and builds misses.
+evaluates missing graphs and builds misses. If neither Darwin checks
+nor outputs can be evaluated on Linux for a PR, one Mac evaluates
+both together. The gate still verifies each result separately.
 
 The final gate runs without Nix. A separate [release check](.github/release/verify_source.py)
 authorizes helper publication only for the exact trusted main run.

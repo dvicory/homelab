@@ -154,6 +154,14 @@ def darwin_plan(groups, graph, builder, proofs):
         if receipt:
             bundle['receipts'].append(receipt)
             bundle['artifacts'].append(builder)
+    # Only PRs resolve checks here. If neither projection evaluated on
+    # Linux, share one native evaluation and store, not one Mac per batch.
+    if 'checks' in groups and len(groups) > 1 and all(m is None for m in groups.values()):
+        rows = [group_row(DARWIN, 'checks') | dict(includeOutputs=True, linuxBuilder='darwinConfigurations' in groups)]
+    if 'checks' in groups:
+        # A rerun may switch between transferred, native and fully reused
+        # groups. GitHub retains run-scoped artifacts from the old layout.
+        bundle['inactiveGroups'] = sorted(groups.keys() - {r['group'] for r in rows})
     return bundle, rows, transfer
 
 

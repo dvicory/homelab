@@ -95,6 +95,13 @@ def test_nix_metrics():
     assert data['platforms'] == [dict(name=SYSTEMS[0], evaluation=3, memory=256)]
     assert data['expensive'] == [dict(name='tool', seconds=3, count=3)]
     assert 'private' not in json.dumps(data) and '/nix/store' not in json.dumps(data)
+    retry = dict(id=1, run_attempt=2, event='pull_request')
+    intact = collect(retry, api, jobs)
+    add(1, 'ci-receipt-bootstrap-1', archive(**{'groups.json': dict(inactiveGroups='checks')}))
+    damaged = collect(retry, api, jobs)
+    assert damaged['total'] is None and damaged['runtime'] == intact['runtime']
+    assert damaged['built'] == 3 and damaged['activities'] == intact['activities']
+    runs[1].pop()
     conclusion = None
     pending = collect(dict(id=1, run_attempt=1, event='pull_request'), api, jobs)
     assert pending['pendingBase'] and pending['unchangedMisses'] is pending['repeatDispatches'] is None
