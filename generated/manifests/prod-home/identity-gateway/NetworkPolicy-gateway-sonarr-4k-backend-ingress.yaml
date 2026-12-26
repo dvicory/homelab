@@ -1,0 +1,22 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: gateway-sonarr-4k-backend-ingress
+  namespace: media
+spec:
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: gateway
+          podSelector:
+            matchLabels:
+              gateway.envoyproxy.io/owning-gateway-name: household
+              gateway.envoyproxy.io/owning-gateway-namespace: gateway
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/controller: main
+      app.kubernetes.io/instance: sonarr-4k
+      app.kubernetes.io/name: sonarr-4k
+  policyTypes:
+    - Ingress

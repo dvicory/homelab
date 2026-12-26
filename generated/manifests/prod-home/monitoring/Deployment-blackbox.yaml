@@ -24,7 +24,7 @@ spec:
   template:
     metadata:
       annotations:
-        checksum/config: de4f6889674f4a6c8a0d9fd37e7e96cbf0fff63b643f60dca711343ac77d1b89
+        checksum/config: 617612e41bb711f428b7ede3df61e27694a36a5b3c0bff4838b16c35b752832c
       labels:
         app.kubernetes.io/instance: blackbox
         app.kubernetes.io/managed-by: Helm

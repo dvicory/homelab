@@ -110,6 +110,9 @@ async function configure() {
 
   await request('/settings/jellyfin', 'POST', jellyfinSettings);
   await request('/settings/main', 'POST', { applicationUrl: policy.seerr.applicationUrl });
+  // Test every target first. Do not publish a server for a missing library
+  // or delete a previous default while another dependency is still starting.
+  const serverChanges = [];
   for (const [kind, roles] of Object.entries(policy.arr)) {
     const path = '/settings/' + kind;
     const current = await request(path);
@@ -118,19 +121,21 @@ async function configure() {
       // the reserved name marks managed connections. This job never writes or
       // deletes unmarked ones; Seerr itself clears their same-tier isDefault.
       const connectionName = (kind === 'radarr' ? 'Radarr' : 'Sonarr') + (role === '4k' ? ' 4K' : '') + ' (Homelab)';
-      const existing = one(current, item => item.name === connectionName, 'Seerr connection');
+      const connection = servers => one(servers, item => item.name === connectionName, 'Seerr connection');
+      const existing = connection(current);
       const desired = roles[role];
       if (!desired) {
-        if (existing) await request(path + '/' + existing.id, 'DELETE');
+        if (existing) serverChanges.push(async () => {
+          const latest = connection(await request(path));
+          if (latest?.id === existing.id) await request(path + '/' + latest.id, 'DELETE');
+        });
         continue;
       }
       const profiles = await api(desired.url + '/api/v3', { 'X-Api-Key': secret(desired.apiSecretKey) })('/qualityprofile');
       const profile = one(profiles, item => item.name === desired.profile, 'Seerr quality profile');
       if (!profile) throw new Error('Run Configarr before Seerr');
       const url = new URL(desired.url);
-      const server = {
-        tags: [], overrideRule: [], tagRequests: false,
-        ...(existing || {}),
+      const managed = {
         name: connectionName,
         hostname: url.hostname,
         port: Number(url.port),
@@ -154,9 +159,19 @@ async function configure() {
           monitorNewItems: 'all',
         }),
       };
-      delete server.id;
-      await request(path + '/test', 'POST', server);
-      await request(path + (existing ? '/' + existing.id : ''), existing ? 'PUT' : 'POST', server);
+      const testServer = async saved => {
+        const server = { tags: [], overrideRule: [], tagRequests: false, ...saved, ...managed };
+        delete server.id;
+        await request(path + '/test', 'POST', server);
+        return server;
+      };
+      await testServer(existing);
+      serverChanges.push(async () => {
+        // Seerr replaces the entire record. Preserve admin edits made during discovery.
+        const latest = connection(await request(path));
+        const server = await testServer(latest);
+        await request(path + (latest ? '/' + latest.id : ''), latest ? 'PUT' : 'POST', server);
+      });
     }
   }
 
@@ -216,6 +231,8 @@ async function configure() {
     }
   }
   checkLibraries(await request('/settings/jellyfin/library'), true);
+  // Seerr snapshots its 4K servers when the scan starts.
+  for (const apply of serverChanges) await apply();
   const started = checkedStatus(await request('/settings/jellyfin/sync', 'POST', { start: true }), ids);
   if (!started.running) throw new Error('Jellyfin full sync did not start');
   let completed = false;

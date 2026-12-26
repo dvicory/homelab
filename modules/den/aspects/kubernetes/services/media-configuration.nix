@@ -50,7 +50,7 @@
       localPolicy =
         name: builtins.fromJSON (builtins.readFile (inputs.self + "/assets/media-policy/${name}.json"));
       requiredFormats = localPolicy "required-formats";
-      preferredProfile = localPolicy "hd-preferred";
+      preferredProfiles = lib.genAttrs [ "hd-preferred" "uhd-preferred" ] localPolicy;
       profileData = kind: key: policySource.profiles.${kind}.${key};
       routePrefix =
         route:
@@ -123,9 +123,6 @@
         let
           fact = services.${kind}.${instanceName};
         in
-        assert lib.assertMsg (
-          cfg.role != "4k"
-        ) "Homelab-managed HD quality profiles cannot serve Seerr's 4k role (${kind}/${instanceName}).";
         {
           url = endpoint fact;
           externalUrl = fact.externalUrl;
@@ -154,11 +151,15 @@
                 ;
             };
             categoryField = if kind == "radarr" then "movie_category" else "tv_category";
+            formats = requiredFormats.${kind};
+            tier = formats.tiers.${if cfg.role == "4k" then "uhd" else "hd"} or { };
+            scores = formats.default ++ (tier.default or [ ]);
+            excluded = formats.excludeNativeGroups ++ (tier.excludeNativeGroups or [ ]);
             customFormats = lib.concatMap (
               key:
               [
                 {
-                  trash_ids = requiredFormats.${kind}.default;
+                  trash_ids = scores;
                   assign_scores_to = [
                     {
                       name = (profileData kind key).name;
@@ -167,10 +168,10 @@
                   ];
                 }
               ]
-              ++ lib.optional (requiredFormats.${kind}.zero != [ ]) {
+              ++ lib.optional (formats.zero != [ ]) {
                 # The guide explicitly scores these at zero, but their CF JSON
                 # omits a default. An undefined score would preserve drift.
-                trash_ids = requiredFormats.${kind}.zero;
+                trash_ids = formats.zero;
                 assign_scores_to = [
                   {
                     name = (profileData kind key).name;
@@ -183,8 +184,8 @@
               template = (profileData kind key).id;
               source = "TRASH";
               trash_cfgroup_include_optional = false;
-              # Native required groups otherwise add audio/UHD/extra services.
-              trash_cfgroup_exclude_cfs = map (id: { inherit id; }) requiredFormats.${kind}.excludeNativeGroups;
+              # Exclude the other tier's streaming boost and unwanted native formats.
+              trash_cfgroup_exclude_cfs = map (id: { inherit id; }) excluded;
             }) cfg.qualityProfiles;
             profiles = map (
               key:
@@ -194,7 +195,7 @@
                 reset_unmatched_scores.enabled = false;
                 upgrade.min_format_score = 1;
               }
-              // lib.optionalAttrs (key == "hd-preferred") preferredProfile
+              // (preferredProfiles.${key} or { })
             ) cfg.qualityProfiles;
             renames = lib.concatMap (
               key:
@@ -601,26 +602,6 @@
             }
           ];
         };
-      readinessTargets = builtins.toJSON (
-        lib.concatMap
-          (
-            kind:
-            lib.mapAttrsToList (name: cfg: {
-              url = "${endpoint services.${kind}.${name}}/api/v3/system/status";
-              key = cfg.apiSecretKey;
-            }) settings.${kind}
-          )
-          [
-            "radarr"
-            "sonarr"
-          ]
-        ++ [
-          {
-            url = "${endpoint apps.prowlarr}/api/v1/system/status";
-            key = prowlarrSecretKey;
-          }
-        ]
-      );
       configarrJob = {
         backoffLimit = 6;
         activeDeadlineSeconds = 900;
@@ -635,61 +616,12 @@
               runAsNonRoot = true;
               seccompProfile.type = "RuntimeDefault";
             };
-            initContainers = [
-              {
-                name = "wait-for-apis";
-                image = images.node;
-                command = [
-                  "node"
-                  "-e"
-                  ''
-                    const targets = JSON.parse(process.env.READY_TARGETS);
-                    const deadline = Date.now() + 600000;
-                    async function ready(target) {
-                      while (true) {
-                        try {
-                          const response = await fetch(target.url, {
-                            headers: { 'X-Api-Key': process.env[target.key] },
-                            signal: AbortSignal.timeout(10000),
-                          });
-                          if (response.ok) return;
-                        } catch {}
-                        if (Date.now() + 5000 >= deadline) throw new Error('Media API readiness timed out: ' + target.url);
-                        await new Promise(resolve => setTimeout(resolve, 5000));
-                      }
-                    }
-                    Promise.all(targets.map(ready)).catch(error => { console.error(error); process.exitCode = 1; });
-                  ''
-                ];
-                env = [
-                  {
-                    name = "READY_TARGETS";
-                    value = readinessTargets;
-                  }
-                ]
-                ++ map (secretEnv secretName) (arrSecretKeys ++ [ prowlarrSecretKey ]);
-                securityContext = {
-                  allowPrivilegeEscalation = false;
-                  readOnlyRootFilesystem = true;
-                  capabilities.drop = [ "ALL" ];
-                };
-                resources = {
-                  requests = {
-                    cpu = "10m";
-                    memory = "32Mi";
-                  };
-                  limits = {
-                    cpu = "250m";
-                    memory = "128Mi";
-                  };
-                };
-              }
-            ];
             containers = [
               {
                 name = "configarr";
                 image = images.configarr;
-                # Keep log-level failures fail-closed as well as checking the exit status.
+                # Configarr 1.32 can exit zero after an instance fails. Finish
+                # the healthy instances, then fail the Job for Kubernetes retry.
                 command = [
                   "/bin/sh"
                   "-ec"
@@ -702,7 +634,7 @@
                     }
                     printf '%s\n' "$output"
                     case "$output" in
-                      *"ERROR "*|*"change(s) failed"*) exit 1 ;;
+                      *"ERROR "*|*"Failure during configuring:"*|*"change(s) failed"*) exit 1 ;;
                     esac
                   ''
                 ];
@@ -721,7 +653,7 @@
                   }
                   {
                     name = "STOP_ON_ERROR";
-                    value = "true";
+                    value = "false";
                   }
                   {
                     name = "LOG_LEVEL";

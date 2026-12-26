@@ -29,6 +29,7 @@ let
     "library"
     "library/movies"
     "library/tv"
+    "library/tv-4k"
     "downloads"
     "downloads/usenet"
     "downloads/usenet/incomplete"

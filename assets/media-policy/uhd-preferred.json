@@ -1,0 +1,7 @@
+{
+  "upgrade": { "until_quality": "Bluray-2160p", "min_format_score": 1 },
+  "qualities": [
+    { "name": "Bluray-2160p" },
+    { "name": "WEB 2160p", "qualities": ["WEBRip-2160p", "WEBDL-2160p"] }
+  ]
+}

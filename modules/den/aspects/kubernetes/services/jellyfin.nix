@@ -36,6 +36,12 @@ let
         directory = "tv";
         requestable = true;
       }
+      {
+        name = "Shows 4K";
+        collectionType = "tvshows";
+        directory = "tv-4k";
+        requestable = true;
+      }
     ];
   };
   retain = {

@@ -5,7 +5,14 @@
   ...
 }:
 let
-  media = config.den.clusters.prod-home.settings.kubernetes.services.media;
+  services = config.den.clusters.prod-home.settings.kubernetes.services;
+  inherit (services) media;
+  uhd = media.sonarr."4k";
+  uhdLibrary =
+    lib.findSingle (library: "/data/library/${library.directory}" == uhd.root)
+      (throw "Missing Jellyfin library for ${uhd.root}")
+      (throw "Ambiguous Jellyfin library for ${uhd.root}")
+      services.jellyfin.integration.libraries;
   source = builtins.fromJSON (builtins.readFile ../../../assets/media-policy/source.json);
   preferredName = source.profiles.radarr."hd-preferred".name;
   quote = value: "`${value}`";
@@ -39,7 +46,8 @@ in
 
         Open Radarr, Sonarr, Prowlarr and SABnzbd from their Kanidm tiles. The
         Gateway requires membership in `homelab-admin`; the applications themselves
-        have no browser login. Their APIs still require their own API keys.
+        have no browser login. Their APIs require keys. Both Sonarr instances share
+        `SONARR_API_KEY`: anyone with that key can manage both libraries.
         Open Seerr at the requests route listed in
         [Household operations](../operations.md#declared-routes), and use its native
         Jellyfin sign-in rather than Gateway OIDC.
@@ -95,8 +103,15 @@ in
 
         Choose the mixed-source `${preferredName}` profile for ordinary requests.
         The WEB-only choice deliberately excludes Blu-ray, HDTV and SD fallback.
-        Choose the HD remux profile only when its larger releases are wanted; it is
-        not the default. None of these profiles allows 2160p.
+        Choose remux only when you want larger disc-quality releases.
+
+        For a separate copy, select **Request 4K** on a show in Requests. This
+        requires Seerr's 4K TV request permission. `Sonarr 4K (Homelab)` uses its
+        own `${uhd.category}` download category and `${uhd.root}` root, which
+        Jellyfin exposes as **${uhdLibrary.name}**. The ordinary Shows library stays HD.
+        All 4K profiles require 2160p. `${source.profiles.sonarr."uhd-preferred".name}` accepts WEB and
+        upgrades to encoded Blu-ray, without remux or HD fallback. The profiles
+        favor HDR, allow SDR and penalize Dolby Vision without HDR fallback.
 
         Defaults apply to **new Seerr requests**. They do not reassign existing
         movies or series: change an existing title's profile explicitly in Arr if
@@ -119,8 +134,9 @@ in
         ## Update managed policy
 
         Edit the immutable source pins and profile selection in
-        [`source.json`](../../assets/media-policy/source.json), the shared quality
-        ladder in [`hd-preferred.json`](../../assets/media-policy/hd-preferred.json),
+        [`source.json`](../../assets/media-policy/source.json), the quality ladders in
+        [`hd-preferred.json`](../../assets/media-policy/hd-preferred.json) and
+        [`uhd-preferred.json`](../../assets/media-policy/uhd-preferred.json),
         and per-app scores/exclusions in
         [`required-formats.json`](../../assets/media-policy/required-formats.json).
 
@@ -164,7 +180,7 @@ in
 
         | Changed value | Consumer replacement | Dependent reconciliation |
         | --- | --- | --- |
-        | Arr instance API key | That instance's Deployment | Native Prowlarr application-key update below and Seerr's managed Arr server |
+        | Arr API key | All Deployments using it (both Sonarr instances for `SONARR_API_KEY`) | Update each affected Prowlarr application and Seerr server |
         | `SABNZBD_API_KEY` or Usenet credentials | `deployment/sabnzbd` (reruns `config`) | Configarr's `SABnzbd (Homelab)` clients in every Arr instance |
         | `PROWLARR_API_KEY` | `deployment/prowlarr` | Configarr |
         | `SEERR_API_KEY` | `statefulset/seerr` | Seerr helper |
@@ -601,14 +617,24 @@ in
         retained-state and runtime-secret guidance in [Household operations](../operations.md)
         when restoring a mount or credential; never publish secret values.
 
+        If one Arr server is down, Configarr still tries the others. The Job
+        fails so Kubernetes retries it. Both Sonarr instances use the same
+        SABnzbd API key. Categories separate downloads, not permissions.
+
+        Seerr tests all managed servers and verifies the Jellyfin library
+        selections before saving server changes. The full scan then sees the
+        4K server on its first run. A temporary outage needs no manual reset.
+        If a library stays missing or ambiguous, check its name, type and path
+        in Jellyfin and sync `jellyfin-configuration` first.
+
         After repair, sync `media-configuration` again to rerun its PostSync Jobs.
         The Seerr helper requires healthy Jellyfin/Arr services, completed Jellyfin
         configuration and successful Configarr reconciliation. `Run Configarr
         before Seerr` means its declared profile does not exist yet.
 
         Managed connection records end in `(Homelab)`: `SABnzbd (Homelab)` in Arr,
-        and `Radarr (Homelab)` / `Sonarr (Homelab)` in Seerr. Do not rename or edit
-        these records by hand; reconciliation owns them. Other clients and servers
+        and `Radarr (Homelab)`, `Sonarr (Homelab)` and `Sonarr 4K (Homelab)` in
+        Seerr. Do not rename or edit these records by hand. Other clients and servers
         are left alone, although Seerr clears another server's default flag when
         selecting the managed default for that tier.
 

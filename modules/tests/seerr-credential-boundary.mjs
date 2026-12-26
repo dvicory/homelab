@@ -31,6 +31,8 @@ let healthy = false;
 let libraries = [];
 let failure = '';
 let fullSyncStarted = false;
+let sonarr = [];
+let scanDetected4k = false;
 let initialized = 0;
 const folders = [
   { Id: 'movies', Name: 'Movies', Type: 'CollectionFolder', CollectionType: 'movies' },
@@ -67,6 +69,8 @@ const server = createServer(async (request, response) => {
     case 'POST /api/v1/settings/main':
       return reply(200, body);
     case 'POST /api/v1/settings/jellyfin/library/sync':
+      // An administrator changes an unmanaged field while the helper discovers libraries.
+      if (sonarr.length) sonarr[0].tags = [42];
       // Upstream 3.5 refreshes metadata but preserves existing enabled flags.
       libraries = folders.map(folder => ({
         id: folder.Id, name: folder.Name, type: { movies: 'movie', tvshows: 'show', music: 'artist' }[folder.CollectionType],
@@ -79,8 +83,21 @@ const server = createServer(async (request, response) => {
     case 'GET /api/v1/settings/jellyfin/library':
       // Unlike the old API, reads never change library flags.
       return reply(200, libraries);
+    case 'GET /api/v3/qualityprofile':
+      return reply(200, [{ id: 7, name: 'UHD Preferred' }]);
+    case 'GET /api/v1/settings/sonarr':
+      return reply(200, sonarr);
+    case 'POST /api/v1/settings/sonarr/test':
+      return reply(200, {});
+    case 'POST /api/v1/settings/sonarr':
+      sonarr.push({ ...body, id: 1 });
+      return reply(201, sonarr[0]);
+    case 'PUT /api/v1/settings/sonarr/1':
+      sonarr[0] = { ...body, id: 1 };
+      return reply(200, sonarr[0]);
     case 'POST /api/v1/settings/jellyfin/sync':
       fullSyncStarted = true;
+      scanDetected4k = sonarr.some(server => server.is4k);
       if (!libraries.every(library => library.enabled === ['movies', 'shows'].includes(library.id))) return reply(409, null);
       return reply(200, { running: true, progress: 0, total: 2, libraries });
     case 'GET /api/v1/settings/jellyfin/sync':
@@ -177,7 +194,9 @@ try {
       username: 'admin', namespace: 'jellyfin', secret: { name: 'administrator', key: 'password' },
       libraries: [{ name: 'Movies', collectionType: 'movies' }, { name: 'Shows', collectionType: 'tvshows' }],
     },
-    arr: {},
+    arr: { sonarr: { '4k': {
+      url: `http://127.0.0.1:${server.address().port}`, apiSecretKey, profile: 'UHD Preferred', root: '/data/library/tv-4k',
+    } } },
   }));
   const reset = () => {
     requests.length = 0;
@@ -185,6 +204,8 @@ try {
       { id: 'movies', enabled: false }, { id: 'shows', enabled: true }, { id: 'music', enabled: true },
     ];
     fullSyncStarted = false;
+    sonarr = [];
+    scanDetected4k = false;
     initialized = 0;
   };
   reset();
@@ -195,6 +216,9 @@ try {
     { id: 'movies', enabled: true }, { id: 'shows', enabled: true }, { id: 'music', enabled: false },
   ], 'new API must enable exactly the declared libraries, including disabling undeclared ones');
   assert.equal(initialized, 1, 'initialization follows successful full sync');
+  assert.equal(scanDetected4k, true, 'the first full scan must detect the new 4K server');
+  const serverWrite = method => requests.find(r => r.method === method && /^\/api\/v1\/settings\/sonarr(?:\/1)?$/.test(r.path)).body;
+  assert(!('id' in serverWrite('POST')), 'server creation must omit the read-only id');
   assert.deepEqual(requests.filter(request => request.method === 'PUT').map(({ path, body }) => ({ path, body })), [
     { path: '/api/v1/settings/jellyfin/library/movies', body: { enabled: true } },
     { path: '/api/v1/settings/jellyfin/library/music', body: { enabled: false } },
@@ -202,12 +226,17 @@ try {
   requests.length = 0;
   const repeated = await run();
   assert.equal(repeated.code, 0, repeated.output);
-  assert(!requests.some(request => request.method === 'PUT'), 'unchanged flags need no repeated writes');
+  const update = serverWrite('PUT');
+  assert(!('id' in update), 'server replacement must omit the read-only id');
+  assert.deepEqual(sonarr[0].tags, [42], 'an edit made during discovery must survive replacement');
+  assert.deepEqual(requests.findLast(r => r.path === '/api/v1/settings/sonarr/test').body, update);
+  const libraryWrites = () => requests.filter(request => request.method === 'PUT' && request.path.startsWith('/api/v1/settings/jellyfin/library/'));
+  assert.equal(libraryWrites().length, 0, 'unchanged flags need no repeated writes');
   libraries.find(library => library.id === 'shows').enabled = false;
   requests.length = 0;
   const drifted = await run();
   assert.equal(drifted.code, 0, drifted.output);
-  assert.deepEqual(requests.filter(request => request.method === 'PUT').map(request => request.body), [{ enabled: true }], 'a later run repairs flag drift');
+  assert.deepEqual(libraryWrites().map(request => request.body), [{ enabled: true }], 'a later run repairs flag drift');
   for (const mode of ['missing', 'duplicate', 'malformed', 'put', 'acknowledgement', 'stale']) {
     reset();
     failure = mode;
@@ -215,6 +244,7 @@ try {
     assert.equal(rejected.code, 1, mode + ': ' + rejected.output);
     assert.equal(rejected.credentialReads, 0, mode + ': administrator credential boundary remains intact');
     assert.equal(fullSyncStarted, false, mode + ': bad library results cannot start a full sync');
+    assert.equal(sonarr.length, 0, mode + ': bad library results cannot publish a new server');
     assert.equal(initialized, 0, mode + ': partial failure cannot initialize Seerr');
     assert(!rejected.output.includes(key), mode + ': errors cannot disclose the API key');
     if (['missing', 'duplicate', 'malformed'].includes(mode)) assert(!requests.some(request => request.method === 'PUT'), mode + ': validate discovery before changing flags');

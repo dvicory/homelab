@@ -405,7 +405,7 @@ def main():
 
     # Jellyfin: provisioner, plugin installer, stock runtime, as the Deployment orders them.
     jf = WORK / "jellyfin"
-    for path in ("config", "cache", "media/movies", "media/tv", "provision", "secrets"):
+    for path in ("config", "cache", "media/movies", "media/tv", "media/tv-4k", "provision", "secrets"):
         (jf / path).mkdir(parents=True)
     local_password = secrets.token_urlsafe(24)
     (jf / "secrets/password").write_text(local_password + "\n")

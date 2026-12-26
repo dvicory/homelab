@@ -24,34 +24,27 @@ let
   servers = {
     radarr = 7878;
     sonarr = 8989;
+    sonarr-4k = 8989;
     prowlarr = 9696;
     sabnzbd = 8080;
     seerr = 5055;
   };
   # The declared in-cluster clients of each app, besides the Gateway proxy.
   # media-contracts derives the same matrix from the media configuration.
-  declared = {
-    radarr = [
-      "media-configarr"
-      "prowlarr"
-      "seerr"
-      "media-config-seerr"
-    ];
-    sonarr = [
-      "media-configarr"
-      "prowlarr"
-      "seerr"
-      "media-config-seerr"
-    ];
-    prowlarr = [
-      "media-configarr"
-      "radarr"
-      "sonarr"
-    ];
-    sabnzbd = [
-      "radarr"
-      "sonarr"
-    ];
+  arrClients = [
+    "media-configarr"
+    "prowlarr"
+    "seerr"
+    "media-config-seerr"
+  ];
+  arrInstances = [
+    "radarr"
+    "sonarr"
+    "sonarr-4k"
+  ];
+  declared = lib.genAttrs arrInstances (_: arrClients) // {
+    prowlarr = [ "media-configarr" ] ++ arrInstances;
+    sabnzbd = arrInstances;
   };
 in
 {

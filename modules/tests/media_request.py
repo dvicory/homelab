@@ -7,7 +7,7 @@ import media_catalog as catalog
 
 
 def start_catalog(root, command, copy_text, run, mount, image):
-    # Only the three clients trust this run's certificate, on the internal network.
+    # Only the Arr and Seerr fixtures trust this run's certificate on the internal network.
     hosts = (catalog.TMDB, catalog.RADARR, catalog.SONARR, catalog.SONARR_SERVICES, catalog.XEM)
     cert, key = root / "catalog.crt", root / "catalog.key"
     command("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
@@ -21,7 +21,8 @@ def start_catalog(root, command, copy_text, run, mount, image):
         *trust, *mount(key.name, "/catalog.key", True), *mount("catalog.py", "/catalog.py", True),
         "--entrypoint", "/lsiopy/bin/python", argv=("/catalog.py",), detached=True)
     arr = [*trust, "-e", "SSL_CERT_FILE=/catalog.crt"]
-    return {"radarr": arr, "sonarr": arr, "seerr": [*trust, "-e", "NODE_EXTRA_CA_CERTS=/catalog.crt"]}
+    return {"radarr": arr, "sonarr": arr, "sonarr-4k": arr,
+            "seerr": [*trust, "-e", "NODE_EXTRA_CA_CERTS=/catalog.crt"]}
 
 
 def request_media(ports, request, api, jellyfin_admin_token, seerr_api, seerr_write, policy, require, denied):
@@ -50,15 +51,25 @@ def request_media(ports, request, api, jellyfin_admin_token, seerr_api, seerr_wr
     denied(lambda: household("/settings/main"), (403,))
 
     records = {}
+    tv = {"mediaType": "tv", "mediaId": catalog.SERIES_ID, "seasons": [1]}
     for app, endpoint, title, payload in (
         ("radarr", "/movie", catalog.MOVIE, {"mediaType": "movie", "mediaId": catalog.MOVIE_ID}),
-        ("sonarr", "/series", catalog.SERIES, {"mediaType": "tv", "mediaId": catalog.SERIES_ID, "seasons": [1]}),
+        ("sonarr", "/series", catalog.SERIES, tv),
+        ("sonarr-4k", "/series", catalog.SERIES, tv),
     ):
-        pending = household("/request", "POST", {**payload, "is4k": False})
+        kind = app.partition("-")[0]
+        uhd = app == "sonarr-4k"
+        if uhd:
+            # Grant only REQUEST_4K_TV to the disposable user, not auto-approval.
+            permissions = f"/user/{member['id']}/settings/permissions"
+            current = seerr_api(permissions)["permissions"]
+            seerr_write(permissions, "POST", {"permissions": current | 4096})
+        pending = household("/request", "POST", {**payload, "is4k": uhd})
         path = f"/request/{pending['id']}"
         require(pending["status"] == 1 and pending["requestedBy"]["id"] == member["id"]
                 and pending["media"]["tmdbId"] == payload["mediaId"], app + " request not pending for household")
-        if app == "sonarr":
+        if kind == "sonarr":
+            require(pending["is4k"] is uhd, "Seerr queued the TV request in the wrong tier")
             require([s["seasonNumber"] for s in pending["seasons"]] == [1], "Seerr changed requested season")
             matches = api(app, f"/series/lookup?term=tvdb:{catalog.TVDB_ID}")
             require(len(matches) == 1 and matches[0]["title"] == title,
@@ -73,27 +84,40 @@ def request_media(ports, request, api, jellyfin_admin_token, seerr_api, seerr_wr
             require(approved["status"] == 2, f"{app} request delivery status {int(approved['status'])}")
             require(approved["modifiedBy"]["id"] == 1 and approved["requestedBy"]["id"] == member["id"],
                     app + " lost approving owner or original requester")
-            native_id = approved["media"].get("externalServiceId")
+            native_id = approved["media"].get("externalServiceId4k" if uhd else "externalServiceId")
             if native_id:
                 break
             require(time.monotonic() < deadline, "Seerr did not link request to " + app)
             time.sleep(1)
 
-        server, = [s for s in seerr_api("/settings/" + app) if s["isDefault"] and not s["is4k"]]
+        if app == "sonarr":
+            require(approved["is4k"] is False and approved["media"].get("serviceId4k") is None
+                    and approved["media"].get("externalServiceId4k") is None,
+                    "Seerr linked the ordinary TV request to 4K Sonarr")
+        server, = [s for s in seerr_api("/settings/" + kind) if s["isDefault"] and s["is4k"] is uhd]
         record = api(app, f"{endpoint}/{native_id}")
-        require(approved["media"]["serviceId"] == server["id"] and record["title"] == title
+        desired = policy["arr"][kind]["4k" if uhd else "standard"]
+        require(approved["is4k"] is uhd and approved["media"]["serviceId4k" if uhd else "serviceId"] == server["id"]
+                and record["title"] == title
                 and record["tmdbId"] == payload["mediaId"] and record["monitored"] is True
                 and record["qualityProfileId"] == server["activeProfileId"]
-                and record["path"].startswith(policy["arr"][app]["standard"]["root"].rstrip("/") + "/"),
+                and record["path"].startswith(desired["root"].rstrip("/") + "/"),
                 app + " request landed on the wrong server, title, profile or root")
         records[app] = record
-
-    series = records["sonarr"]
-    require(series["tvdbId"] == catalog.TVDB_ID and
-            [s["seasonNumber"] for s in series["seasons"] if s["monitored"]] == [1],
-            "Sonarr did not monitor the requested season")
-    while not any(e["seasonNumber"] == e["episodeNumber"] == 1 and e["monitored"]
-                  for e in api("sonarr", f"/episode?seriesId={series['id']}")):
-        require(time.monotonic() < deadline, "Sonarr did not populate the requested episode")
-        time.sleep(1)
+        if kind == "sonarr":
+            require(record["tvdbId"] == catalog.TVDB_ID and
+                    [s["seasonNumber"] for s in record["seasons"] if s["monitored"]] == [1],
+                    app + " did not monitor the requested season")
+            while not any(e["seasonNumber"] == e["episodeNumber"] == 1 and e["monitored"]
+                          for e in api(app, f"/episode?seriesId={native_id}")):
+                require(time.monotonic() < deadline, app + " did not populate the requested episode")
+                time.sleep(1)
+        if app == "sonarr":
+            hd_server_id = server["id"]
+        if uhd:
+            hd = records["sonarr"]
+            current_hd = api("sonarr", f"/series/{hd['id']}")
+            require(approved["media"]["serviceId"] == hd_server_id and approved["media"]["externalServiceId"] == hd["id"]
+                    and all(current_hd[k] == hd[k] for k in ("tvdbId", "path", "qualityProfileId", "monitored")),
+                    "4K approval changed the original HD series or its Seerr link")
     return token, records

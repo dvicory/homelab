@@ -79,6 +79,7 @@ const env = JSON.parse(fs.readFileSync(process.argv[5], "utf8"));
 const folders = [
   ["Movies", "movies", "/media/movies"],
   ["Shows", "tvshows", "/media/tv"],
+  ["Shows 4K", "tvshows", "/media/tv-4k"],
   ["Other", "movies", "/media/other"],
 ].map(([Name, CollectionType, path]) => ({
   Name, CollectionType, ItemId: Name, Locations: [path],
@@ -137,16 +138,16 @@ async function monitor(state = "Idle", outcome = "Completed") {
 }
 assert.equal(await monitor(), 0);
 assert.equal(await monitor(), 0);
-assert.deepEqual(folders.map(folder => folder.LibraryOptions.EnableRealtimeMonitor), [true, true, false]);
-assert.deepEqual([writes, scans], [2, 2], "unchanged libraries need fresh activation evidence but no writes");
+assert.deepEqual(folders.map(folder => folder.LibraryOptions.EnableRealtimeMonitor), [true, true, true, false]);
+assert.deepEqual([writes, scans], [3, 2], "unchanged libraries need fresh activation evidence but no writes");
 folders[0].LibraryOptions.EnableRealtimeMonitor = false;
 assert.equal(await monitor("Running"), 0);
-assert.deepEqual([writes, scans], [3, 3], "start one post-repair scan after the active scan ends");
+assert.deepEqual([writes, scans], [4, 3], "start one post-repair scan after the active scan ends");
 folders[0].LibraryOptions.EnableRealtimeMonitor = false;
 await assert.rejects(monitor("Cancelling"), /not available/);
 assert.equal(await monitor("Idle", "Rejected"), 42, "a saved option without a scan must fail the Job");
 assert.equal(await monitor(), 0);
-assert.deepEqual([writes, scans], [4, 4], "retry a rejected start without rewriting the saved option");
+assert.deepEqual([writes, scans], [5, 4], "retry a rejected start without rewriting the saved option");
 for (const outcome of ["Failed", "Cancelled"]) {
   folders[0].LibraryOptions.EnableRealtimeMonitor = false;
   assert.equal(await monitor("Idle", outcome), 42, "an unsuccessful asynchronous scan must fail the Job");

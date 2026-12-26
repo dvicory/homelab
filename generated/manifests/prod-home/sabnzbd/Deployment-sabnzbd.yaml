@@ -115,12 +115,12 @@ spec:
               for key in ["SABNZBD_API_KEY"]:
                   if not os.environ[key].strip():
                       raise ValueError('Required runtime secret is empty: ' + key)
-              for directory in ["library/movies","library/tv"] + ['downloads/usenet/incomplete', 'downloads/usenet/complete']:
+              for directory in ["library/movies","library/tv-4k","library/tv"] + ['downloads/usenet/incomplete', 'downloads/usenet/complete']:
                   os.makedirs('/data/' + directory, mode=0o2770, exist_ok=True)
               categories = config.setdefault('categories', {})
               # Without '*', SAB recreates its suggestions and overwrites movies/tv.
               categories.setdefault('*', {'order': '0', 'pp': '3', 'script': 'None', 'priority': '0'})
-              for name in ["movies","tv"]:
+              for name in ["movies","tv-4k","tv"]:
                   category = categories.setdefault(name, {})
                   category.update({
                       'name': name, 'order': '0', 'priority': '-100', 'pp': '3',

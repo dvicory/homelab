@@ -74,6 +74,9 @@ in
       sonarr = route "sonarr" "admin-gateway" "public" // {
         sameNamespaceIngress = false;
       };
+      sonarr-4k = route "sonarr-4k" "admin-gateway" "public" // {
+        sameNamespaceIngress = false;
+      };
       prowlarr = route "prowlarr" "admin-gateway" "public" // {
         sameNamespaceIngress = false;
       };
@@ -94,6 +97,7 @@ in
     # namespace. Private configuration remains on each instance's own claim.
     settings.kubernetes.services.media.radarr.radarr.sharedWritablePaths = [ "/data" ];
     settings.kubernetes.services.media.sonarr.sonarr.sharedWritablePaths = [ "/data" ];
+    settings.kubernetes.services.media.sonarr."4k".sharedWritablePaths = [ "/data" ];
   };
 
   den.aspects.prod-home = {

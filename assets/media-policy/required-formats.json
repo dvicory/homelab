@@ -52,17 +52,29 @@
     ]
   },
   "sonarr": {
+    "tiers": {
+      "hd": {
+        "excludeNativeGroups": ["43b3cf48cb385cd3eac608ee6bca7f09"],
+        "default": ["218e93e5702f44a68ad9e3c6ba87d2f0"]
+      },
+      "uhd": {
+        "excludeNativeGroups": ["218e93e5702f44a68ad9e3c6ba87d2f0"],
+        "default": [
+          "43b3cf48cb385cd3eac608ee6bca7f09",
+          "505d871304820ba7106b693be6fe4a9e",
+          "9b27ab6498ec0f31a3353992e19434ca"
+        ]
+      }
+    },
     "excludeNativeGroups": [
       "d9e511921c8cedc7282e291b0209cdc5",
-      "da393fd4e2c0cce7c9dc2669c43e0593",
-      "43b3cf48cb385cd3eac608ee6bca7f09"
+      "da393fd4e2c0cce7c9dc2669c43e0593"
     ],
     "default": [
       "0ac24a2a68a9700bcb7eeca8e5cd644c",
       "15a05bc7c1a36e2b57fd628f8977e2fc",
       "1656adc6d7bb2c8cca6acfb6592db421",
       "1efe8da11bfd74fbbcd4d8117ddb9213",
-      "218e93e5702f44a68ad9e3c6ba87d2f0",
       "36b72f59f4ea20aad9316f475f2d9fbb",
       "44e7c4de10ae50265753082e5dc76047",
       "47435ece6b99a0b477caf360e79ba0bb",

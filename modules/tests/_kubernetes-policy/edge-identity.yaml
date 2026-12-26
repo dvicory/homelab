@@ -604,6 +604,7 @@ spec:
           - grafana
           - radarr
           - sonarr
+          - sonarr-4k
           - prowlarr
           - sabnzbd
           - requests

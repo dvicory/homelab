@@ -17,6 +17,11 @@ spec:
         - podSelector:
             matchLabels:
               app.kubernetes.io/controller: main
+              app.kubernetes.io/instance: sonarr-4k
+              app.kubernetes.io/name: sonarr-4k
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/controller: main
               app.kubernetes.io/instance: sonarr
               app.kubernetes.io/name: sonarr
       ports:

@@ -83,6 +83,7 @@ positive:
     argoproj.io/v1alpha1/Application/argocd/seerr-storage: [application-lifecycle, application-directory-source,
       application-source-confinement]
     argoproj.io/v1alpha1/Application/argocd/sonarr: [application-lifecycle, application-directory-source, application-source-confinement]
+    argoproj.io/v1alpha1/Application/argocd/sonarr-4k: [application-lifecycle, application-directory-source, application-source-confinement]
     argoproj.io/v1alpha1/Application/argocd/sonarr-storage: [application-lifecycle, application-directory-source,
       application-source-confinement]
     networking.k8s.io/v1/NetworkPolicy/argocd/argocd-application-controller: [argocd-server-network-ingress]

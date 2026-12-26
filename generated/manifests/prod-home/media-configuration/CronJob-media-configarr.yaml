@@ -29,7 +29,7 @@ spec:
                   }
                   printf '%s\n' "$output"
                   case "$output" in
-                    *"ERROR "*|*"change(s) failed"*) exit 1 ;;
+                    *"ERROR "*|*"Failure during configuring:"*|*"change(s) failed"*) exit 1 ;;
                   esac
               env:
                 - name: ROOT_PATH
@@ -39,7 +39,7 @@ spec:
                 - name: CUSTOM_REPO_ROOT
                   value: /coordination/configarr-repos/04e692c8926f6b9736943afcd9b505bad29f5e54-4ae377bb704fc7fd69a544ad04e91357e0b09f62
                 - name: STOP_ON_ERROR
-                  value: "true"
+                  value: "false"
                 - name: LOG_LEVEL
                   value: warn
                 - name: CONFIGARR_ENFORCE_CONFIG_VALIDATION
@@ -87,60 +87,6 @@ spec:
                   readOnly: true
                 - mountPath: /coordination
                   name: coordination
-          initContainers:
-            - command:
-                - node
-                - -e
-                - |
-                  const targets = JSON.parse(process.env.READY_TARGETS);
-                  const deadline = Date.now() + 600000;
-                  async function ready(target) {
-                    while (true) {
-                      try {
-                        const response = await fetch(target.url, {
-                          headers: { 'X-Api-Key': process.env[target.key] },
-                          signal: AbortSignal.timeout(10000),
-                        });
-                        if (response.ok) return;
-                      } catch {}
-                      if (Date.now() + 5000 >= deadline) throw new Error('Media API readiness timed out: ' + target.url);
-                      await new Promise(resolve => setTimeout(resolve, 5000));
-                    }
-                  }
-                  Promise.all(targets.map(ready)).catch(error => { console.error(error); process.exitCode = 1; });
-              env:
-                - name: READY_TARGETS
-                  value: '[{"key":"RADARR_API_KEY","url":"http://radarr.media.svc:7878/api/v3/system/status"},{"key":"SONARR_API_KEY","url":"http://sonarr.media.svc:8989/api/v3/system/status"},{"key":"PROWLARR_API_KEY","url":"http://prowlarr.media.svc:9696/api/v1/system/status"}]'
-                - name: RADARR_API_KEY
-                  valueFrom:
-                    secretKeyRef:
-                      key: RADARR_API_KEY
-                      name: media-runtime
-                - name: SONARR_API_KEY
-                  valueFrom:
-                    secretKeyRef:
-                      key: SONARR_API_KEY
-                      name: media-runtime
-                - name: PROWLARR_API_KEY
-                  valueFrom:
-                    secretKeyRef:
-                      key: PROWLARR_API_KEY
-                      name: media-runtime
-              image: docker.io/library/node:22.23.4-bookworm-slim@sha256:5ec23b7c622b00547753bc6ffd78085dd868a68aeb41c8e0a1418f033e13d96d
-              name: wait-for-apis
-              resources:
-                limits:
-                  cpu: 250m
-                  memory: 128Mi
-                requests:
-                  cpu: 10m
-                  memory: 32Mi
-              securityContext:
-                allowPrivilegeEscalation: false
-                capabilities:
-                  drop:
-                    - ALL
-                readOnlyRootFilesystem: true
           restartPolicy: OnFailure
           securityContext:
             runAsGroup: 1000
