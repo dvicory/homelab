@@ -249,7 +249,17 @@ def fresh_results(receipts, verified, attempt):
     return {"builds": builds, "results": results}
 
 
-def load(root, run_id):
+def inactive_darwin_slots(bootstrap, run_id):
+    groups = bootstrap.get("inactiveGroups", [])
+    require(isinstance(groups, list) and all(isinstance(g, str) and g.isidentifier() for g in groups),
+            "invalid inactive Darwin groups")
+    slots = {f"ci-receipt-aarch64-darwin-{group}-group-{run_id}" for group in groups}
+    if "checks" in groups:
+        slots.add(f"check-inventory-aarch64-darwin-checks-{run_id}")
+    return slots
+
+
+def load(root, run_id, *, pr_retry=False):
     root = root.resolve()
 
     def metadata_path(path):
@@ -259,14 +269,22 @@ def load(root, run_id):
         return resolved
 
     plan = json.loads(metadata_path(root / f"required-check-inventory-{run_id}/check-inventory.json").read_text())
+    inactive = set()
+    if pr_retry and "aarch64-darwin" in plan:
+        path = metadata_path(root / f"ci-receipt-bootstrap-{run_id}/groups.json")
+        inactive = inactive_darwin_slots(json.loads(path.read_bytes()), run_id)
     inventories = {}
     for path in root.glob(f"check-inventory-*-checks-{run_id}/check-inventory.json"):
+        if path.parent.name in inactive:
+            continue
         system = path.parent.name.removeprefix("check-inventory-").removesuffix(f"-checks-{run_id}")
         require(system in plan and system not in inventories, "unexpected/duplicate platform inventory")
         inventories[system] = json.loads(metadata_path(path).read_text())
     receipts = []
     artifacts = []
     for directory in root.glob(f"ci-receipt-*-{run_id}"):
+        if directory.name in inactive:
+            continue
         for filename, rows in (("ci-receipt.json", receipts), ("ci-artifact.json", artifacts)):
             path = metadata_path(directory / filename)
             if path.is_file():
@@ -406,7 +424,8 @@ if __name__ == "__main__":
         inputs = root / "observations"
         run_id = os.environ["RUN_ID"]
         reuse = json.loads((inputs / f"required-check-inventory-{run_id}/reuse.json").read_bytes())
-        plan, inventories, receipts, reports, artifacts = load(inputs, run_id)
+        retry = os.environ["GITHUB_EVENT_NAME"] == "pull_request" and int(os.environ["GITHUB_RUN_ATTEMPT"]) > 1
+        plan, inventories, receipts, reports, artifacts = load(inputs, run_id, pr_retry=retry)
         preflight = None
         if os.environ["GITHUB_EVENT_NAME"] == "pull_request":
             from plan_runtime import join
