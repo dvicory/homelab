@@ -387,7 +387,7 @@ let
       inherit inventory fast outputs;
       # The x86 runtime workers supply their own inventory. Other platforms
       # still need all registrations, even when a runtime runs separately.
-      linuxBatch = {
+      prBatch = {
         inherit fast outputs;
         inventory =
           if system == "x86_64-linux" then { inherit (inventory) fast unsupported; } else inventory;
