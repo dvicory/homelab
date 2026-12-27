@@ -33,6 +33,7 @@ let
         auth = "app-managed";
         exposure = "public";
         backendPodSelector.app = "origin";
+        backendPodPort = null;
         hostnames = [ "origin.test" ];
         pathPrefix = "/";
         backendTLS = false;

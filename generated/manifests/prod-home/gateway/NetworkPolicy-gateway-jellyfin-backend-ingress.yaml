@@ -9,6 +9,9 @@ spec:
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: jellyfin
+      ports:
+        - port: 8096
+          protocol: TCP
     - from:
         - namespaceSelector:
             matchLabels:
@@ -17,6 +20,9 @@ spec:
             matchLabels:
               gateway.envoyproxy.io/owning-gateway-name: household
               gateway.envoyproxy.io/owning-gateway-namespace: gateway
+      ports:
+        - port: 8096
+          protocol: TCP
   podSelector:
     matchLabels:
       app.kubernetes.io/controller: main

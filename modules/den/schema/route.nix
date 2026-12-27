@@ -15,6 +15,11 @@ in
       type = types.addCheck (types.attrsOf types.str) (value: value != { });
       description = "Non-empty pod labels selecting the routed backend workload.";
     };
+    backendPodPort = mkOption {
+      type = types.nullOr types.port;
+      default = null;
+      description = "TCP port on the Pod allowed by the Gateway's ingress rules. This can differ from the Service port. Null leaves ports unrestricted.";
+    };
     sameNamespaceIngress = mkOption {
       type = types.bool;
       default = true;

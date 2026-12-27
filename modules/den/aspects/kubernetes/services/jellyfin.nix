@@ -105,6 +105,7 @@ in
         backendPodSelector = labels;
       }
       // {
+        backendPodPort = integration.port;
         timeouts = {
           request = lib.mkDefault "0s";
           backendRequest = lib.mkDefault "0s";
