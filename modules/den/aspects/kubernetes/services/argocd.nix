@@ -1,4 +1,11 @@
 { lib, ... }:
+let
+  validateLine = pkgs: pattern: ''
+    set -eu
+    [ "$(${pkgs.coreutils}/bin/wc -l < "$1")" -eq 0 ]
+    ${pkgs.gnugrep}/bin/grep -aExq -- ${lib.escapeShellArg pattern} "$1"
+  '';
+in
 {
   den.aspects.kubernetes.services.argocd.verification = {
     all.argocd-application-health = "fast";
@@ -41,17 +48,33 @@
         namespace = "argocd";
         name = "argocd-secret";
         key = "admin.password";
+        format = "single-line";
+        validator =
+          pkgs:
+          pkgs.writeShellScript "validate-argocd-bcrypt" (
+            validateLine pkgs ''\$2[aby]\$(0[4-9]|[12][0-9]|3[01])\$[./A-Za-z0-9]{53}''
+          );
       };
       "argocd--argocd-secret--admin.passwordMtime" = {
         namespace = "argocd";
         name = "argocd-secret";
         key = "admin.passwordMtime";
+        format = "single-line";
+        validator =
+          pkgs:
+          pkgs.writeShellScript "validate-argocd-password-time" ''
+            ${validateLine pkgs "[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(Z|[+-][0-9]{2}:[0-9]{2})"}
+            ${pkgs.coreutils}/bin/date -u -f "$1" +%s
+          '';
       };
       "argocd--argocd-secret--server.secretkey" = {
         namespace = "argocd";
         name = "argocd-secret";
         key = "server.secretkey";
         generator = "alnum-no-newline";
+        validator =
+          pkgs:
+          pkgs.writeShellScript "validate-argocd-server-key" (validateLine pkgs "[A-Za-z0-9+/=_-]{32,}");
       };
     };
     k8s-manifests =

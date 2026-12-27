@@ -595,8 +595,15 @@ in
             identityPath
             backend
             ;
-          # The generator only matters on the workstation that runs `agenix generate`.
-          runtimeSecrets = lib.mapAttrs (_: entry: removeAttrs entry [ "generator" ]) cfg.runtimeSecrets;
+          # Generation and input formatting happen before the guest receives the Secret.
+          runtimeSecrets = lib.mapAttrs (_: entry: {
+            inherit (entry)
+              namespace
+              name
+              key
+              type
+              ;
+          }) cfg.runtimeSecrets;
           # The profile is rendered from the effective config, so the descriptor
           # must carry that same value or the adoption gate compares the desired
           # envelope against something the same evaluation never produced.
