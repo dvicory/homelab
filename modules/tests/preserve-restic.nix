@@ -99,7 +99,9 @@ in
                     f"test $(stat -c %u:%g:%a {dest}/docs/data) = 1234:2345:640",
                     f"test $(stat -c %a {dest}/docs) = 750",
                     f"test $(readlink {dest}/link) = docs/data",
-                    f"test $(find {dest} -mindepth 1 | wc -l) = 3",
+                    f"test -p {dest}/docs/pipe",
+                    f"test -p {dest}/pipe",
+                    f"test $(find {dest} -mindepth 1 | wc -l) = 5",
                 )
 
             machine.fail("command -v preserve")
@@ -108,6 +110,7 @@ in
                 "mkdir -m700 /restore /receipts /moved",
                 "mkdir -p /source/selected/docs; chmod 750 /source/selected/docs",
                 "echo first >/source/selected/docs/data; chmod 640 /source/selected/docs/data; chown 1234:2345 /source/selected/docs/data",
+                "mkfifo -m 600 /source/selected/pipe /source/selected/docs/pipe",
                 "ln -s docs/data /source/selected/link; echo excluded >/source/sibling",
                 native + "init",
             )
@@ -178,6 +181,14 @@ in
             machine.succeed("mv /repository /replacement", "mv /saved /repository")
             check_tree(machine, "/restore/one")
             check_tree(machine, "/restore/two")
+            machine.succeed("chmod 1600 /restore/current/docs/pipe")
+            machine.fail(cli + "verify current")
+            machine.succeed("rm /restore/current/docs/pipe")
+            machine.fail(cli + "verify current")
+            machine.succeed("touch /restore/current/docs/pipe")
+            machine.fail(cli + "verify current")
+            machine.succeed("rm /restore/current/docs/pipe; mkfifo -m 600 /restore/current/docs/pipe",
+                            cli + "verify current")
             machine.succeed("chmod 644 /restore/one/docs/data; echo third >/restore/two/docs/data")
             machine.fail(cli + "verify one", cli + "verify two")
             machine.succeed("test $(cat /moved/selected/docs/data) = second && test $(cat /source/sibling) = excluded")

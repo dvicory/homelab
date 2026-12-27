@@ -74,10 +74,32 @@ def verify(restic, selector, root):
     for directory, dirs, files, _ in os.fwalk(root, onerror=fail):
         for name in dirs + files:
             actual.add((Path(directory) / name).relative_to(root))
+    # Restic dump omits nested FIFOs and emits top-level ones as empty
+    # regular files. Only the snapshot listing describes their true type.
+    pipes = set()
+    with subprocess.Popen([*restic, "ls", "--json", selector], stdout=subprocess.PIPE) as listing:
+        for line in listing.stdout:
+            node = json.loads(line)
+            if node.get("type") == "fifo":
+                relative = Path(node["path"]).relative_to("/")
+                actual.remove(relative)
+                pipes.add(relative)
+                info = (root / relative).lstat()
+                require(stat.S_ISFIFO(info.st_mode))
+                # Restic uses Go FileMode: u/g/t are not Unix permission bits.
+                mode = node["mode"] & 0o777
+                for flag, bit in (("u", stat.S_ISUID), ("g", stat.S_ISGID), ("t", stat.S_ISVTX)):
+                    if flag in node["permissions"]:
+                        mode |= bit
+                require((info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) ==
+                        (node["uid"], node["gid"], mode))
+        require(listing.wait() == 0)
     with subprocess.Popen([*restic, "dump", selector, "/"], stdout=subprocess.PIPE) as dump:
         with tarfile.open(fileobj=dump.stdout, mode="r|") as archive:
             for entry in archive:
                 relative = Path(entry.name)
+                if relative in pipes:
+                    continue
                 actual.remove(relative)
                 path = root / relative
                 info = path.lstat()
