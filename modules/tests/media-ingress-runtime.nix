@@ -86,11 +86,16 @@ in
             select =
               {
                 kind,
+                name,
                 namespace,
                 workload,
                 ...
               }:
-              (workload || kind "NetworkPolicy") && namespace "media";
+              ((workload || kind "NetworkPolicy") && namespace "media")
+              || (
+                namespace "jellyfin"
+                && (kind "NetworkPolicy" || ((kind "Service" || kind "Deployment") && name "jellyfin"))
+              );
           };
           inherit (fixture) inputs;
           mkInputs =
@@ -117,7 +122,7 @@ in
                     if item
                 ]
 
-                def pod(name, namespace, labels, port):
+                def pod(name, namespace, labels, *ports):
                     return {
                         "apiVersion": "v1",
                         "kind": "Pod",
@@ -125,11 +130,11 @@ in
                         "spec": {
                             "terminationGracePeriodSeconds": 0,
                             "containers": [{
-                                "name": "stand-in",
+                                "name": f"stand-in-{port}",
                                 "image": image,
                                 "imagePullPolicy": "Never",
                                 "command": ["httpd", "-f", "-p", str(port), "-h", "/www"],
-                            }],
+                            } for port in ports],
                         },
                     }
 
@@ -151,6 +156,7 @@ in
                 items += [
                     pod("stranger", "media", {"app.kubernetes.io/name": "stranger"}, 9999),
                     pod("outsider", "default", {"app.kubernetes.io/name": "outsider"}, 9999),
+                    pod("neighbor", "jellyfin", {"app.kubernetes.io/name": "neighbor"}, 9999),
                     pod("gateway-proxy", "gateway", {
                         "gateway.envoyproxy.io/owning-gateway-name": "household",
                         "gateway.envoyproxy.io/owning-gateway-namespace": "gateway",
@@ -167,6 +173,22 @@ in
                 (out / "publication.json").write_text(json.dumps(publication))
                 (out / "policies.json").write_text(json.dumps({"apiVersion": "v1", "kind": "List", "items": policies}))
                 print("policies:", sorted(item["metadata"]["name"] for item in policies))
+
+                jellyfin = {
+                    (obj["kind"], obj["metadata"]["name"]): obj for obj in resources
+                    if obj["metadata"].get("namespace") == "jellyfin"
+                }
+                labels = jellyfin["Deployment", "jellyfin"]["spec"]["template"]["metadata"]["labels"]
+                gateway = jellyfin.pop(("NetworkPolicy", "gateway-jellyfin-backend-ingress"))
+                base = [obj for (kind, _), obj in jellyfin.items() if kind == "NetworkPolicy"]
+                base.append(jellyfin["Service", "jellyfin"])
+                # The second HTTP listener is inert and stays up across both policy changes.
+                base.append(pod("jellyfin", "jellyfin", labels, 8096, 9999))
+                (out / "jellyfin-base.json").write_text(json.dumps({"apiVersion": "v1", "kind": "List", "items": base}))
+                (out / "gateway.json").write_text(json.dumps(gateway))
+                for rule in gateway["spec"]["ingress"]:
+                    del rule["ports"]
+                (out / "gateway-legacy.json").write_text(json.dumps(gateway))
                 PY
               '';
           baseTest = pkgs.testers.runNixOSTest {
@@ -215,6 +237,8 @@ in
               cluster.succeed(f"{kubectl} apply -f ${enforcer}")
               cluster.succeed(f"{kubectl} create namespace media")
               cluster.succeed(f"{kubectl} create namespace gateway")
+              cluster.succeed(f"{kubectl} create namespace jellyfin")
+              cluster.wait_until_succeeds(f"{kubectl} get serviceaccount default --namespace jellyfin", timeout=60)
               cluster.wait_until_succeeds(f"{kubectl} get serviceaccount default --namespace media", timeout=60)
               cluster.wait_until_succeeds(
                   f"{kubectl} get serviceaccount default --namespace gateway && "
@@ -236,12 +260,15 @@ in
               }
 
               def probe(client, server, *, refused=False):
+                  return http_probe(client, address[server], servers[server], refused=refused)
+
+              def http_probe(client, host, port, *, refused=False):
                   # Require a successful exec and the expected BusyBox wget exit.
                   return (
                       f"result=$({kubectl} exec {client} --namespace {names[client]} -- "
                       "sh -c 'command -v wget >/dev/null || exit 127; "
                       'wget -q -O /dev/null -T 3 "$1"; echo "wget-exit:$?"'
-                      f"' probe http://{address[server]}:{servers[server]}/) && "
+                      f"' probe http://{host}:{port}/) && "
                       f'test "$result" = wget-exit:{int(refused)}'
                   )
 
@@ -251,6 +278,19 @@ in
                       cluster.succeed(probe("outsider", server))
 
               cluster.succeed(f"{kubectl} apply -f ${inputs}/policies.json")
+
+              with subtest("restrict both Jellyfin grants and roll back on the same running Pod"):
+                  cluster.succeed(f"{kubectl} apply -f ${inputs}/jellyfin-base.json")
+                  cluster.succeed(f"{kubectl} -n jellyfin wait --for=condition=Ready pod/jellyfin --timeout=90s")
+                  ip = cluster.succeed(
+                      f"{kubectl} -n jellyfin get pod jellyfin -o jsonpath='{{.status.podIP}}'"
+                  ).strip()
+                  for policy in ("gateway-legacy", "gateway", "gateway-legacy"):
+                      cluster.succeed(f"{kubectl} apply -f ${inputs}/{policy}.json")
+                      for peer in ("gateway-proxy", "neighbor"):
+                          cluster.wait_until_succeeds(http_probe(peer, ip, 9999, refused=policy == "gateway"), timeout=60)
+                          cluster.wait_until_succeeds(http_probe(peer, "jellyfin.jellyfin.svc", 8096), timeout=60)
+                      cluster.succeed(http_probe("outsider", ip, 8096, refused=True))
 
               with subtest("only publication lets the Gateway reach Seerr"):
                   for action in (None, "apply", "delete"):
