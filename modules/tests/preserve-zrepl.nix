@@ -213,6 +213,10 @@ in
                 future = old[:-32] + "9" * 32
                 sh(f"zfs snapshot {future}")
                 machine.fail(f"systemctl start {unit}")
+                failed = report("status", failed=True)
+                assert failed["local"]["status"] == "failed"
+                assert any(p["id"] == guid and p["usable"] for p in failed["local"]["points"])
+                assert failed["replica"]["status"] == "ok"
                 assert set(listing(src)) == {old, future} and listing(dst) == {dst + '@' + suffix: guid}
                 sh(f"zfs destroy {future}", f"systemctl reset-failed {unit}")
 
@@ -249,6 +253,7 @@ in
                 sh(f"umount {view}", "rm /run/pause /run/held")
                 wait(f"systemctl is-failed {reader}")
                 status = report("status", failed=True)
+                assert status["local"]["status"] == "ok" and status["private"]["status"] == "failed"
                 assert status["replica"]["status"] == "failed"
                 assert {p["id"] for p in status["replica"]["points"]} == set(history.values())
                 interrupted = report()

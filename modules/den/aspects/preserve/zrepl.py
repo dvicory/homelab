@@ -104,8 +104,12 @@ require(request['version'] == 1 and request['operation'] == operation)
 require(all(request[key] == config[key] for key in ('state', 'target', 'copy')))
 if operation in ('points', 'status'):
     reply = dict(points=[point for _, point in points()])
-    if operation == 'status' and dataset != source:
-        reply['failed'] = output('zfs', 'get', '-H', '-o', 'value', 'receive_resume_token', dataset) != '-'
+    if operation == 'status':
+        if dataset == source:
+            reply['failed'] = output('systemctl', 'show', '--property=ExecMainStatus',
+                                     '--value', config['unit']) != '0'
+        else:
+            reply['failed'] = output('zfs', 'get', '-H', '-o', 'value', 'receive_resume_token', dataset) != '-'
 elif operation == 'backup':
     subprocess.run(['systemctl', 'start', '--no-block', config['unit']], check=True)
     reply = {}

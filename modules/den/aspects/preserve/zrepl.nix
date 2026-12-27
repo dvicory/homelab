@@ -245,6 +245,13 @@
                   fi
                 done <<< "$existing"
                 zfs snapshot ${ds}@$suffix
+                echo "$suffix" > "$RUNTIME_DIRECTORY/snapshot"
+              '';
+              # Keep ExecMainStatus specific to the capture. A reader failure
+              # must not make a successfully created ZFS snapshot look failed.
+              postStart = ''
+                set -euo pipefail
+                read -r suffix < "$RUNTIME_DIRECTORY/snapshot"
                 result=0
                 zrepl signal wakeup ${unit}-pull || result=1
                 ${lib.optionalString (readers != [ ]) ''
