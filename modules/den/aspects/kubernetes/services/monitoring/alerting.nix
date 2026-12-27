@@ -830,6 +830,7 @@ in
             lib.nameValuePair (source key) {
               inherit namespace key;
               name = "alertmanager-delivery";
+              format = "single-line";
             }
           ) (lib.filter present deliveryKeys)
         );

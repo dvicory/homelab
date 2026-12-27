@@ -343,6 +343,7 @@ let
                   namespace = "media";
                   name = settings.configurationSecret;
                   key = cfg.apiSecretKey;
+                  format = "single-line";
                   generator = "api-key";
                 };
               }) (builtins.attrValues settings.${kind})
