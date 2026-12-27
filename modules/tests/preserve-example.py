@@ -53,6 +53,8 @@ if operation == 'points':
         'executable': '/never/execute/metadata',
         'debug': 'private-sentinel',
     }
+    if scenario != 'unscoped':
+        point['recoveryScope'] = (root / 'archive-1.scope').read_text()
     reply['points'] = [point] * {'empty': 0, 'duplicate': 2}.get(scenario, 1)
 else:
     assert req['point']['id'] == 'archive-1'

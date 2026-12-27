@@ -48,11 +48,14 @@ struct CopyPlan {
     operations: BTreeMap<String, PathBuf>,
 }
 
-fn now() -> u64 {
+fn timestamp() -> std::time::Duration {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
-        .as_secs()
+}
+
+fn now() -> u64 {
+    timestamp().as_secs()
 }
 
 fn read_json(path: &Path) -> Result<Value> {
@@ -133,9 +136,7 @@ fn public_point(point: &mut Value) {
 
 impl CopyPlan {
     fn current_scope(&self, point: &Value) -> bool {
-        point
-            .get("recoveryScope")
-            .is_none_or(|scope| scope == &self.recovery_scope)
+        point["recoveryScope"] == self.recovery_scope
     }
     fn compatible(&self, point: &Value) -> bool {
         let actual = point["consistency"].as_str().unwrap_or("");
@@ -176,10 +177,7 @@ impl CopyPlan {
         let mut row = json!({"state":self.state,"copy":self.copy,"target":self.target,"domain":self.domain,"backend":self.backend,"status":"unavailable","points":[]});
         let observation = self.observe(status);
         if status {
-            let store = observation
-                .as_ref()
-                .ok()
-                .and_then(|o| o["points"][0].get("store"));
+            let store = observation.as_ref().ok().and_then(|o| o.get("store"));
             recovery::add_history(&mut row, self, history, store);
         }
         let Ok(mut observation) = observation else {

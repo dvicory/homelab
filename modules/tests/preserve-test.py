@@ -9,11 +9,13 @@ plan = json.loads(Path(sys.argv[1]).read_text())
 for name in ('scratch', 'receipts'):
     Path(name).mkdir(mode=0o700)
     plan[name] = str(Path(name).resolve())
-for copy in ('primary', 'sibling'):
+for config in plan['states'][0]['copies']:
+    copy = config['copy']
     root = Path('catalog', copy)
     root.mkdir(parents=True)
     (root / 'scenario').write_text('ok')
     (root / 'archive-1').write_bytes(os.urandom(64))
+    (root / 'archive-1.scope').write_text(config['recoveryScope'])
 plan['protectedPaths'].append(str(Path('catalog').resolve()))
 scenario = Path('catalog/primary/scenario')
 
@@ -83,6 +85,10 @@ assert not Path('scratch/busy').exists()
 Path('receipts/busy.json').unlink()
 run('restore', 'production', 'primary', 'archive-1', 'one')
 assert not Path('scratch/one').exists()
+scenario.write_text('unscoped')
+run('rehearse', 'production', 'primary', 'archive-1', 'historic', '--execute')
+scenario.write_text('ok')
+assert run('status', ok=False)['copies'][0]['rehearsal']['lastSuccess'] is None
 run('rehearse', 'production', 'primary', 'archive-1', 'one', '--execute')
 assert run('status')['copies'][0]['rehearsal']['lastSuccess']
 Path('alias').symlink_to('scratch')
@@ -97,15 +103,22 @@ assert failed['status'] == 'failed' and failed['points'][0]['usable'] and health
 scenario.write_text('ok')
 plan['scratch'] = str(Path('scratch').resolve())
 pending = json.loads(Path('receipts/one.json').read_text())
-pending.pop('finishedAt')
+assert 0 <= pending['finishedNanos'] < 1_000_000_000
+pending['finishedNanos'] = 500_000_000
+Path('receipts/one.json').write_text(json.dumps(pending))
+pending['startedAt'] = pending.pop('finishedAt')
+pending.pop('finishedNanos')
 pending['destination'] = plan['scratch'] + '/interrupted'
-pending['startedAt'] = int(time.time())
+pending['startedNanos'] = 600_000_000
 pending['rehearsal'] = False
 Path('receipts/interrupted.json').write_text(json.dumps(pending))
 assert not run('status')['copies'][0]['rehearsal']['due']
 pending['rehearsal'] = True
 Path('receipts/interrupted.json').write_text(json.dumps(pending))
 assert run('status', ok=False)['copies'][0]['rehearsal']['due']
+pending['startedNanos'] = 400_000_000
+Path('receipts/interrupted.json').write_text(json.dumps(pending))
+assert not run('status')['copies'][0]['rehearsal']['due']
 Path('receipts/interrupted.json').unlink()
 primary = plan['states'][0]['copies'][0]
 previous = primary['recoveryScope']
