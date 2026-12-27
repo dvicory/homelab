@@ -23,6 +23,12 @@ if operation == 'points':
         child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])
         (root / 'child').write_text(str(child.pid))
         time.sleep(30)
+    if scenario == 'finishing':
+        # EOF occurs when the wrapper exits. Finish after it, not during startup.
+        finishing = subprocess.Popen(
+            [sys.executable, '-c', 'import sys,time; sys.stdin.read(); time.sleep(.04)'],
+            stdin=subprocess.PIPE, start_new_session=True)
+        (root / 'finishing').write_text(str(finishing.pid))
     if scenario == 'detached':
         detached = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(3)'], start_new_session=True)
         (root / 'detached').write_text(str(detached.pid))

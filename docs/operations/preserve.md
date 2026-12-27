@@ -33,6 +33,8 @@ Rehearsing a historical selection does not prove a new selection. When replacing
 
 Restore without `--execute` checks the selection and local paths only. Use separate private scratch and receipt directories, outside all live sources and retained targets. Use a new child name each time. Native checks repeat on execution. Keep the receipt private. If interrupted, inspect both paths before retrying; a partial receipt grants no authority. Never roll back or force a receive, mount over active state or execute recovered programs. Cleanup only disposable outputs whose ownership you established. Disabling a job does not retire its data or authorize deletion.
 
+Use Linux for native rehearsals. Preserve waits briefly for helpers to finish after a successful operation, then stops remaining helpers and fails the operation. On other platforms it can stop the original process group but cannot supervise helpers that start a separate session.
+
 ## Recover without Preserve
 
 Keep the state-to-target mapping, native configuration, compatible binaries, recovery keys and this procedure available independently of the source and its identity service. Work offline on isolated recovery storage. Confirm the source is unavailable, no production credentials or networks are accessible and the destination is new. Choose by full identity, not `latest`. Compare against independently known contents and metadata. Rehearsing these examples proves neither off-site durability nor protection against a compromised sender.

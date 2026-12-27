@@ -41,6 +41,10 @@ except ProcessLookupError:
     pass
 else:
     raise AssertionError('cancelled backend still running')
+if sys.platform == 'linux':
+    scenario.write_text('finishing')
+    assert run('points', 'production')['copies'][0]['status'] == 'ok'
+    assert not Path('/proc', Path('catalog/primary/finishing').read_text()).exists()
 for case in ('error', 'oversize', 'old', 'malformed', 'duplicate', 'detached', 'timeout'):
     scenario.write_text(case)
     first, second = run('points', 'production', ok=False)['copies']

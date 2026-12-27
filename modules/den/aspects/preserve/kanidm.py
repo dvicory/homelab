@@ -50,7 +50,8 @@ def check(admin, later):
     if person['displayname'] != ['Alice Example']:
         raise SystemExit('unexpected account')
     if members != ['fixture-bob' if later else 'fixture-alice']:
-        raise SystemExit('unexpected membership')
+        print('unexpected membership', file=sys.stderr)
+        raise SystemExit(42)
     if ('fixture-bob' in names) != later:
         raise SystemExit('unexpected account history')
 
