@@ -174,25 +174,13 @@ Manage operator secrets with `agenix edit` and rekey under
 Never put plaintext credentials or recovery output in Git, Nix
 outputs, images, documentation, or logs.
 
-For a single-line credential that must not end in a newline, run this
-in Bash at the repository root, replacing `<source>` with its table
-entry. Input is hidden and kept out of command arguments; the temporary
-editor contains only commands, never the credential:
+For `single-line` inputs, enter one nonempty line. Your editor may
+add a final newline. Spaces are preserved. For `verbatim` inputs,
+every byte counts, including a final newline.
 
-```sh
-(
-  set +x
-  umask 077
-  editor=$(mktemp)
-  trap 'rm -f "$editor"' EXIT
-  cat >"$editor" <<'BASH'
-IFS= read -rsp 'Secret: ' value || exit 1
-printf '\n'
-printf '%s' "$value" > "$1"
-BASH
-  EDITOR="bash $editor" agenix edit ".secrets/hosts/compute-1/<source>.age"
-)
-```
+Argo CD requires a bcrypt hash in `admin.password` and an RFC 3339
+timestamp in `admin.passwordMtime`. If staging rejects any input,
+the previous set of runtime Secrets stays in place.
 
 Track new encrypted sources with `jj file track` before running
 `agenix rekey`, so the Git-backed flake includes their conditional
@@ -200,16 +188,27 @@ declarations. Track any new encrypted host rekeys too, then commit
 the sources and rekeys before following the deployment procedure.
 Do not commit plaintext or invent replacement values for unavailable secrets.
 
-| Kubernetes Secret | Source -> key | Type |
-| --- | --- | --- |
-| `argocd/argocd-secret` | `argocd--argocd-secret--admin.password` → `admin.password`, `argocd--argocd-secret--admin.passwordMtime` → `admin.passwordMtime`, `argocd--argocd-secret--server.secretkey` → `server.secretkey` | `Opaque` |
-| `cert-manager/cloudflare-api-token` | `cert-manager--cloudflare-api-token--api-token` → `api-token` | `Opaque` |
-| `identity/kanidm-provision` | `identity--kanidm-provision--idm-admin-password` → `idm-admin-password` | `Opaque` |
-| `jellyfin/jellyfin-admin` | `jellyfin--jellyfin-admin--password` → `password` | `Opaque` |
-| `media/media-runtime` | `media--media-runtime--PROWLARR_API_KEY` → `PROWLARR_API_KEY`, `media--media-runtime--RADARR_API_KEY` → `RADARR_API_KEY`, `media--media-runtime--SABNZBD_API_KEY` → `SABNZBD_API_KEY`, `media--media-runtime--SEERR_API_KEY` → `SEERR_API_KEY`, `media--media-runtime--SONARR_API_KEY` → `SONARR_API_KEY` | `Opaque` |
-| `monitoring/alertmanager-delivery` | `monitoring--alertmanager-delivery--heartbeat-url` → `heartbeat-url`, `monitoring--alertmanager-delivery--pushover-token` → `pushover-token`, `monitoring--alertmanager-delivery--pushover-user-key` → `pushover-user-key`, `monitoring--alertmanager-delivery--telegram-bot-token` → `telegram-bot-token`, `monitoring--alertmanager-delivery--telegram-chat-id` → `telegram-chat-id` | `Opaque` |
-| `monitoring/grafana-admin` | `monitoring--grafana-admin--admin-password` → `admin-password`, `monitoring--grafana-admin--secret-key` → `secret-key` | `Opaque` |
-| `portal/homarr` | `portal--homarr--SECRET_ENCRYPTION_KEY` → `SECRET_ENCRYPTION_KEY` | `Opaque` |
+| Kubernetes Secret | Source | Key | Input format | Type |
+| --- | --- | --- | --- | --- |
+| `argocd/argocd-secret` | `argocd--argocd-secret--admin.password` | `admin.password` | `single-line` | `Opaque` |
+| `argocd/argocd-secret` | `argocd--argocd-secret--admin.passwordMtime` | `admin.passwordMtime` | `single-line` | `Opaque` |
+| `argocd/argocd-secret` | `argocd--argocd-secret--server.secretkey` | `server.secretkey` | `verbatim` | `Opaque` |
+| `cert-manager/cloudflare-api-token` | `cert-manager--cloudflare-api-token--api-token` | `api-token` | `single-line` | `Opaque` |
+| `identity/kanidm-provision` | `identity--kanidm-provision--idm-admin-password` | `idm-admin-password` | `verbatim` | `Opaque` |
+| `jellyfin/jellyfin-admin` | `jellyfin--jellyfin-admin--password` | `password` | `verbatim` | `Opaque` |
+| `media/media-runtime` | `media--media-runtime--PROWLARR_API_KEY` | `PROWLARR_API_KEY` | `single-line` | `Opaque` |
+| `media/media-runtime` | `media--media-runtime--RADARR_API_KEY` | `RADARR_API_KEY` | `single-line` | `Opaque` |
+| `media/media-runtime` | `media--media-runtime--SABNZBD_API_KEY` | `SABNZBD_API_KEY` | `single-line` | `Opaque` |
+| `media/media-runtime` | `media--media-runtime--SEERR_API_KEY` | `SEERR_API_KEY` | `single-line` | `Opaque` |
+| `media/media-runtime` | `media--media-runtime--SONARR_API_KEY` | `SONARR_API_KEY` | `single-line` | `Opaque` |
+| `monitoring/alertmanager-delivery` | `monitoring--alertmanager-delivery--heartbeat-url` | `heartbeat-url` | `single-line` | `Opaque` |
+| `monitoring/alertmanager-delivery` | `monitoring--alertmanager-delivery--pushover-token` | `pushover-token` | `single-line` | `Opaque` |
+| `monitoring/alertmanager-delivery` | `monitoring--alertmanager-delivery--pushover-user-key` | `pushover-user-key` | `single-line` | `Opaque` |
+| `monitoring/alertmanager-delivery` | `monitoring--alertmanager-delivery--telegram-bot-token` | `telegram-bot-token` | `single-line` | `Opaque` |
+| `monitoring/alertmanager-delivery` | `monitoring--alertmanager-delivery--telegram-chat-id` | `telegram-chat-id` | `single-line` | `Opaque` |
+| `monitoring/grafana-admin` | `monitoring--grafana-admin--admin-password` | `admin-password` | `verbatim` | `Opaque` |
+| `monitoring/grafana-admin` | `monitoring--grafana-admin--secret-key` | `secret-key` | `verbatim` | `Opaque` |
+| `portal/homarr` | `portal--homarr--SECRET_ENCRYPTION_KEY` | `SECRET_ENCRYPTION_KEY` | `verbatim` | `Opaque` |
 
 ## Certificates
 

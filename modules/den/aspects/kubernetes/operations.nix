@@ -41,26 +41,15 @@ let
     in
     "| `${name}` | `${entry.path}` | `${entry.guestPath}` | `${toString entry.uid}:${toString entry.gid}` | `${entry.mode}` | ${access} |"
   ) retainedPaths;
-  secretGroups = lib.groupBy (
-    source:
-    let
-      entry = runtimeSecrets.${source};
-    in
-    "${entry.namespace}/${entry.name}"
-  ) (builtins.attrNames runtimeSecrets);
   runbooks = lib.attrNames (
     lib.filterAttrs (name: type: type == "regular" && lib.hasSuffix ".md" name) (
       builtins.readDir ../../../../docs/operations
     )
   );
   secretRows = lib.mapAttrsToList (
-    target: sources:
-    let
-      refs = map (source: "`${source}` → `${runtimeSecrets.${source}.key}`") sources;
-      entry = runtimeSecrets.${builtins.head sources};
-    in
-    "| `${target}` | ${lib.concatStringsSep ", " refs} | `${entry.type}` |"
-  ) secretGroups;
+    source: entry:
+    "| `${entry.namespace}/${entry.name}` | `${source}` | `${entry.key}` | `${entry.format}` | `${entry.type}` |"
+  ) runtimeSecrets;
 in
 {
   perSystem =
@@ -222,25 +211,13 @@ in
         Never put plaintext credentials or recovery output in Git, Nix
         outputs, images, documentation, or logs.
 
-        For a single-line credential that must not end in a newline, run this
-        in Bash at the repository root, replacing `<source>` with its table
-        entry. Input is hidden and kept out of command arguments; the temporary
-        editor contains only commands, never the credential:
+        For `single-line` inputs, enter one nonempty line. Your editor may
+        add a final newline. Spaces are preserved. For `verbatim` inputs,
+        every byte counts, including a final newline.
 
-        ```sh
-        (
-          set +x
-          umask 077
-          editor=$(mktemp)
-          trap 'rm -f "$editor"' EXIT
-          cat >"$editor" <<'BASH'
-        IFS= read -rsp 'Secret: ' value || exit 1
-        printf '\n'
-        printf '%s' "$value" > "$1"
-        BASH
-          EDITOR="bash $editor" agenix edit ".secrets/hosts/${computeInstance}/<source>.age"
-        )
-        ```
+        Argo CD requires a bcrypt hash in `admin.password` and an RFC 3339
+        timestamp in `admin.passwordMtime`. If staging rejects any input,
+        the previous set of runtime Secrets stays in place.
 
         Track new encrypted sources with `jj file track` before running
         `agenix rekey`, so the Git-backed flake includes their conditional
@@ -248,8 +225,8 @@ in
         the sources and rekeys before following the deployment procedure.
         Do not commit plaintext or invent replacement values for unavailable secrets.
 
-        | Kubernetes Secret | Source -> key | Type |
-        | --- | --- | --- |
+        | Kubernetes Secret | Source | Key | Input format | Type |
+        | --- | --- | --- | --- | --- |
         ${lib.concatStringsSep "\n" secretRows}
 
         ## Certificates
