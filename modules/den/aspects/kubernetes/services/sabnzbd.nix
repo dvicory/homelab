@@ -171,6 +171,7 @@ in
             namespace = app.namespace;
             name = settings.configurationSecret;
             inherit key;
+            format = if key == app.apiSecretKey then "single-line" else "verbatim";
             generator = generators.${key} or null;
           };
         }) (ownSecretKeys ++ providerSecretKeys providers)

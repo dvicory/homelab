@@ -59,6 +59,7 @@ in
         namespace = app.namespace;
         name = cluster.settings.kubernetes.services.media.configurationSecret;
         key = app.apiSecretKey;
+        format = "single-line";
       };
   };
   den.aspects.kubernetes.services.seerr.settings.phase = lib.mkOption {

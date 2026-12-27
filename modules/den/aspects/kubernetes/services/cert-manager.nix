@@ -11,6 +11,7 @@
       namespace = "cert-manager";
       name = "cloudflare-api-token";
       key = "api-token";
+      format = "single-line";
     };
   };
   den.aspects.kubernetes.services.cert-manager.k8s-manifests =
