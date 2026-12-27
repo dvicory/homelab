@@ -25,11 +25,11 @@ cluster access it comes from and do not expose it to other users. Do not
 broaden NetworkPolicy or media-directory modes to fix access. Arr and
 SABnzbd receive media access through their declared group.
 
-SABnzbd's managed download permissions are `2770`: directories retain
-setgid and inherit the shared media group; completed files use `660`.
-Do not replace this with `770`, which breaks group inheritance for later
-downloads. This policy covers fresh downloads; it does not repair existing
-content with incorrect ownership or permissions.
+SABnzbd runs with its own user and `media` as its primary group.
+Keep download directories at `2770` and completed files at `660`.
+An archive can clear group inheritance inside a subfolder before
+writing a file. The primary group keeps the file accessible even then.
+This does not repair existing downloads or library files.
 
 ## A request is missing from Jellyfin
 
