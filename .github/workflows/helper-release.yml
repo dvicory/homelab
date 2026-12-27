@@ -69,7 +69,7 @@ jobs:
           path: source
           persist-credentials: false
       - name: Install Nix with sandboxed producer builds
-        uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+        uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
         with:
           extra_nix_config: sandbox = true
       - name: Configure shared public caches
@@ -133,7 +133,7 @@ jobs:
           path: ${{ runner.temp }}/candidate
           merge-multiple: true
       - name: Install Nix for trusted tools only
-        uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+        uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
       - name: Configure shared public caches
         run: *shared-public-caches
       - name: Publish fixed packages from verified data, never producer scripts
@@ -183,7 +183,7 @@ jobs:
           path: ${{ runner.temp }}/candidate
           merge-multiple: true
       - name: Install Nix
-        uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+        uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
       - name: Configure shared public caches
         run: *shared-public-caches
       - name: Verify public digest retrieval and exact native producer identity
