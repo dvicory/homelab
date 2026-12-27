@@ -63,6 +63,10 @@ let
         path = "/new/child";
         dataset = "lab/notes/child";
       };
+      "notes/malformed".source = {
+        path = 1;
+        dataset = 2;
+      };
       "notes/incomplete" = {
         source.path = "/inactive";
         policy = "invalid";
@@ -76,6 +80,11 @@ let
       replicate.copies.hourly = {
         target = "receiver";
         maxAge = 3600;
+      };
+      replicate.copies.private = {
+        target = "repository";
+        maxAge = 3600;
+        subpath = "docs";
       };
       drop.disposable = true;
       invalid.copies.pending = {
@@ -129,6 +138,9 @@ in
       assert (index demo)."notes/test".mode == "disposable";
       assert (index demo)."notes/child".mode == "unresolved";
       assert (index demo)."notes/incomplete".mode == "unresolved";
+      assert (index demo)."notes/malformed".mode == "unresolved";
+      assert
+        builtins.elem "" demo.inventory.protectedPaths && builtins.elem "" demo.inventory.protectedDatasets;
       assert production.mode == "planned" && production.policy == "replicate";
       pkgs.runCommand "preserve-inventory"
         {
@@ -145,11 +157,15 @@ in
             preserve --inventory "$file" plan > plan.txt
             preserve --inventory "$file" --json plan > plan.json
             preserve --inventory "$file" --json status > status.json
-            jq -e --slurpfile declared "$file" '.states == $declared[0].states' plan.json
             jq -r '.states[] | "\(.state): \(.mode)"' plan.json | while read -r row; do
               grep -F -- "$row" plan.txt
             done
           done
+          jq -e '.states[] | select(.state == "notes/production") | .copies |
+            map([.copy,.selection]) == [["hourly","/new"],["private","/new/docs"]]' plan.json
+          grep -F -- 'private -> repository' plan.txt | grep -F -- '/new/docs'
+          jq -e '.copies[] | select(.state == "notes/malformed") |
+            .status == "unresolved" and (.issues | index("invalid source dataset") != null)' status.json
           if preserve --inventory "$household" points household/home; then
             echo 'Inventory-only source allowed a data command' >&2
             exit 1

@@ -123,6 +123,11 @@ run('verify', 'two', ok=False)
 attempt('three')
 plan['protectedPaths'].pop()
 boundaries = plan['protectedPaths']
+for key in ('protectedPaths', 'protectedDatasets'):
+    plan[key].append('')
+    attempt('unknown-boundary')
+    assert not Path('receipts/unknown-boundary.json').exists()
+    plan[key].pop()
 plan['protectedPaths'] = []
 attempt('unfenced')
 assert not Path('receipts/unfenced.json').exists()

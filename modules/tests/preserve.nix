@@ -19,7 +19,6 @@ let
           target = "vault";
           maxAge = 300;
           timeout = 1;
-          rehearseAfter = 3600;
         };
         sibling = {
           target = "repository";
@@ -79,6 +78,7 @@ let
     })
     (lib.recursiveUpdate example { policies.daily.disposable = true; })
     (lib.recursiveUpdate example { policies.daily.copies.sibling.target = "absent"; })
+    (lib.recursiveUpdate example { policies.daily.copies.sibling.rehearseAfter = 3600; })
     (lib.recursiveUpdate example { policies.daily.copies.sibling.source.path = "/override"; })
   ];
 in
@@ -91,7 +91,7 @@ in
         builtins.readFile ./preserve-example.py
       );
       plan = compile (
-        example
+        (lib.recursiveUpdate example { policies.daily.copies.primary.rehearseAfter = 3600; })
         // {
           operations =
             job:
