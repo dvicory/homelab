@@ -54,7 +54,12 @@
             let
               subpath = src.subpath or settings.subpath or null;
             in
-            if validRelative subpath then "${src.path}/${subpath}" else src.path;
+            if !validPath (src.path or null) then
+              null
+            else if validRelative subpath then
+              "${src.path}/${subpath}"
+            else
+              src.path;
           conflicts =
             settings:
             lib.filter (
@@ -188,10 +193,23 @@
                 ++ lib.optional (
                   (source.requiredChildren or [ ]) != [ ]
                 ) "required children need separate explicit coverage";
+              ready = enabled && problems == [ ] && errors == [ ];
+              bindings = if ready then operations job else { };
+              missingRehearsal =
+                ready
+                && rehearseAfter > 0
+                && !(
+                  bindings ? points
+                  && bindings ? restore
+                  && bindings ? verify
+                  && (consistency != "application" || bindings ? rehearse)
+                );
             in
             {
               inherit job;
-              issues = map (reason: "copy ${copy}: ${reason}") errors;
+              issues =
+                map (reason: "copy ${copy}: ${reason}") errors
+                ++ lib.optional missingRehearsal "copy ${copy}: required rehearsal operations missing";
               public = {
                 inherit
                   copy
@@ -205,7 +223,8 @@
                 timeout = publicDeadline timeout;
                 rehearseAfter = publicDeadline rehearseAfter;
                 inherit (job) recoveryScope;
-                operations = if enabled && errors == [ ] then operations job else { };
+                selection = scope source settings;
+                operations = bindings;
               };
             };
           compiled = lib.mapAttrsToList forCopy copies;
@@ -250,9 +269,17 @@
         version = 1;
         inherit scratch receipts;
         states = map (entry: entry.public) entries;
-        protectedPaths = lib.unique (protectedPaths ++ map (entry: entry.path or "") boundaries);
+        # An unknown boundary blocks recovery, but must not break inspection
+        # of unrelated copies. The operator rejects the empty sentinel.
+        protectedPaths = lib.unique (
+          map (path: if validPath path then path else "") (
+            protectedPaths ++ map (entry: entry.path or "") boundaries
+          )
+        );
         protectedDatasets = lib.unique (
-          protectedDatasets ++ lib.concatMap (entry: lib.optional (entry ? dataset) entry.dataset) boundaries
+          map (ds: if validRelative ds then ds else "") (
+            protectedDatasets ++ lib.concatMap (entry: lib.optional (entry ? dataset) entry.dataset) boundaries
+          )
         );
       };
     in

@@ -235,8 +235,12 @@ fn print(value: &Value, json_output: bool) {
             }
             for copy in state["copies"].as_array().unwrap() {
                 println!(
-                    "  {} -> {} ({}, domain {})",
-                    copy["copy"], copy["target"], copy["backend"], copy["domain"]
+                    "  {} -> {} ({}, domain {}), source {}",
+                    copy["copy"].as_str().unwrap(),
+                    copy["target"].as_str().unwrap(),
+                    copy["backend"],
+                    copy["domain"],
+                    copy["selection"].as_str().unwrap_or("unknown")
                 );
             }
         }
