@@ -32,3 +32,11 @@ ssh
 # JavaScript package installs
 node_modules/
 __pycache__/
+
+# OpenTofu: track configuration and provider checksums, not plans or state.
+/opentofu/github/*
+!/opentofu/github/*.tf
+!/opentofu/github/*.sh
+!/opentofu/github/.terraform.lock.hcl
+/opentofu/github/override.tf
+/opentofu/github/*_override.tf

@@ -334,8 +334,78 @@ evaluates them itself if the graph cannot be prepared, and builds misses.
 
 The final gate runs without Nix. A separate [release check](.github/release/verify_source.py)
 authorizes helper publication only for the exact trusted main run.
-Maintainers must require the final `Required CI` status in branch
-protection; repository source alone cannot configure that protection.
+
+## Check GitHub settings
+
+[OpenTofu](opentofu/github/) compares repository protections with GitHub.
+Merging does not change settings. Use reviewed source on a trusted
+workstation. Never give PR jobs a vault session or an admin token.
+
+Use two private R2 Standard buckets, separate from the public Nix cache.
+Leave `homelab-tofu-state` writable so OpenTofu can release its lock.
+Lock `homelab-tofu-backups` for 90 days and expire snapshots after 91.
+Confirm privacy and both retention rules in the R2 dashboard.
+
+Create these Bitwarden Secure Notes using the short titles:
+
+- `Homelab/Cloudflare R2` → `OpenTofu`: `CLOUDFLARE_ACCOUNT_ID`,
+  `AWS_ENDPOINT_URL_S3` (the account’s standard endpoint) and hidden
+  `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` fields. Scope Object
+  Read & Write to these two buckets only.
+- `Homelab/OpenTofu` → `GitHub State Encryption`: a hidden `passphrase`
+  field containing 32 random bytes encoded as hex. Keep a recovery
+  copy outside Cloudflare and the workstation. Never replace the key
+  to fix a decryption error.
+
+Use a shell without startup scripts so it keeps the pinned CLI versions:
+
+```sh
+nix shell --inputs-from path:. nixpkgs#bitwarden-cli nixpkgs#opentofu nixpkgs#awscli2 nixpkgs#jq \
+  --command bash --noprofile --norc
+cd opentofu/github
+bash bw.sh check-r2
+```
+
+The helper syncs and unlocks Bitwarden, then locks it before running
+clients. Only a signed-out CLI needs a new login. The rehearsal checks
+lock contention and restores a disposable object under `probe/`.
+It retains one encrypted backup and needs no GitHub access.
+
+Before adoption, verify in GitHub that `main` requires `Required CI`.
+Keep that protection until you verify its replacement blocks a merge
+without a passing check. A disabled ruleset does not enforce anything.
+
+Scope `GITHUB_TOKEN` to this repository. Use **Administration: read**
+for the first plan. Once the lockfile policy is in state, GitHub
+requires **Administration: write** even to read it. Get approval
+before using a short-lived write token to refresh the plan locally.
+That approval does not authorize applying it. Do not skip refresh.
+
+Choose an unused filename in the default workspace and run
+`bash bw.sh plan -detailed-exitcode -out=github.plan`.
+If `plan` exits 0, nothing needs changing. On 1, stop; do not reuse an
+older plan. On 2, review the encrypted file with `bash bw.sh show github.plan`.
+
+Expect two imports and two **disabled** controls on first adoption.
+Stop on updates, deletions or an existing control. Reconcile the
+current Actions allowlist, including Pages, before importing. Leave
+the pull-request ruleset unmanaged: the provider omits a review rule.
+
+Apply only an approved saved plan with `bash bw.sh apply github.plan`
+using **Administration: write**.
+Run `bash bw.sh snapshot` before and after each state change (after
+only for first import). Stop on backup failure. Keep an encrypted copy
+outside the account. `bash snapshot.sh` needs only the three AWS fields.
+Review a fresh plan after every change. Enable the controls separately:
+bring PR branches up to date before requiring `Required CI`, and
+verify lock coverage on every active ref before enforcing lockfiles.
+
+To recover, stop writers and preserve the current object. Download
+the selected backup privately. Inspect `bash bw.sh show /path/to/backup.tfstate`
+with the original key and compare the resources to the last known good
+state. This reads the file, not R2. Restore the encrypted bytes to
+`homelab-tofu-state/github/terraform.tfstate` only with approval.
+Discard old plans and check a fresh plan before resuming.
 
 ## Update workflow dependencies
 
