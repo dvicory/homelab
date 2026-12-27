@@ -161,7 +161,8 @@ in
                     f"{cli} verify bytes",
                 )
                 assert "unexpected membership" in machine.fail("${kanidm.verify} /restore/bytes 2>&1")
-                machine.fail(f"{cli} rehearse ${state} daily {second['id']} changed --execute")
+                failure = machine.fail(f"{cli} rehearse ${state} daily {second['id']} changed --execute 2>&1")
+                assert json.loads(failure) == {"error": "verification failed"}, failure
                 evidence = json.loads(machine.succeed("cat /receipts/changed.json"))
                 assert evidence["dataVerified"] and not evidence["applicationVerified"] and not evidence["success"]
                 machine.succeed(f"{cli} verify changed")

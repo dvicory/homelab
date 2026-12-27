@@ -26,7 +26,10 @@ pub fn handle_cancellation() {
 // The CLI runs one wrapper at a time. On Linux its orphaned grandchildren
 // belong to this thread even if they detached from the original process group.
 #[cfg(target_os = "linux")]
-fn reap_helpers(deadline: Instant) -> Result<()> {
+fn reap_helpers(grace_until: Instant, deadline: Instant) -> Result<()> {
+    // A container monitor can finish after its wrapper. Let it exit on its
+    // own, reserving the last 100 ms for killing and reaping real leaks.
+    let grace = grace_until.min(deadline - Duration::from_millis(100));
     let mut leaked = false;
     loop {
         let children = std::fs::read_to_string("/proc/thread-self/children")
@@ -40,6 +43,7 @@ fn reap_helpers(deadline: Instant) -> Result<()> {
             let pid: libc::pid_t = child.parse().map_err(|_| "invalid child id")?;
             unsafe {
                 match libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG) {
+                    0 if Instant::now() < grace && !CANCELLED.load(Ordering::Relaxed) => continue,
                     0 => {
                         leaked = true;
                         if libc::kill(pid, libc::SIGKILL) != 0 {
@@ -109,22 +113,25 @@ pub fn invoke(
             .read_to_end(&mut buf)
             .map(|_| buf)
     });
-    let start = Instant::now();
+    let expires = Instant::now() + Duration::from_secs(copy.timeout);
     let outcome = loop {
         if CANCELLED.load(Ordering::Relaxed) {
             break Err("operation cancelled");
         }
         match child.inner().try_wait() {
             Ok(Some(status)) if status.success() => break Ok(()),
-            Ok(None) if start.elapsed() < Duration::from_secs(copy.timeout) => {
+            Ok(None) if Instant::now() < expires => {
                 thread::sleep(Duration::from_millis(15));
             }
             Ok(None) => break Err("operation timed out"),
             _ => break Err("operation failed"),
         }
     };
-    // Close inherited pipes held by helpers even if the leader already exited.
-    let _ = child.kill();
+    // Linux adopts surviving helpers when the wrapper exits. Elsewhere only
+    // the original process group can be stopped, not detached sessions.
+    if outcome.is_err() || !cfg!(target_os = "linux") {
+        let _ = child.kill();
+    }
     let deadline = Instant::now() + Duration::from_millis(250);
     while child
         .inner()
@@ -138,11 +145,26 @@ pub fn invoke(
         thread::sleep(Duration::from_millis(5));
     }
     #[cfg(target_os = "linux")]
-    reap_helpers(deadline)?;
+    let cleanup = reap_helpers(
+        if outcome.is_ok() {
+            expires
+        } else {
+            Instant::now()
+        },
+        deadline,
+    );
     outcome?;
-    while !input.is_finished() || !output.is_finished() {
-        if start.elapsed() >= Duration::from_secs(copy.timeout) {
+    if CANCELLED.load(Ordering::Relaxed) {
+        return Err("operation cancelled");
+    }
+    #[cfg(target_os = "linux")]
+    cleanup?;
+    loop {
+        if Instant::now() >= expires {
             return Err("operation pipes timed out");
+        }
+        if input.is_finished() && output.is_finished() {
+            break;
         }
         thread::sleep(Duration::from_millis(5));
     }

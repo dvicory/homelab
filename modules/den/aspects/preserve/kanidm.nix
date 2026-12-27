@@ -85,8 +85,14 @@ in
       rehearse = pkgs.writeShellScript "rehearse-kanidm" ''
         set -euo pipefail
         dest=$(${pkgs.jq}/bin/jq -er 'select(.point.producerVersion == "${version}") | .destination | strings')
-        ${verify} "$dest" >/dev/null
-        echo '{"version":1,"verified":true}'
+        # Only the probe's explicit membership mismatch is negative evidence.
+        # Container startup, restore and teardown errors are operation failures.
+        if ${verify} "$dest" >/dev/null; then
+          echo '{"version":1,"verified":true}'
+        else
+          test "$?" = 42
+          echo '{"version":1,"verified":false}'
+        fi
       '';
       exportPath = job: "${job.source.path}/${job.copy}";
       bind =
