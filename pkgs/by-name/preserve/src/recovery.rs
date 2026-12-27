@@ -199,7 +199,9 @@ pub fn restore(
         .map_err(|_| "cannot reserve new receipt")?;
     // Publish ownership before mutation. If interrupted, only this copy's
     // rehearsal is unproven; the other copies keep their evidence.
-    record["startedAt"] = json!(now());
+    let started = crate::timestamp();
+    record["startedAt"] = json!(started.as_secs());
+    record["startedNanos"] = json!(started.subsec_nanos());
     save(file, &record)?;
     let result = (|| {
         let (current, current_path) = locations(inv, name)?;
@@ -224,7 +226,9 @@ pub fn restore(
         }
         Ok(())
     })();
-    record["finishedAt"] = json!(now());
+    let finished = crate::timestamp();
+    record["finishedAt"] = json!(finished.as_secs());
+    record["finishedNanos"] = json!(finished.subsec_nanos());
     record["success"] = json!(result.is_ok());
     let temp = path.with_extension("finishing");
     let file = OpenOptions::new()
@@ -309,7 +313,9 @@ pub fn add_history(row: &mut Value, copy: &CopyPlan, history: &[Value], store: O
         {
             continue;
         }
-        let time = record["finishedAt"].as_u64();
+        let time = record["finishedAt"]
+            .as_u64()
+            .map(|t| (t, record["finishedNanos"].as_u64().unwrap_or(0)));
         if time.is_some()
             && record["success"] == true
             && record["verified"] == true
@@ -318,10 +324,18 @@ pub fn add_history(row: &mut Value, copy: &CopyPlan, history: &[Value], store: O
         {
             last_success = last_success.max(time);
         } else {
-            last_failure = last_failure.max(time.or_else(|| record["startedAt"].as_u64()));
+            last_failure = last_failure.max(time.or_else(|| {
+                record["startedAt"]
+                    .as_u64()
+                    .map(|t| (t, record["startedNanos"].as_u64().unwrap_or(0)))
+            }));
         }
     }
-    let due = last_failure.is_some() && last_failure >= last_success
+    // Compare precise events before projecting back to operator-facing seconds.
+    let failure_outstanding = last_failure.is_some() && last_failure >= last_success;
+    let last_failure = last_failure.map(|t| t.0);
+    let last_success = last_success.map(|t| t.0);
+    let due = failure_outstanding
         || (copy.rehearse_after > 0
             && last_success
                 .and_then(|t| now().checked_sub(t))

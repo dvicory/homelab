@@ -273,7 +273,12 @@
             if job.backend == "restic" || isLocal job then source else "${job.destination.dataset}/${source}";
           settings = pkgs.writeText "zfs-job.json" (
             builtins.toJSON {
-              inherit (job) state target copy;
+              inherit (job)
+                state
+                target
+                copy
+                recoveryScope
+                ;
               inherit (job.source) path;
               inherit
                 dataset
@@ -294,7 +299,7 @@
               ''
             );
         in
-        if job.backend == "restic" then
+        if input.backend == "restic" then
           (restic.operations (shared job)) // { backup = op "backup"; }
         else
           lib.genAttrs [ "points" "status" "backup" "restore" "verify" ] op;

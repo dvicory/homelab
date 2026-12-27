@@ -38,7 +38,11 @@ def mount(fs, path):
     properties(fs, mountpoint=str(path), mounted='yes', sharenfs='off', sharesmb='off')
 
 
-def points():
+def store_id():
+    return output('zfs', 'get', '-Hp', '-o', 'value', 'guid', dataset)
+
+
+def points(store):
     # A missing pool, failed list, or unusable receiver is not an empty catalog.
     if dataset == source:
         mount(source, Path(config['path']))
@@ -47,19 +51,20 @@ def points():
                    sharenfs='off', sharesmb='off', readonly='on')
     # Only committed snapshots have a GUID here. An interrupted incremental
     # receive may leave a resume token, but older snapshots remain usable.
-    store = output('zfs', 'get', '-Hp', '-o', 'value', 'guid', dataset)
     rows = output('zfs', 'list', '-Hpd', '1', '-t', 'snapshot', '-o', 'name,guid,creation', dataset)
     for row in rows.splitlines():
         name, guid, created = row.split('\t')
         if re.fullmatch(re.escape(f'{dataset}@{prefix}') + '[0-9a-f]{32}', name):
+            # The owner accepts only this exact, non-recursive dataset.
             yield name, dict(id=guid, guid=guid, store=store, capturedAt=int(created), completedAt=None,
+                             recoveryScope=config['recoveryScope'],
                              consistency='filesystem', scope=f'{source} (no child datasets)',
                              fidelity=['bytes', 'uid', 'gid', 'mode', 'links', 'posix-acl', 'xattr', 'sparse'],
                              complete=True)
 
 
 def recover():
-    [(snapshot, point)] = [item for item in points() if item[1]['id'] == request['point']['id']]
+    [(snapshot, point)] = [item for item in points(store_id()) if item[1]['id'] == request['point']['id']]
     require(point == request['point'])
     dest = Path(request['destination'])
     require(dest.parent == scratch and re.fullmatch('[a-zA-Z0-9][a-zA-Z0-9_.-]*', dest.name))
@@ -103,7 +108,8 @@ def recover():
 require(request['version'] == 1 and request['operation'] == operation)
 require(all(request[key] == config[key] for key in ('state', 'target', 'copy')))
 if operation in ('points', 'status'):
-    reply = dict(points=[point for _, point in points()])
+    store = store_id()
+    reply = dict(store=store, points=[point for _, point in points(store)])
     if operation == 'status':
         if dataset == source:
             reply['failed'] = output('systemctl', 'show', '--property=ExecMainStatus',

@@ -176,7 +176,10 @@ in
             assert last_success() is None  # Historical recovery did not exercise /moved.
             machine.succeed(cli + f"rehearse private/files repository {second} current --execute")
             assert last_success()
-            machine.succeed("mv /repository /saved", native + "init", cli + "backup private/files repository")
+            machine.succeed("mv /repository /saved", native + "init")
+            empty = json.loads(machine.fail(cli + "status"))["copies"][0]
+            assert empty["status"] == "empty" and empty["rehearsal"]["lastSuccess"] is None
+            machine.succeed(cli + "backup private/files repository")
             assert last_success() is None  # Same path, new repository.
             machine.succeed("mv /repository /replacement", "mv /saved /repository")
             check_tree(machine, "/restore/one")

@@ -14,10 +14,8 @@ def require(condition):
         raise ValueError("invalid Restic evidence or destination")
 
 
-def catalog(restic, job):
+def catalog(restic, job, store):
     required = [*job["tags"], "complete"]
-    store = json.loads(subprocess.check_output([*restic, "cat", "config"]))["id"]
-    require(re.fullmatch(r"[a-f0-9]{64}", store))
     data = subprocess.check_output([*restic, "snapshots", "--json", "--tag", ",".join(required)])
     for snapshot in json.loads(data):
         tags = snapshot["tags"]
@@ -128,9 +126,11 @@ def run(job, operation, request):
         subprocess.run([job["systemctl"], "start", job["service"]], check=True)
         return {}
     restic = [job["restic"], "--no-cache", "--no-lock", "-r", job["repository"], "-p", job["passwordFile"]]
-    points = list(catalog(restic, job))
+    store = json.loads(subprocess.check_output([*restic, "cat", "config"]))["id"]
+    require(re.fullmatch(r"[a-f0-9]{64}", store))
+    points = list(catalog(restic, job, store))
     if operation in ("points", "status"):
-        report = {"points": points}
+        report = {"store": store, "points": points}
         if operation == "status":
             result = subprocess.check_output([job["systemctl"], "show", "--property=Result", "--value", job["service"]])
             report["failed"] = result.strip() != b"success"
