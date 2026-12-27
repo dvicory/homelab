@@ -14,3 +14,5 @@ updates:
     directory: /pkgs/by-name/compute-runtime
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
