@@ -15,12 +15,25 @@ let
         namespace = mkOption { type = types.strMatching "[a-z0-9]([-a-z0-9]*[a-z0-9])?"; };
         name = mkOption { type = types.strMatching "[a-z0-9]([-a-z0-9.]*[a-z0-9])?"; };
         key = mkOption { type = types.strMatching "[a-zA-Z0-9._-]+"; };
+        format = mkOption {
+          type = types.enum [
+            "verbatim"
+            "single-line"
+          ];
+          default = "verbatim";
+          description = "Preserve the input bytes or accept one nonempty line with an optional LF or CRLF ending.";
+        };
         type = mkOption {
           type = types.enum [
             "Opaque"
             "kubernetes.io/tls"
           ];
           default = "Opaque";
+        };
+        validator = mkOption {
+          type = types.nullOr (types.functionTo types.package);
+          default = null;
+          description = "Optional service check built with pkgs. It receives the staged file path and must exit zero to allow publication.";
         };
         generator = mkOption {
           type = types.nullOr (types.either types.str (types.functionTo types.str));
@@ -87,47 +100,38 @@ in
         secretAge = name: inputs.self + "/.secrets/hosts/${cfg.instance}/${name}.age";
         generatorOf = name: cfg.runtimeSecrets.${name}.generator;
         delivered = name: builtins.pathExists (secretAge name) || generatorOf name != null;
-        argoValidation = lib.concatMapStringsSep "\n" (
-          name:
-          let
-            entry = cfg.runtimeSecrets.${name};
-          in
-          if entry.namespace != "argocd" || entry.name != "argocd-secret" then
-            ""
-          else if entry.key == "admin.password" then
-            ''
-              value="$(${pkgs.coreutils}/bin/cat "$sourceSnapshot/${name}")"
-              if [ "$(${pkgs.coreutils}/bin/wc -c < "$sourceSnapshot/${name}")" -ne "''${#value}" ] ||
-                [ "$(printf '%s' "$value" | ${pkgs.coreutils}/bin/wc -l)" -ne 0 ] ||
-                ! printf '%s' "$value" | ${pkgs.gnugrep}/bin/grep -Eq '^\$2[aby]\$(0[4-9]|[12][0-9]|3[01])\$[./A-Za-z0-9]{53}$'; then
-                echo "Argo admin.password is not exactly one bcrypt hash; refusing publication." >&2
+        prepareRuntimeSecret = pkgs.writeShellScript "prepare-runtime-secret" ''
+          set -eu
+          export LC_ALL=C
+          file=$2
+          umask 077
+          case "$3" in
+            single-line)
+              # GNU awk's RT distinguishes CRLF from a bare trailing CR.
+              if ! ${pkgs.gawk}/bin/awk '
+                NR == 1 {
+                  if (RT == "\n") sub(/\r$/, "")
+                  value = $0
+                }
+                END {
+                  if (NR != 1 || value == "" || value ~ /[\r\0]/) exit 1
+                  printf "%s", value
+                }
+              ' "$1" > "$file"; then
+                echo "Expected one nonempty line for ''${1##*/}; refusing publication." >&2
                 exit 1
               fi
-            ''
-          else if entry.key == "admin.passwordMtime" then
-            ''
-              value="$(${pkgs.coreutils}/bin/cat "$sourceSnapshot/${name}")"
-              if [ "$(${pkgs.coreutils}/bin/wc -c < "$sourceSnapshot/${name}")" -ne "''${#value}" ] ||
-                [ "$(printf '%s' "$value" | ${pkgs.coreutils}/bin/wc -l)" -ne 0 ] ||
-                ! printf '%s' "$value" | ${pkgs.gnugrep}/bin/grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(Z|[+-][0-9]{2}:[0-9]{2})$' ||
-                ! ${pkgs.coreutils}/bin/date -u -d "$value" +%s >/dev/null 2>&1; then
-                echo "Argo admin.passwordMtime is not exactly one RFC3339 timestamp; refusing publication." >&2
-                exit 1
-              fi
-            ''
-          else if entry.key == "server.secretkey" then
-            ''
-              value="$(${pkgs.coreutils}/bin/cat "$sourceSnapshot/${name}")"
-              if [ "$(${pkgs.coreutils}/bin/wc -c < "$sourceSnapshot/${name}")" -ne "''${#value}" ] ||
-                [ "$(printf '%s' "$value" | ${pkgs.coreutils}/bin/wc -l)" -ne 0 ] ||
-                ! printf '%s' "$value" | ${pkgs.gnugrep}/bin/grep -Eq '^[A-Za-z0-9+/=_-]{32,}$'; then
-                echo "Argo server.secretkey is not exactly one sufficiently long key; refusing publication." >&2
-                exit 1
-              fi
-            ''
-          else
-            ""
-        ) secretNames;
+              ;;
+            verbatim) ${pkgs.coreutils}/bin/install -m 0600 -- "$1" "$file" ;;
+            *) exit 1 ;;
+          esac
+          test -s "$file"
+          ${pkgs.coreutils}/bin/chmod 0400 -- "$file"
+          if [ "$#" -eq 4 ] && ! "$4" "$file" >/dev/null 2>&1; then
+            echo "Invalid ''${1##*/}; refusing publication." >&2
+            exit 1
+          fi
+        '';
         stageRuntimeSecrets = pkgs.writeShellScript "stage-kubernetes-runtime-secrets" ''
           set -eu
           exec 8>/run/lock/compute-${cfg.project}-${cfg.instance}-secrets.lock
@@ -154,12 +158,19 @@ in
           ${lib.optionalString (secretNames != [ ]) ''
             agenixRoot="$(readlink -e /run/agenix)"
             test -d "$agenixRoot"
-            ${lib.concatMapStringsSep "\n" (name: ''
-              install -m 0400 "$agenixRoot/${name}" "$sourceSnapshot/${name}"
-              test -s "$sourceSnapshot/${name}"
-            '') secretNames}
+            ${lib.concatMapStringsSep "\n" (
+              name:
+              let
+                entry = cfg.runtimeSecrets.${name};
+              in
+              ''
+                ${prepareRuntimeSecret} "$agenixRoot/${name}" "$sourceSnapshot/${name}" \
+                  ${lib.escapeShellArgs (
+                    [ entry.format ] ++ lib.optional (entry.validator != null) (entry.validator pkgs)
+                  )}
+              ''
+            ) secretNames}
           ''}
-          ${argoValidation}
           {
             :
             ${lib.concatStringsSep "\n" (
@@ -217,6 +228,8 @@ in
       assert lib.assertMsg (invalidSourceNames == [ ])
         "Runtime Secret source names must be basename-only identifiers: ${lib.concatStringsSep ", " invalidSourceNames}";
       {
+        system.build.prepare-runtime-secret = prepareRuntimeSecret;
+
         secretRequests = lib.genAttrs (lib.filter delivered secretNames) (
           name:
           {
