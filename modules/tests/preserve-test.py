@@ -47,13 +47,18 @@ if sys.platform == 'linux':
     scenario.write_text('finishing')
     assert run('points', 'production')['copies'][0]['status'] == 'ok'
     assert not Path('/proc', Path('catalog/primary/finishing').read_text()).exists()
+# Only the two deliberately sleeping backends need a one-second deadline.
+primary = plan['states'][0]['copies'][0]
+normal_timeout = primary['timeout']
 for case in ('error', 'oversize', 'old', 'malformed', 'duplicate', 'detached', 'timeout'):
+    primary['timeout'] = 1 if case in ('detached', 'timeout') else normal_timeout
     scenario.write_text(case)
     first, second = run('points', 'production', ok=False)['copies']
     assert first['status'] == 'unavailable' and second['points'][0]['usable']
     assert first['domain'] == second['domain']
     if case == 'detached' and sys.platform == 'linux':
         assert not Path('/proc', Path('catalog/primary/detached').read_text()).exists()
+primary['timeout'] = normal_timeout
 pid = int(Path('catalog/primary/child').read_text())
 for _ in range(100):
     try:
@@ -65,7 +70,8 @@ else:
     raise AssertionError('backend child survived timeout')
 for case, status in [('stale', 'stale'), ('future', 'unknown'), ('empty', 'empty')]:
     scenario.write_text(case)
-    assert run('status', ok=False)['copies'][0]['status'] == status
+    observed = run('status', ok=False)['copies'][0]['status']
+    assert observed == status, (case, observed)
 scenario.write_text('partial')
 attempt('incomplete')
 scenario.write_text('race')
@@ -120,7 +126,6 @@ pending['startedNanos'] = 400_000_000
 Path('receipts/interrupted.json').write_text(json.dumps(pending))
 assert not run('status')['copies'][0]['rehearsal']['due']
 Path('receipts/interrupted.json').unlink()
-primary = plan['states'][0]['copies'][0]
 previous = primary['recoveryScope']
 primary['recoveryScope'] = 'replacement'
 assert run('status', ok=False)['copies'][0]['rehearsal']['lastSuccess'] is None

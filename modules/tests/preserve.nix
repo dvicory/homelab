@@ -18,7 +18,6 @@ let
         primary = {
           target = "vault";
           maxAge = 300;
-          timeout = 1;
         };
         sibling = {
           target = "repository";
