@@ -731,7 +731,7 @@ def main():
         security = {**pods[app].get("securityContext", {}), **container.get("securityContext", {})}
         identities[app] = (int(security.get("runAsUser", declared.get("PUID", 0))), int(security.get("runAsGroup", declared.get("PGID", 0))), security.get("supplementalGroups", []))
     media_gid, = identities["radarr"][2]
-    for app in ("sonarr", "sonarr-4k", "sabnzbd"):
+    for app in ("sonarr", "sonarr-4k"):
         require(identities[app][2] == [media_gid], "shared media group declarations differ")
     policy_source = json.loads((ROOT / "assets/media-policy/source.json").read_text())
     required_formats = json.loads((ROOT / "assets/media-policy/required-formats.json").read_text())
@@ -959,6 +959,8 @@ for name in ['seerr-drift-inputs', 'seerr-failure-secrets']:
             sab_query = "/api?" + urlencode({"mode": "get_config", "output": "json", "apikey": runtime["SABNZBD_API_KEY"]})
             ready(request, ports["sabnzbd"], "/api?" + urlencode({"mode": "version", "output": "json", "apikey": runtime["SABNZBD_API_KEY"]}))
             daemon_identity(docker, containers["sabnzbd"], "SABnzbd.py", identities["sabnzbd"])
+            require(docker("exec", containers["sabnzbd"], "stat", "-c", "%a", "/config", "/config/sabnzbd.ini").splitlines()
+                    == ["700", "600"], "SAB settings must stay private to the downloader")
             sab_config = request(ports["sabnzbd"], sab_query)["config"]
             require(sab_config["misc"]["download_dir"] == "/data/downloads/usenet/incomplete" and sab_config["misc"]["complete_dir"] == "/data/downloads/usenet/complete", "SAB native data paths differ")
             completed_downloads = {}
@@ -968,7 +970,7 @@ for name in ['seerr-drift-inputs', 'seerr-failure-secrets']:
                 require(actual_dir == category, f"SAB category {category!r}: native directory {actual_dir!r}, expected {category!r}")
                 # Exercise SAB's real directory/post-processing code as its daemon user.
                 downloaded = docker("exec", containers["sabnzbd"], "/command/s6-setuidgid", "abc", "/lsiopy/bin/python", "-c", '''
-import os, sys
+import subprocess, sys, tempfile
 from pathlib import Path
 sys.path.insert(0, '/app/sabnzbd')
 import sabnzbd.cfg
@@ -976,10 +978,17 @@ from sabnzbd.filesystem import create_all_dirs, set_permissions
 sabnzbd.cfg.permissions.set(sys.argv[1])
 release = Path(sys.argv[2]) / sys.argv[3] / 'shared-permission-fixture'
 assert create_all_dirs(str(release), apply_permissions=True)
-video = release / 'fixture.mkv'
-video.write_bytes(b'shared download payload')
+# Include a directory entry without setgid, not just a file with a nested path.
+with tempfile.TemporaryDirectory() as tmp:
+    folder = Path(tmp) / 'Season 1'
+    folder.mkdir()
+    folder.chmod(0o770)
+    (folder / 'fixture.mkv').write_bytes(b'shared download payload')
+    subprocess.run(['7zz', 'a', 'show.7z', folder.name], cwd=tmp, check=True, stdout=subprocess.DEVNULL)
+    subprocess.run(['7zz', 'x', '-o' + str(release), 'show.7z'], cwd=tmp, check=True, stdout=subprocess.DEVNULL)
+video = release / folder.name / 'fixture.mkv'
 set_permissions(str(release))
-assert release.stat().st_gid == video.stat().st_gid == int(sys.argv[4]), 'download lost the shared media group'
+assert release.stat().st_gid == video.parent.stat().st_gid == video.stat().st_gid == int(sys.argv[4]), 'download lost the shared media group'
 assert release.stat().st_mode & 0o2000, 'download directory lost setgid'
 assert video.stat().st_mode & 0o7117 == 0, 'download permits world access or execution'
 print(video)
