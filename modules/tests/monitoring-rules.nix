@@ -1789,10 +1789,12 @@ in
               };
               stagedObjects =
                 (aspect.den.aspects.kubernetes.services.monitoring.alerting.k8s-manifests {
-                  cluster = {
-                    inherit hostName;
-                    inherit (config.den.clusters.prod-home) settings;
-                  };
+                  cluster = config.den.clusters.prod-home;
+                  inherit ((config.den.aspects.kubernetes.services.media.k8s-manifests {
+                    cluster = config.den.clusters.prod-home;
+                    routes = config.flake.clusterRoutes.prod-home.routes;
+                    computeResources = config.flake.clusterResources.prod-home;
+                  })._module.args) mediaExporters;
                   routes = { };
                   computeResources.instance = "compute-1";
                   # Only extract rules here; manifest checks render real charts.
