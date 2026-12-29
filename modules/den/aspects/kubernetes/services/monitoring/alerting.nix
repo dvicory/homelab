@@ -32,6 +32,7 @@ let
     "cadvisor"
     "argocd"
     "cert-manager"
+    "media-acquisition"
     "kube-state-metrics"
     "blackbox"
     "victoriametrics"
@@ -63,7 +64,7 @@ let
   };
 
   rulesFor =
-    host:
+    host: exporters:
     let
       gib = n: toString (n * 1024 * 1024 * 1024);
       days = n: toString (n * 86400);
@@ -87,14 +88,15 @@ let
       # same identity has explicit healthy evidence. default_rollup respects
       # resolution staleness markers, so later absence cannot resurrect it.
       held = selector: "last_over_time(${selector}[2h])";
-      storageAlert =
-        name: severity: forDuration: fault: recovered: summary: extraLabels:
+      storageAlert = conditionAlert "host-storage" [ ];
+      conditionAlert =
+        alertgroup: renewalFilters: name: severity: forDuration: fault: recovered: summary: extraLabels:
         let
-          matchers = lib.concatStringsSep "," (
+          matchers = lib.concatStringsSep "," (renewalFilters ++
             lib.mapAttrsToList (key: value: "${key}=${quote value}") (
               extraLabels
               // {
-                alertgroup = "host-storage";
+                inherit alertgroup;
                 alertname = name;
                 alertstate = "firing";
                 inherit severity;
@@ -517,6 +519,77 @@ let
           '' "Metrics history is {{ $value | humanize1024 }}B, expected under 9 GiB." { })
         ];
 
+      # Keep a known fault through a failed scrape, not through retirement
+      # of the endpoint. Use the same Den targets as the scrape job.
+      activeInstances = lib.concatMapStringsSep "|" (source: lib.escapeRegex source.address) exporters;
+      mediaAlert = name: conditionAlert "media" [
+        ''job="media-acquisition"''
+        "instance=~${quote activeInstances}"
+      ] name "warning";
+      # Exportarr emits a zero for an empty queue/health list but no data
+      # for a failed endpoint. Use only evidence from the current scrape.
+      exporterUp = ''up{job="media-acquisition"} == 1'';
+      queue = ''__name__=~"(radarr|sonarr)_queue_total",job="media-acquisition"'';
+      health = ''__name__=~"(radarr|sonarr|prowlarr)_system_health_issues",job="media-acquisition"'';
+      byApp = "by (cluster, job, instance, app, instance_name)";
+      seen = selector: ''group ${byApp} ({${selector}}) and (${exporterUp})'';
+      queueUp = seen queue;
+      healthUp = seen health;
+      arrUp = "(${queueUp}) and (${healthUp})";
+      paused = ''sabnzbd_paused{job="media-acquisition"} and (${exporterUp})'';
+      complete = ''
+        (${arrUp}) or (${seen ''${health},app="prowlarr"''}) or ((${paused}) * 0 + 1)
+        or ((${exporterUp}) * 0)
+      '';
+      # Health checks signal presence, not message count. Multiple messages
+      # can share a check after the free text is discarded.
+      problem = selector: ''max ${byApp} ({${selector}} > 0) and (${exporterUp})'';
+      imports = state: ''
+        (sum ${byApp} ({${queue},download_state="${state}"}) and (${exporterUp}))
+        or ((${queueUp}) * 0)
+      '';
+      acquisitionSignals = {
+        import_pending = imports "importPending";
+        import_blocked = imports "importBlocked";
+        download_paused = paused;
+        indexer_unavailable = ''
+          (${problem ''${health},check=~"Indexer(LongTerm)?StatusCheck"''}) or ((${healthUp}) * 0)
+        '';
+        # Either endpoint can prove the fault. Only both can clear it.
+        download_client_unavailable = ''
+          (${problem ''${health},app=~"radarr|sonarr",check=~"DownloadClient(Status)?Check|IndexerDownloadClientCheck"''})
+          or ((${problem ''${queue},status="downloadClientUnavailable"''}) > bool 0)
+          or ((${arrUp}) * 0)
+        '';
+      };
+      acquisitionAlert =
+        name: duration: metric: summary:
+        let
+          observed = acquisitionSignals.${metric};
+        in
+        mediaAlert name duration "(${observed}) > 0" "(${observed}) == 0" summary { };
+      media = [
+        (mediaAlert "MediaTelemetryUnavailable" "5m" "(${complete}) == 0" "(${complete}) == 1"
+          "Exportarr has incomplete data for {{ $labels.instance_name }}. Check API access and key rotation."
+          { }
+        )
+        (acquisitionAlert "MediaImportPending" "30m" "import_pending"
+          "{{ $labels.instance_name }} has a persistent import backlog. Check Activity → Queue before requesting again."
+        )
+        (acquisitionAlert "MediaImportBlocked" "5m" "import_blocked"
+          "{{ $labels.instance_name }} reports a blocked import. Check its queue reason, completed path and group access."
+        )
+        (acquisitionAlert "MediaDownloadClientUnavailable" "10m" "download_client_unavailable"
+          "{{ $labels.instance_name }} reports download client trouble. Check its SABnzbd connection and credentials."
+        )
+        (acquisitionAlert "MediaIndexerUnavailable" "15m" "indexer_unavailable"
+          "{{ $labels.instance_name }} reports indexer failures. Inspect System → Status and the Prowlarr connection."
+        )
+        (acquisitionAlert "MediaDownloadPaused" "30m" "download_paused"
+          "SABnzbd is paused. Check free space and maintenance before resuming."
+        )
+      ];
+
       delivery = [
         (alert "AlertDeliveryFailing" "critical" "0s" ''
           sum by (integration) (
@@ -561,6 +634,7 @@ let
           * on (namespace, pod) group_left () ${activePods}
         '';
       dashboards = [
+        (record "homelab_media_source_up" complete)
         (record "node_namespace_pod_container:container_cpu_usage_seconds_total:sum_rate5m" ''
           sum by (cluster, namespace, pod, container, node) (
             rate(container_cpu_usage_seconds_total{job="cadvisor", image!=""}[5m])
@@ -570,7 +644,7 @@ let
         (resource "requests" "memory")
         (resource "limits" "cpu")
         (resource "limits" "memory")
-      ];
+      ] ++ lib.mapAttrsToList (name: expr: record "homelab_media_${name}" expr) acquisitionSignals;
     in
     {
       groups = lib.mapAttrsToList (name: rules: { inherit name rules; }) {
@@ -579,6 +653,7 @@ let
         host-storage = hostStorage;
         host-services = hostServices;
         endpoints = endpoints;
+        inherit media;
         missing-telemetry = sourceDown ++ staleness;
         monitoring-storage = storage;
         delivery = delivery;
@@ -842,6 +917,7 @@ in
         computeResources,
         charts,
         routes,
+        mediaExporters,
         ...
       }:
       let
@@ -851,7 +927,7 @@ in
         grafanaUrl = if routes ? grafana then "https://${builtins.head routes.grafana.hostnames}" else null;
         grafanaPods = lib.optional (routes ? grafana) routes.grafana.backendPodSelector;
         nodeSelector."kubernetes.io/hostname" = computeResources.instance;
-        rulesConfig = builtins.toJSON (rulesFor host);
+        rulesConfig = builtins.toJSON (rulesFor host mediaExporters);
         alertmanager = alertmanagerFor grafanaUrl;
         alertmanagerConfig = builtins.toJSON alertmanager.config;
         victoriametrics = "http://victoriametrics.${namespace}.svc:8428";

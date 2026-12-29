@@ -408,6 +408,66 @@ through a successful scrape; old or incomplete samples are not recovery.
 Scrape freshness and the rule's hold affect when absence becomes visible;
 it is not timed directly from unmount.
 
+## Media acquisition
+
+Open [Media acquisition](https://grafana.plus2.danielvicory.dev/d/homelab-media)
+as an administrator. Gaps mean unknown, not zero. Each Exportarr
+Pod can reach one application endpoint and cluster DNS. The keys
+allow writes. `sonarr` and `sonarr-4k` have separate exporters and
+alerts but share `SONARR_API_KEY`: a leaked key controls both tiers.
+Only VictoriaMetrics can scrape the Pods. Raw scrapes may include names, paths and health
+messages; the collector discards them before storage. Don't paste
+raw output into a ticket. No probe starts searches or repairs queues.
+
+- **Pending for 30 minutes or blocked for 5:** open the named Arr
+  queue. The 30-second scrape can miss a short-lived entry. An empty
+  queue does not prove import or playback; check history and Jellyfin.
+  A backlog can span successive jobs. Check the import reason, space
+  and shared group before retrying. Do not redownload an imported file.
+- **Download client or indexer:** inspect the application's health
+  checks and queue. A release waiting for an unavailable download
+  client counts even if the health check is clear. Check client
+  settings or Prowlarr. SABnzbd may be paused for maintenance.
+- **Incomplete acquisition data:** check the affected Deployment
+  (for example, `exportarr-sonarr`) in `media`, its network policy
+  and [key rotation](media.md#rotate-media-api-keys). If one Arr
+  endpoint fails, readings from the other still count. Both
+  must report no client trouble before that warning clears.
+
+Jellyfin's `/health` probe remains separate. GPU capability and
+transcode cache usage are not monitored; use the [manual acceleration
+check](jellyfin.md#check-hardware-acceleration) when investigating playback.
+
+### Rollout and maintenance
+
+Argo CD follows `main`. Verify the enforcer and roll out monitoring
+separately from credential changes. Exporters start alongside monitoring,
+after application provisioning. Their warnings do not gate playback,
+downloads or the external heartbeat. A failed scrape cannot clear an
+existing application warning; a retired endpoint no longer renews one.
+Test faults only in disposable fixtures.
+
+`media-acquisition` applies its exporter policies before its Pods.
+For whole-application removal, hold `apps` and `media-acquisition`,
+scale the exporters to zero, and verify their Pods have terminated
+before deleting the Application. Do not rely on cascading deletion
+to keep the policies until the last Pod stops.
+
+Before planned exporter downtime, set a [bounded silence](#notifications-and-silences)
+for `alertname="TelemetrySourceDown"` and `job="media-acquisition"`.
+Match the affected `instance` when stopping just one. Do not silence
+the heartbeat or application warnings.
+
+A graceful stop or update of `kube-network-policies` removes enforcement.
+During that gap, peers could read raw exporter data and exporter traffic
+could leave its designated API. Hold `apps`, then `network-policy` and
+`media-acquisition`. Verify the holds and wait for active syncs to finish.
+Scale exporters to zero and confirm their Pods have terminated before
+stopping the enforcer. After maintenance, verify [allowed and denied
+connections](../operations.md#networkpolicy-enforcement-after-a-reboot)
+before restarting exporters. Check fresh readings, remove the silence
+and restore child automation before `apps`.
+
 ## Coverage limits
 
 Endpoint probes start inside the guest. They cannot prove the host's DNAT,

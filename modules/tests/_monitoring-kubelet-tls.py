@@ -1,4 +1,4 @@
-"""Exercise rendered kubelet jobs with the real collector, locally or against K3s."""
+"""Exercise rendered scrape jobs with the real collector, locally or against K3s."""
 import argparse
 from contextlib import contextmanager
 from copy import deepcopy
@@ -43,6 +43,9 @@ def collector(binary, jobs, directory, token, health, error=""):
     config = directory / "scrape.json"
     config.write_text(json.dumps({"global": {"scrape_interval": "1s", "scrape_timeout": "1s"},
                                   "scrape_configs": jobs}))
+    # The K3s fixture discovers one node. Static jobs can have more than one target.
+    expected_targets = sum(sum(len(c["targets"]) for c in job["static_configs"])
+                           if "static_configs" in job else 1 for job in jobs)
     with (directory / "collector.log").open("w+") as log:
         process = subprocess.Popen([
             binary, f"-promscrape.config={config}", "-promscrape.config.strictParse=true",
@@ -54,9 +57,9 @@ def collector(binary, jobs, directory, token, health, error=""):
                 return json.load(response)["data"]
         try:
             def ready():
-                assert process.poll() is None, "collector exited before the TLS assertion"
+                assert process.poll() is None, "collector exited before the scrape assertion"
                 targets = api("/api/v1/targets")["activeTargets"]
-                return (len(targets) == len(jobs)
+                return (len(targets) == expected_targets
                         and all(t["health"] == health and error in t.get("lastError", "") for t in targets))
             wait_for(f"collector targets did not become {health} ({error})", ready)
             yield api
@@ -69,6 +72,67 @@ def collector(binary, jobs, directory, token, health, error=""):
                 process.wait()
             log.seek(0)
             assert token not in log.read(), "collector leaked the bearer token into its logs"
+
+
+def acquisition(binary, job, directory):
+    # Capture what VictoriaMetrics actually retained, not just its relabel config.
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            # Native completed downloads can be blocked or pending import.
+            state = b"importBlocked" if self.path == "/exportarr-sonarr-4k" else b"importPending"
+            self.wfile.write(b"""
+radarr_queue_total{status="completed",download_status="warning",download_state="importBlocked",url="PRIVATE"} 2
+radarr_system_health_issues{source="DownloadClientCheck",type="warning",message="PRIVATE",wikiurl="PRIVATE"} 1
+radarr_system_health_issues{source="DownloadClientCheck",type="warning",message="PRIVATE other"} 1
+radarr_movies_total{title="PRIVATE"} 1
+sonarr_queue_total{status="completed",download_status="warning",download_state="%s",url="PRIVATE"} 1
+sonarr_system_health_issues{source="IndexerStatusCheck",type="error",message="PRIVATE"} 1
+prowlarr_system_health_issues{source="IndexerLongTermStatusCheck",type="warning",message="PRIVATE"} 1
+sabnzbd_paused{url="PRIVATE"} 0
+sabnzbd_info{version="PRIVATE"} 1
+""" % state)
+
+        def log_message(self, *args):
+            pass
+
+    directory.mkdir()
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        # Route the rendered Service names to one local server. The 4K queue
+        # differs so swapped labels or merged Sonarr samples cannot pass.
+        for target in job["static_configs"]:
+            service = target["targets"][0].split(".", 1)[0]
+            target["labels"]["__metrics_path__"] = "/" + service
+            target["targets"] = [f"127.0.0.1:{server.server_port}"]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            with collector(binary, [job], directory, "PRIVATE", "up") as api:
+                query = urllib.parse.urlencode({"query": '{__name__=~"(radarr|sonarr|prowlarr|sabnzbd)_.+"}'})
+                expected = {
+                    ("radarr", "radarr_queue_total"), ("radarr", "radarr_system_health_issues"),
+                    ("sonarr", "sonarr_queue_total"), ("sonarr", "sonarr_system_health_issues"),
+                    ("sonarr-4k", "sonarr_queue_total"), ("sonarr-4k", "sonarr_system_health_issues"),
+                    ("prowlarr", "prowlarr_system_health_issues"), ("sabnzbd", "sabnzbd_paused"),
+                }
+                def samples():
+                    result = api("/api/v1/query?" + query)["result"]
+                    return result if len(result) >= len(expected) else None
+                observed = wait_for("missing Exportarr signals", samples)
+                assert "PRIVATE" not in json.dumps(observed), "private label retained"
+                metrics = {(s["metric"]["instance_name"], s["metric"]["__name__"]): s for s in observed}
+                assert set(metrics) == expected and len(observed) == len(metrics)
+                assert all(name.startswith(s["metric"]["app"] + "_") for (_, name), s in metrics.items())
+                for tier, state in (("sonarr", "importPending"), ("sonarr-4k", "importBlocked")):
+                    queue = metrics[tier, "sonarr_queue_total"]
+                    assert float(queue["value"][1]) == 1
+                    labels = queue["metric"]
+                    assert (labels["status"], labels["download_status"], labels["download_state"]) == ("completed", "warning", state)
+                    assert metrics[tier, "sonarr_system_health_issues"]["metric"]["check"] == "IndexerStatusCheck"
+                assert metrics["radarr", "radarr_queue_total"]["metric"]["download_state"] == "importBlocked"
+                assert metrics["radarr", "radarr_system_health_issues"]["metric"]["check"] == "DownloadClientCheck"
+        finally:
+            server.shutdown()
 
 
 def openssl(*args):
@@ -189,7 +253,8 @@ def main():
     binary_version = subprocess.check_output([args.collector, "-version"], text=True, stderr=subprocess.STDOUT)
     assert re.search(r"(?<![\d.])" + re.escape(version) + r"(?![\d.])", binary_version), "collector does not match the production image release"
     config = next(obj for obj in objects if obj["kind"] == "ConfigMap" and obj["metadata"]["name"] == "victoriametrics-scrape")
-    jobs = [job for job in json.loads(config["data"]["scrape.json"])["scrape_configs"] if job["job_name"] in ("kubelet", "cadvisor")]
+    scrapes = json.loads(config["data"]["scrape.json"])["scrape_configs"]
+    jobs = [job for job in scrapes if job["job_name"] in ("kubelet", "cadvisor")]
     assert len(jobs) == 2
     with tempfile.TemporaryDirectory(prefix="monitoring-kubelet-tls-") as temporary:
         root = Path(temporary)
@@ -197,6 +262,7 @@ def main():
             native(args.collector, jobs, objects, root, args.k3s, args.kubeconfig)
         else:
             portable(args.collector, jobs, root)
+            acquisition(args.collector, next(j for j in scrapes if j["job_name"] == "media-acquisition"), root / "media")
 
 
 if __name__ == "__main__":

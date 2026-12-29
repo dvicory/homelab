@@ -1,0 +1,65 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app.kubernetes.io/controller: main
+    app.kubernetes.io/instance: exportarr-sabnzbd
+    app.kubernetes.io/name: exportarr-sabnzbd
+  name: exportarr-sabnzbd
+  namespace: media
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/controller: main
+      app.kubernetes.io/instance: exportarr-sabnzbd
+      app.kubernetes.io/name: exportarr-sabnzbd
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/controller: main
+        app.kubernetes.io/instance: exportarr-sabnzbd
+        app.kubernetes.io/name: exportarr-sabnzbd
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - args:
+            - sabnzbd
+          env:
+            - name: LOG_LEVEL
+              value: ERROR+1
+            - name: PORT
+              value: "9707"
+            - name: REQUEST_TIMEOUT
+              value: 5s
+            - name: URL
+              value: http://sabnzbd.media.svc:8080
+            - name: API_KEY
+              valueFrom:
+                secretKeyRef:
+                  key: SABNZBD_API_KEY
+                  name: media-runtime
+          image: ghcr.io/onedr0p/exportarr@sha256:6c0bcd481705f85ea71d698c4d876afc708cfbc2a2a62cfba5e256eda9260d5e
+          name: exportarr
+          readinessProbe:
+            tcpSocket:
+              port: 9707
+          resources:
+            limits:
+              cpu: 500m
+              memory: 256Mi
+            requests:
+              cpu: 25m
+              memory: 64Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            readOnlyRootFilesystem: true
+      enableServiceLinks: false
+      securityContext:
+        runAsGroup: 1000
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile:
+          type: RuntimeDefault
