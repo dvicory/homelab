@@ -342,6 +342,27 @@ def test_verification():
     combined["tools"]["packages"]["extra"] = build("changed")
     _, rows, transfer = darwin_plan(combined, graph, builder, history)
     assert [r["group"] for r in rows] == ["tools"] and transfer["tools"]["paths"] == [build("changed")["drvPath"]]
+    # A complete transfer shares one Mac, without transferring already proven
+    # outputs or double-counting them if the worker must evaluate locally.
+    combined["checks"]["checks"]["added"] = changed_check
+    bootstrap, rows, transfer = darwin_plan(combined, graph, builder, history)
+    worker, = rows
+    assert worker["includeOutputs"] and not worker["linuxBuilder"]
+    assert bootstrap["artifacts"] == [builder] and not bootstrap["inventories"]
+    assert set(bootstrap["inactiveGroups"]) == {"tools", "darwinConfigurations"}
+    assert set(transfer) == {"checks"}
+    payload = transfer["checks"]
+    separate = [d for categories in combined.values() for d in declared(mac, categories)]
+    imported = check_members(mac, dict(fast=payload["members"]["checks"], outputs=payload["outputs"]))
+    assert sorted(imported, key=key) == sorted(separate, key=key)
+    _, missing = resolve_outputs(imported, history)
+    assert sorted(payload["paths"]) == sorted(d["artifact"]["drvPath"] for d in missing)
+    assert {d["check"] for d in missing} == {"added", "extra"}
+    bootstrap, rows, transfer = darwin_plan(combined, graph, builder, [])
+    assert len(rows) == 1 and rows[0]["linuxBuilder"] and not bootstrap["artifacts"]
+    split = combined | {"tools": None}
+    _, rows, transfer = darwin_plan(split, graph, builder, history)
+    assert {r["group"] for r in rows} == {"checks", "tools"} and "outputs" not in transfer["checks"]
     fallback, rows, transfer = darwin_plan(dict.fromkeys(groups(mac)), {}, builder, history)
     worker, = rows
     assert worker["group"] == "checks" and worker["includeOutputs"] and worker["linuxBuilder"]

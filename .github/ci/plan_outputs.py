@@ -149,15 +149,27 @@ def darwin_plan(groups, graph, builder, proofs):
             bundle['artifacts'].extend(resolved['artifacts'])
             if name == 'checks':
                 bundle['inventories'][DARWIN] = graph['inventory']
-    if not any(r['group'] == 'darwinConfigurations' for r in rows):
+    pending = {r['group'] for r in rows}
+    needs_builder = 'darwinConfigurations' in pending
+    # Only PRs plan checks here. Share a Mac when the graph is complete or
+    # wholly unavailable; keep partial transfers independent.
+    if 'checks' in pending and len(pending) > 1 and (
+            pending == transfer.keys() or all(m is None for m in groups.values())):
+        rows = [group_row(DARWIN, 'checks') | dict(includeOutputs=True, linuxBuilder=needs_builder)]
+        if transfer:
+            # Match the native prBatch fallback, including fully reused groups.
+            # The worker owns their receipts too, but only misses need paths.
+            bundle = dict(receipts=[], artifacts=[], inventories={})
+            transfer = {'checks': dict(
+                members=groups['checks'],
+                outputs={name: members for name, members in groups.items() if name != 'checks'},
+                paths=[path for batch in transfer.values() for path in batch['paths']],
+            )}
+    if not needs_builder:
         receipt = lookup(proofs, builder)
         if receipt:
             bundle['receipts'].append(receipt)
             bundle['artifacts'].append(builder)
-    # Only PRs resolve checks here. If neither projection evaluated on
-    # Linux, share one native evaluation and store, not one Mac per batch.
-    if 'checks' in groups and len(groups) > 1 and all(m is None for m in groups.values()):
-        rows = [group_row(DARWIN, 'checks') | dict(includeOutputs=True, linuxBuilder='darwinConfigurations' in groups)]
     if 'checks' in groups:
         # A rerun may switch between transferred, native and fully reused
         # groups. GitHub retains run-scoped artifacts from the old layout.
