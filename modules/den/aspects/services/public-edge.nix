@@ -262,6 +262,15 @@ let
               originCA
               ;
           };
+          # Reject unknown SNI at the handshake. A request on an established
+          # connection can still select the default host by its authority.
+          fallback = {
+            "_" = {
+              default = true;
+              rejectSSL = true;
+              locations."/".return = "421";
+            };
+          };
           virtualHosts =
             if routesValid && routeHostsUnique && bareRouteValid && tlsInputsValid && originValid then
               lib.listToAttrs (
@@ -275,22 +284,7 @@ let
                   };
                 }) routeEntries
               )
-              // {
-                "_" = {
-                  default = true;
-                  rejectSSL = true;
-                  # NixOS only emits `http2 on;` for TLS-serving vhosts. Without
-                  # it here, an HTTP/2 request whose SNI matched a real vhost but
-                  # whose Host resolves nowhere gets nginx's 421 Misdirected
-                  # Request instead of the declared 404.
-                  extraConfig = ''
-                    http2 on;
-                  '';
-                  locations."/" = {
-                    return = "404";
-                  };
-                };
-              }
+              // fallback
               // lib.optionalAttrs bareRoutePublishable {
                 ${selectedDomain} = {
                   forceSSL = true;
@@ -302,22 +296,7 @@ let
                 };
               }
             else
-              {
-                "_" = {
-                  default = true;
-                  rejectSSL = true;
-                  # NixOS only emits `http2 on;` for TLS-serving vhosts. Without
-                  # it here, an HTTP/2 request whose SNI matched a real vhost but
-                  # whose Host resolves nowhere gets nginx's 421 Misdirected
-                  # Request instead of the declared 404.
-                  extraConfig = ''
-                    http2 on;
-                  '';
-                  locations."/" = {
-                    return = "404";
-                  };
-                };
-              };
+              fallback;
         in
         lib.mkIf cfg.enable {
           assertions = [
