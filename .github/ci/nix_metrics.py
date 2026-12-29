@@ -355,13 +355,18 @@ def collect(run, api, jobs=()):
     rid = run['id']
     artifacts = _artifacts(api, rid)
     bootstrap = f'ci-receipt-bootstrap-{rid}'
-    if run.get('event') == 'pull_request' and run.get('run_attempt', 1) > 1 and bootstrap in artifacts:
+    incomplete = False
+    if run.get('event') == 'pull_request' and run.get('run_attempt', 1) > 1:
         try:
-            inactive = inactive_darwin_slots(read(artifacts[bootstrap], 'groups.json'), rid)
+            inactive = inactive_darwin_slots(read(artifacts.get(bootstrap), 'groups.json'), rid)
         except (AttributeError, ValueError):
-            # The current Darwin layout is unknown. Keep unrelated samples.
-            inactive = {name for name in artifacts if name == bootstrap or name.startswith(
-                ('ci-receipt-aarch64-darwin-', 'check-inventory-aarch64-darwin-'))}
+            # Only grouped workers depend on the bootstrap layout. Runtime
+            # receipts have their own dispatch and survive a failed replan.
+            inactive = {name for name in artifacts
+                        if name == bootstrap or name.startswith('check-inventory-aarch64-darwin-')
+                        or (name.startswith('ci-receipt-aarch64-darwin-')
+                            and not name.startswith('ci-receipt-aarch64-darwin-runtime-'))}
+            incomplete = bool(inactive)
         for name in inactive:
             artifacts.pop(name, None)
     expected, vms = _inventory(api, rid, artifacts)
@@ -376,6 +381,8 @@ def collect(run, api, jobs=()):
                   built=None, substituted=None, duplicates=None, expensive=[], platforms=[], runtime=runtime)
     result.update(activities=[], activitiesTruncated=False, membersTruncated=False)
     result['members'] = observe(run, artifacts, read, jobs, coverage=result)
+    if incomplete:
+        result.update(activitiesTruncated=True, membersTruncated=True)
     workers = set()
     recorded = _activities(result, _workers(api, run, artifacts, jobs, result, vms, workers))
     if run.get('event') in ('push', 'schedule'):
