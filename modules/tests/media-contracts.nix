@@ -247,24 +247,27 @@
         renderApplications fixtureCluster fixtureCompute "radarr"
         // renderApplications fixtureCluster fixtureCompute "sonarr"
       );
-      mediaManifests =
-        targetCluster:
-        (config.den.aspects.kubernetes.services.media."k8s-manifests" {
-          cluster = targetCluster;
-          routes = targetCluster.routes;
-          computeResources = fixtureCompute;
-        });
+      media = config.den.aspects.kubernetes.services.media;
+      manifestArgs = target: resources: {
+        cluster = target;
+        routes = target.routes;
+        computeResources = resources;
+      };
+      mediaManifests = target: media.k8s-manifests (manifestArgs target fixtureCompute);
+      configurationFor =
+        target: resources:
+        let
+          args = manifestArgs target resources;
+        in
+        (media.configuration.k8s-manifests (args // (media.k8s-manifests args)._module.args)).applications;
       mediaWith =
         overrides: builtins.tryEval (builtins.deepSeq (mediaManifests (fixtureClusterWith overrides)) true);
       configurationWith =
         overrides:
         builtins.tryEval (
-          builtins.deepSeq ((config.den.aspects.kubernetes.services.media.configuration."k8s-manifests" {
-            cluster = fixtureClusterWith overrides;
-            routes = (fixtureClusterWith overrides).routes;
-            computeResources = fixtureCompute;
-          }).applications.media-configuration.objects
-          ) true
+          builtins.deepSeq
+            (configurationFor (fixtureClusterWith overrides) fixtureCompute).media-configuration.objects
+            true
         );
       mediaBase = mediaWith { };
       # Arr, Prowlarr and SABnzbd have no login of their own, so any route to
@@ -328,12 +331,7 @@
         overrides:
         let
           target = fixtureClusterWith overrides;
-          applications =
-            (config.den.aspects.kubernetes.services.media.configuration."k8s-manifests" {
-              cluster = target;
-              routes = target.routes;
-              computeResources = fixtureCompute;
-            }).applications;
+          applications = configurationFor target fixtureCompute;
         in
         {
           ingress = (mediaManifests target).applications.media-ingress.objects;
@@ -442,15 +440,13 @@
       # the phase matrix remains only for the coordination PersistentVolume.
       configurationPhases = lib.genAttrs [ "initial" "ready" ] (
         phase:
-        (config.den.aspects.kubernetes.services.media.configuration."k8s-manifests" {
-          cluster = cluster // {
+        configurationFor
+          (cluster // {
             settings = lib.recursiveUpdate cluster.settings {
               kubernetes.services.seerr.phase = phase;
             };
-          };
-          inherit computeResources;
-          routes = cluster.routes;
-        }).applications
+          })
+          computeResources
       );
       fixture = pkgs.writeText "media-instance-fixtures.json" (
         builtins.toJSON {

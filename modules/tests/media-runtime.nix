@@ -41,11 +41,17 @@ in
           };
           configurationFor =
             targetCluster:
-            (config.den.aspects.kubernetes.services.media.configuration."k8s-manifests" {
-              cluster = targetCluster;
-              routes = targetCluster.routes;
-              inherit computeResources;
-            }).applications.media-configuration.objects;
+            let
+              args = {
+                cluster = targetCluster;
+                routes = targetCluster.routes;
+                inherit computeResources;
+              };
+              media = config.den.aspects.kubernetes.services.media;
+            in
+            (media.configuration.k8s-manifests (
+              args // (media.k8s-manifests args)._module.args
+            )).applications.media-configuration.objects;
           jellyfinApplications =
             (config.den.aspects.kubernetes.services.jellyfin."k8s-manifests" {
               cluster = fixtureCluster;
@@ -105,6 +111,7 @@ in
                 ../../assets/media-policy/source.json
                 ../../assets/media-policy/required-formats.json
                 (manifests + "/media-configuration")
+                (manifests + "/media-acquisition")
               ]
               ++ lib.concatLists (
                 lib.mapAttrsToList (
@@ -173,6 +180,16 @@ in
                         assert error.code == 2
                     else:
                         raise AssertionError("invalid scenario fell back to full acceptance")
+            health = acceptance["require_health"]
+            issues = [{"source": "DownloadClientCheck", "type": "warning"}]
+            current = 'radarr_system_health_issues{type="warning",source="DownloadClientCheck"} 1'
+            stale = 'radarr_system_health_issues{source="IndexerStatusCheck",type="error"} 1'
+            healthy = 'radarr_system_health_issues{source="",type=""} 0'
+            health("radarr", [current, stale.replace("radarr_", "sonarr_")], issues)
+            health("radarr", [healthy], [])
+            for extra in (stale, current, healthy):
+                acceptance["rejected"](lambda: health("radarr", [current, extra], issues), "surplus health sample")
+            acceptance["rejected"](lambda: health("radarr", [healthy, stale], []), "cleared health issue")
             difference = acceptance["state_difference"]
             assert difference({"id": 1}, {"id": 1}) == []
             assert difference({"id": 1}, {"id": 2}) == [

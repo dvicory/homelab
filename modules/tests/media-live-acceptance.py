@@ -84,6 +84,18 @@ def require_application_exit(status, failure, label):
     require(status == expected, f"{label} (exit {status}, expected {expected})")
 
 
+def require_health(app, samples, issues):
+    # One sample per native issue, or a single zero when healthy. A stale
+    # check can keep an alert firing even when all current issues are present.
+    expected = sorted((issue["source"], issue["type"], 1) for issue in issues) or [("", "", 0)]
+    observed = []
+    for line in samples:
+        if line.startswith(app + "_system_health_issues{"):
+            labels = dict(re.findall(r'[{,](source|type)="([^"]*)"', line))
+            observed.append((labels["source"], labels["type"], float(line.rsplit(None, 1)[1])))
+    require(sorted(observed) == expected, f"{app} health metrics disagree with native checks or severity")
+
+
 def connected_to_api(tables, endpoint):
     # /proc/net/tcp{,6} in the writer's private network namespace.
     remote_port = f":{int(endpoint.rsplit(':', 1)[1]):04X}"
@@ -706,7 +718,8 @@ def main():
     }
     require(arrs["sonarr-4k"]["root"] == "/data/library/tv-4k" and arrs["sonarr-4k"]["category"] == "tv-4k",
             "4K Sonarr does not have its own root and download category")
-    pods = {app: pod(app, f"Deployment-{app}.yaml") for app in (*arrs, "prowlarr", "sabnzbd")}
+    acquisition = {app: app.removesuffix("-4k") for app in (*arrs, "prowlarr", "sabnzbd")}
+    pods = {app: pod(app, f"Deployment-{app}.yaml") for app in acquisition}
     pods["jellyfin"] = fixture["jellyfinPod"]
     pods["seerr"] = pod("seerr", "StatefulSet-seerr.yaml")
     apps = {app: one(value["containers"], "name", "jellyfin" if app == "jellyfin" else "main") for app, value in pods.items()}
@@ -716,6 +729,15 @@ def main():
     jellarr = one(jellarr_pod["containers"], "name", "jellarr")
     required = [apps[app] for app in apps if app != "seerr" or selected != {"configuration"}]
     required.extend((configarr, periodic_configarr, configure, provisioner, jellarr_bootstrap))
+    if selected.intersection(("configuration", "authentication")):
+        exporters = {}
+        for app in acquisition if "configuration" in selected else ("radarr", "sabnzbd"):
+            template = manifest("media-acquisition", f"Deployment-exportarr-{app}.yaml")["spec"]["template"]
+            exporter, = template["spec"]["containers"]
+            require(exporter["name"] == "exportarr" and exporter["args"] == [acquisition[app]] and not exporter.get("command"),
+                    f"{app} exporter must use its native entrypoint")
+            exporters[app] = template, exporter
+            required.append(exporter)
     if selected != {"configuration"}:
         required.extend((initial_configure, periodic_configure, jellarr))
     if "recovery" in selected:
@@ -746,15 +768,16 @@ def main():
     require(shows_4k["collectionType"] == "tvshows" and
             [item["path"] for item in shows_4k["libraryOptions"]["pathInfos"]] == ["/media/tv-4k"],
             "4K Shows does not have its own Jellyfin TV library")
-    keys = {app: secrets.token_hex(32) for app in ("radarr", "sonarr", "prowlarr", "seerr")}
+    # Match the api-key generator: Exportarr validates the native Arr key format.
+    keys = {app: secrets.token_hex(16) for app in ("radarr", "sonarr", "prowlarr", "seerr")}
     sab_init = one(pods["sabnzbd"]["initContainers"], "name", "config")
     runtime = {app.upper() + "_API_KEY": value for app, value in keys.items()}
     keys["sonarr-4k"] = keys["sonarr"]
     seerr_keys = ("SEERR_API_KEY", "RADARR_API_KEY", "SONARR_API_KEY")
-    runtime["SABNZBD_API_KEY"] = secrets.token_hex(32)
+    runtime["SABNZBD_API_KEY"] = secrets.token_hex(16)
     # Each admin app sits behind its Gateway route; its own login is off.
     gateway_hosts = {}
-    for app in (*arrs, "prowlarr", "sabnzbd"):
+    for app in acquisition:
         route = manifest("identity-gateway", f"HTTPRoute-{app}.yaml")["spec"]
         backend, = route["rules"][0]["backendRefs"]
         require((backend["namespace"], backend["name"]) == ("media", app), f"{app} route does not reach the {app} Service")
@@ -962,6 +985,69 @@ for name in ['seerr-drift-inputs', 'seerr-failure-secrets']:
             require(docker("exec", containers["sabnzbd"], "stat", "-c", "%a", "/config", "/config/sabnzbd.ini").splitlines()
                     == ["700", "600"], "SAB settings must stay private to the downloader")
             sab_config = request(ports["sabnzbd"], sab_query)["config"]
+            if selected.intersection(("configuration", "authentication")):
+                def start_exporter(app, *, wrong_key=False, rotated=False):
+                    template, exporter = exporters[app]
+                    labels = template["metadata"]["labels"]
+                    name = labels["app.kubernetes.io/name"]
+                    require(name == "exportarr-" + app, f"{app} exporter identity differs")
+                    if wrong_key:
+                        name += "-wrong-key"
+                    if rotated:
+                        name += "-rotated"
+                    host = name + ".media.svc"
+                    key = acquisition[app].upper() + "_API_KEY"
+                    ref = one(exporter["env"], "name", "API_KEY")["valueFrom"]["secretKeyRef"]
+                    require(ref == {"name": "media-runtime", "key": key}, f"{app} exporter credential differs")
+                    environment = {item["name"]: item["value"] for item in exporter["env"] if item["name"] != "API_KEY"}
+                    require(environment["URL"] == "http://" + ports[app], f"{app} exporter target differs")
+                    environment["API_KEY"] = keys["sonarr"] if wrong_key else runtime[key]
+                    run(name, exporter["image"], *security_options(template["spec"], exporter),
+                        *(f"--label={k}={v}" for k, v in labels.items()), "--network-alias", host, "--log-driver=none",
+                        argv=exporter["args"], detached=True, environment=environment)
+                    return host + ":9707"
+
+                endpoints = {app: start_exporter(app) for app in exporters}
+
+                def scrape(endpoint):
+                    metrics = ready(partial(request, binary=True), endpoint, "/metrics").decode()
+                    require(not any(value in metrics for value in runtime.values()), "acquisition scrape exposed credentials")
+                    return metrics.splitlines()
+
+                def gauge(samples, app, metric, expected):
+                    # The instance is selected by endpoint, not by URL or label order.
+                    name = f"{acquisition[app]}_{metric}"
+                    values = [float(line.split()[-1]) for line in samples if line.startswith(name + "{")]
+                    require(values == [expected], f"{app}: {name} missing, ambiguous or incorrect")
+
+            if "configuration" in selected:
+                # Exercise each native entrypoint before Configarr adds a download client.
+                bad_key = start_exporter("radarr", wrong_key=True)
+                failed = scrape(bad_key)
+                gauge(failed, "radarr", "system_status", 0)
+                gauge(failed, "radarr", "queue_collector_error", 1)
+                require(not any(line.startswith("radarr_queue_total{") for line in failed),
+                        "failed queue scrape reported an empty queue")
+                for app in (*arrs, "prowlarr"):
+                    samples = scrape(endpoints[app])
+                    gauge(samples, app, "system_status", 1)
+                    require_health(acquisition[app], samples, api(app, "/health"))
+                    if app in arrs:
+                        gauge(samples, app, "queue_total", 0)
+
+                def sab_action(mode):
+                    request(ports["sabnzbd"], "/api?" + urlencode({"mode": mode, "output": "json", "apikey": runtime["SABNZBD_API_KEY"]}))
+
+                sab = endpoints["sabnzbd"]
+                samples = scrape(sab)
+                gauge(samples, "sabnzbd", "queue_length", 0)
+                gauge(samples, "sabnzbd", "paused", 0)
+                sab_action("pause")
+                try:
+                    gauge(scrape(sab), "sabnzbd", "paused", 1)
+                finally:
+                    sab_action("resume")
+                gauge(scrape(sab), "sabnzbd", "paused", 0)
             require(sab_config["misc"]["download_dir"] == "/data/downloads/usenet/incomplete" and sab_config["misc"]["complete_dir"] == "/data/downloads/usenet/complete", "SAB native data paths differ")
             completed_downloads = {}
             for app in arrs:
@@ -1374,9 +1460,16 @@ console.log(queued);''', waiter_pid)
                 try:
                     reconcile_configarr(failure=True, fetch=False)
                     verify_arr("sonarr")
+                    # Shared credentials must not mask an exporter pointed at the other Sonarr.
+                    gauge(scrape(endpoints["sonarr"]), "sonarr", "queue_total", 0)
+                    offline = scrape(endpoints["sonarr-4k"])
+                    gauge(offline, "sonarr-4k", "queue_collector_error", 1)
+                    require(not any(line.startswith(("sonarr_queue_total{", "sonarr_system_health_issues{")) for line in offline),
+                            "unreachable UHD server still reported a queue or health reading")
                 finally:
                     docker("start", containers["sonarr-4k"])
                 ready(request, ports["sonarr-4k"], "/api/v3/system/status", key=keys["sonarr"])
+                gauge(scrape(endpoints["sonarr-4k"]), "sonarr-4k", "queue_total", 0)
                 reconcile_configarr(periodic=True, fetch=False)
                 verify_arr("sonarr-4k")
                 require(arr_snapshot() == baseline, "retry after 4K outage changed native identities or policy")
@@ -1642,6 +1735,9 @@ import(process.argv[1]);
                 rotation_state = arr_snapshot()
                 rotation_tag = api("radarr", "/tag", "POST", {"label": "rotation-preserved"})
                 old_radarr_key, old_sab_key = keys["radarr"], runtime["SABNZBD_API_KEY"]
+                if "authentication" in selected:
+                    gauge(scrape(endpoints["radarr"]), "radarr", "system_status", 1)
+                    gauge(scrape(endpoints["sabnzbd"]), "sabnzbd", "paused", 0)
                 old_ids = {app: docker("inspect", "--format", "{{.Id}}", containers[app])
                            for app in ("radarr", "sabnzbd")}
                 # Empty SAB provider inventories have no registered servers section.
@@ -1688,8 +1784,8 @@ import(process.argv[1]);
                         "retired generation retained a writer lock")
                 require(cache_state() == cold_cache, "retiring Configarr changed or locked its pinned Git cache")
 
-                keys["radarr"] = runtime["RADARR_API_KEY"] = secrets.token_hex(32)
-                runtime["SABNZBD_API_KEY"] = secrets.token_hex(32)
+                keys["radarr"] = runtime["RADARR_API_KEY"] = secrets.token_hex(16)
+                runtime["SABNZBD_API_KEY"] = secrets.token_hex(16)
                 copy_text("secrets/RADARR_API_KEY", runtime["RADARR_API_KEY"] + "\n")
                 # Publication alone cannot change a running Arr environment or
                 # SAB's retained INI. Both replacement keys are still refused.
@@ -1715,6 +1811,16 @@ import(process.argv[1]);
                 denied(lambda: api("radarr", "/system/status", key=old_radarr_key))
                 denied(lambda: request(ports["sabnzbd"], "/api?" + urlencode({
                     "mode": "get_config", "output": "json", "apikey": old_sab_key})), statuses=(403,))
+                if "authentication" in selected:
+                    # A TCP-ready exporter still holds the original key until replaced.
+                    for app, fault, signal in (("radarr", "queue_collector_error", "queue_total"),
+                                               ("sabnzbd", "collector_error", "paused")):
+                        stale = scrape(endpoints[app])
+                        gauge(stale, app, fault, 1)
+                        require(not any(line.startswith(f"{app}_{signal}{{") for line in stale),
+                                f"{app} exporter reported data using the retired key")
+                        endpoints[app] = start_exporter(app, rotated=True)
+                        gauge(scrape(endpoints[app]), app, signal, 0)
                 # Persisted dependent connections still carry the old generation.
                 stale_errors = {}
                 for app in arrs:
