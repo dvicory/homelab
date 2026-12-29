@@ -31,13 +31,20 @@ assert list(audit.images(pod)) == [
     ("registry/solver:v1", "/spec/containers/main/args/--acme-http01-solver-image"),
 ]
 
+# Model the shared image as two integrated Home Manager declarations.
+shared_image = "docker.io/tailscale/tailscale:latest"
+host_sources = [
+    f"nixosConfigurations.hvn-hyp1.config.home-manager.users.hermes-{name}-runner.virtualisation.quadlet.hermes-{name}-tailscale"
+    for name in ("prod", "qa")
+]
 inventory = {
     "x86_64-linux": {"nativeSupported": True,
         "manifests": [{"source": "generated/manifests/example", "platform": "x86_64-linux"}],
         "roots": [{"target": "nixosConfigurations.any-new-guest.config.system.build.toplevel",
                    "kind": "nix", "system": "x86_64-linux", "state": "desired"}],
-        "images": [{"image": "registry/app:tag", "source": "owner", "system": "x86_64-linux", "kind": "oci", "state": "desired"},
-                   {"image": "localhost/unpublished:tag", "source": "local-owner", "system": "x86_64-linux", "kind": "oci", "state": "desired"}]},
+        "images": [{"image": image, "source": owner, "system": "x86_64-linux", "kind": "oci", "state": "desired"}
+                   for image in (shared_image, "localhost/unpublished:tag")
+                   for owner in host_sources]},
     "aarch64-darwin": {"nativeSupported": False,
         "roots": [{"target": "darwinConfigurations.any-laptop.system", "kind": "nix", "system": "aarch64-darwin"}], "images": []},
 }
@@ -424,16 +431,20 @@ with tempfile.TemporaryDirectory() as directory:
         args = argparse.Namespace(output="plan.json", github_output="outputs")
         manifests = Path("generated/manifests/example")
         manifests.mkdir(parents=True)
-        audit.save(manifests / "app.yml", [{"image": "registry/app:tag"}])
+        audit.save(manifests / "app.yml", [{"image": shared_image}])
         audit.save(manifests / "wrong.yaml", [{"image": "registry/app@sha256:" + "b" * 64}])
         with patch.object(audit, "capture", capture), patch.object(audit, "source_metadata", return_value=dict(source, path=".")), \
                 patch.object(audit, "inventory_key", side_effect=AssertionError("controller constructed an artifact key")):
             audit.plan(args)
         plan = json.loads(Path("plan.json").read_text())
         descriptor = next(entry for entry in plan["entries"] if entry["kind"] == "nix")
-        oci_descriptor = next(entry for entry in plan["entries"] if entry["kind"] == "oci")
-        assert oci_descriptor["resolvedImage"] == "registry/app@sha256:" + "a" * 64
-        assert oci_descriptor["references"] == ["generated/manifests/example/app.yml"]
+        oci_descriptor, = (entry for entry in plan["entries"] if entry["kind"] == "oci")
+        assert oci_descriptor["resolvedImage"] == "docker.io/tailscale/tailscale@" + digest
+        assert oci_descriptor["source"] == host_sources[0] and oci_descriptor["state"] == "desired"
+        assert oci_descriptor["id"] == audit.identity(host_sources[0] + "::x86_64-linux")
+        assert oci_descriptor["references"] == [*host_sources, "generated/manifests/example/app.yml"]
+        local, = (entry for entry in plan["unsupported"] if entry.get("image") == "localhost/unpublished:tag")
+        assert local["references"] == host_sources
         failures = [entry["image"] for entry in plan["unsupported"] if entry.get("inventoryFailure")]
         assert failures == ["registry/app@sha256:" + "b" * 64]
         assert {entry["system"] for entry in plan["entries"]} == {"x86_64-linux"}
@@ -445,7 +456,7 @@ with tempfile.TemporaryDirectory() as directory:
         with patch.object(audit, "source_metadata", return_value=source), \
                 patch.object(audit, "capture", side_effect=AssertionError("OCI resolver evaluated a Nix target")):
             oci = audit.resolve_row(oci_descriptor)
-        for field, value in (("resolvedImage", "registry/app@sha256:" + "b" * 64),
+        for field, value in (("resolvedImage", "docker.io/tailscale/tailscale@sha256:" + "b" * 64),
                              ("ociPlatform", "linux/arm64")):
             assert audit.inventory_key(dict(oci, **{field: value})) != oci["inventoryKey"]
 

@@ -172,7 +172,8 @@ def plan(args):
         for manifest in platform.get("manifests", []):
             manifest_platforms[manifest["source"]] = manifest["platform"]
         for row in platform["images"]:
-            seen_images.setdefault((row["image"], system), dict(row, location="modules/flake/security-inventory.nix"))
+            target = seen_images.setdefault((row["image"], system), dict(row, location="modules/flake/security-inventory.nix"))
+            target.setdefault("references", []).append(row["source"])
     # This is the same committed renderer inventory checked by *-manifests-fresh;
     # it is referenced source, NOT proof of a live cluster or fresh rendering.
     manifests = source / "generated/manifests"
