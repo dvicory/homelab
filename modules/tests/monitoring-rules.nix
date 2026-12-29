@@ -5,6 +5,7 @@
 # Alert cases pin a time bound from the fleet-monitoring spec: the alert is
 # expected to fire by the bound and, where the spec says so, not before.
 {
+  config,
   lib,
   self,
   ...
@@ -54,6 +55,7 @@ let
     "cadvisor"
     "argocd"
     "cert-manager"
+    "media-acquisition"
     "kube-state-metrics"
     "blackbox"
     "victoriametrics"
@@ -75,9 +77,148 @@ let
     pod = name;
   };
   container = name: pod name // { container = "jellyfin"; };
+  # Exercise the queries Grafana actually runs, not copies of the rule names.
+  mediaPanels = (builtins.fromJSON (builtins.readFile ../../assets/monitoring/dashboards/media.json)).panels;
+  panelReading =
+    time: title: ref: value:
+    let
+      panel = lib.findFirst (p: p.title == title) (throw "Missing media panel ${title}") mediaPanels;
+      target = lib.findFirst (t: t.refId == ref) (throw "Missing ${title} query ${ref}") panel.targets;
+    in
+    {
+      eval_time = time;
+      expr = ''label_keep(${target.expr}, "instance_name")'';
+      exp_samples = lib.mapAttrsToList (name: reading: {
+        labels = ''{instance_name="${name}"}'';
+        value = reading;
+      }) value;
+    };
   dashboardTestName = "the upstream pod CPU dashboard selects the cluster-labeled recording rule";
 
+  # Sample at 30-second intervals, including minute zero. Mark a vanished
+  # metric "stale" once, then use "_" while no sample arrives.
+  overMinutes =
+    duration: reading:
+    lib.concatMapStringsSep " " (step: toString (reading (step / 2.0))) (lib.range 0 (duration * 2));
+
   tests = [
+    (
+      let
+        source = service: {
+          job = "media-acquisition";
+          instance = "exportarr-${service}.media.svc:9707";
+          instance_name = service;
+          app = if service == "sonarr-4k" then "sonarr" else service;
+        };
+        retired = source "sonarr-old" // { app = "sonarr"; };
+        lastScrapes = timeline (minute: if minute < 7 then 1 else if minute == 7 then "stale" else "_");
+        fault = app: [ (source app // { severity = "warning"; }) ];
+        check = time: name: expect time "media" name;
+        timeline = overMinutes 50;
+      in
+      {
+        name = "media: transient delays, sustained faults, incomplete endpoints and recovery";
+        interval = "30s";
+        input_series = [
+          # During a target rename the old scrape config can briefly outlive
+          # the new rules. Confirm the old fault fires but is not renewed.
+          (series "up" retired lastScrapes)
+          (series "sonarr_system_health_issues" retired lastScrapes)
+          (series "sonarr_queue_total" (retired // { download_state = "importBlocked"; }) lastScrapes)
+          (series "up" (source "radarr") (timeline (minute: if minute >= 13.5 && minute < 16 then 0 else 1)))
+          (series "up" (source "sonarr") (timeline (_: 1)))
+          (series "up" (source "sonarr-4k") (timeline (_: 1)))
+          (series "up" (source "prowlarr") (timeline (_: 1)))
+          (series "up" (source "sabnzbd") (timeline (_: 1)))
+          (series "radarr_system_health_issues" (source "radarr") (timeline (_: 0)))
+          # Queue fails at minute seven, followed by a full scrape outage.
+          (series "radarr_queue_total" (source "radarr" // { download_state = "importBlocked"; }) lastScrapes)
+          (series "radarr_queue_total" (source "radarr") (timeline (minute: if minute < 16 then "_" else 0)))
+          # Sonarr's queue proves a client fault despite the missing health
+          # response. The release disappears before health recovers at 12:30.
+          (series "sonarr_queue_total" (source "sonarr" // { status = "downloadClientUnavailable"; }) (
+            timeline (minute: if minute < 11.5 then 2 else if minute == 11.5 then "stale" else "_")
+          ))
+          (series "sonarr_system_health_issues" (source "sonarr") (timeline (minute: if minute < 12.5 then "_" else 0)))
+          (series "sonarr_queue_total" (source "sonarr" // { download_state = "importPending"; }) (
+            timeline (minute: if minute < 3 || (minute >= 16 && minute < 49) then 3 else 0)
+          ))
+          # Distinct status buckets for the same import state must add up.
+          (series "sonarr_queue_total" (source "sonarr" // {
+            status = "completed";
+            download_status = "warning";
+            download_state = "importPending";
+          }) (
+            timeline (minute: if minute >= 16 && minute < 49 then 2 else 0)
+          ))
+          # HD has pending items but no block. It must not clear the 4K fault.
+          (series "sonarr_system_health_issues" (source "sonarr-4k") (timeline (_: 0)))
+          (series "sonarr_queue_total" (source "sonarr-4k" // {
+            status = "completed";
+            download_status = "warning";
+            download_state = "importBlocked";
+          }) (
+            timeline (
+              minute:
+              if minute < 18 then 0
+              else if minute < 27 then 1
+              else if minute == 27 then "stale"
+              else if minute < 35 then "_"
+              else 0
+            )
+          ))
+          (series "prowlarr_system_health_issues" (source "prowlarr" // { check = "IndexerStatusCheck"; }) (
+            timeline (minute: if minute < 30 then 1 else if minute == 30 then "stale" else "_")
+          ))
+          # Exportarr emits one unlabeled zero after a healthy read, not a
+          # zero for the former check. An intervening failed read is unknown.
+          (series "prowlarr_system_health_issues" (source "prowlarr") (
+            timeline (minute: if minute < 33 then "_" else 0)
+          ))
+          (series "sabnzbd_paused" (source "sabnzbd") (
+            timeline (minute: if minute >= 16 && minute < 49 then 1 else 0)
+          ))
+        ];
+        metricsql_expr_test = [
+          (check "4m30s" "MediaImportBlocked" [ ])
+          (check "6m" "MediaImportBlocked" ((fault "radarr") ++ [ (retired // { severity = "warning"; }) ]))
+          (check "13m" "MediaImportBlocked" (fault "radarr"))
+          (check "15m" "MediaImportBlocked" (fault "radarr"))
+          (check "6m" "MediaTelemetryUnavailable" (fault "sonarr"))
+          (check "13m" "MediaTelemetryUnavailable" (fault "radarr"))
+          (check "15m" "MediaTelemetryUnavailable" (fault "radarr"))
+          (check "17m" "MediaTelemetryUnavailable" [ ])
+          (check "17m" "MediaImportBlocked" [ ])
+          (check "25m" "MediaImportBlocked" (fault "sonarr-4k"))
+          (check "34m" "MediaTelemetryUnavailable" (fault "sonarr-4k"))
+          (check "34m" "MediaImportBlocked" (fault "sonarr-4k"))
+          (check "36m" "MediaTelemetryUnavailable" [ ])
+          (check "36m" "MediaImportBlocked" [ ])
+          (check "11m" "MediaDownloadClientUnavailable" (fault "sonarr"))
+          (check "12m" "MediaDownloadClientUnavailable" (fault "sonarr"))
+          (check "13m" "MediaDownloadClientUnavailable" [ ])
+          (check "28m" "MediaIndexerUnavailable" (fault "prowlarr"))
+          (check "32m" "MediaIndexerUnavailable" (fault "prowlarr"))
+          (check "34m" "MediaIndexerUnavailable" [ ])
+          (check "45m" "MediaImportPending" [ ])
+          (check "47m" "MediaImportPending" (fault "sonarr"))
+          (panelReading "47m" "Queue items awaiting import" "A" { radarr = 0; sonarr = 5; sonarr-4k = 0; })
+          (panelReading "25m" "Queue items awaiting import" "B" { radarr = 0; sonarr = 0; sonarr-4k = 1; })
+          (panelReading "34m" "Acquisition APIs" "A" {
+            radarr = 1;
+            sonarr = 1;
+            sonarr-4k = 0;
+            prowlarr = 1;
+            sabnzbd = 1;
+          })
+          (panelReading "47m" "SABnzbd queue" "A" { sabnzbd = 1; })
+          (panelReading "50m" "SABnzbd queue" "A" { sabnzbd = 0; })
+          (check "47m" "MediaDownloadPaused" (fault "sabnzbd"))
+          (check "50m" "MediaImportPending" [ ])
+          (check "50m" "MediaDownloadPaused" [ ])
+        ];
+      }
+    )
     {
       name = dashboardTestName;
       interval = "30s";
@@ -1650,6 +1791,7 @@ in
                 (aspect.den.aspects.kubernetes.services.monitoring.alerting.k8s-manifests {
                   cluster = {
                     inherit hostName;
+                    inherit (config.den.clusters.prod-home) settings;
                   };
                   routes = { };
                   computeResources.instance = "compute-1";

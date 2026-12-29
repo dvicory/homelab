@@ -54,6 +54,8 @@ positive:
       application-source-confinement]
     argoproj.io/v1alpha1/Application/argocd/media-access: [application-lifecycle, application-directory-source,
       application-source-confinement]
+    argoproj.io/v1alpha1/Application/argocd/media-acquisition: [application-lifecycle, application-directory-source,
+      application-source-confinement]
     argoproj.io/v1alpha1/Application/argocd/media-configuration: [application-lifecycle, application-directory-source,
       application-source-confinement]
     argoproj.io/v1alpha1/Application/argocd/media-ingress: [application-lifecycle, application-directory-source,

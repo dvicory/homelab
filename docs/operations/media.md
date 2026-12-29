@@ -146,6 +146,12 @@ Replace the affected **Pods**, then reconcile the dependent connections:
 | `PROWLARR_API_KEY` | `deployment/prowlarr` | Configarr |
 | `SEERR_API_KEY` | `statefulset/seerr` | Seerr helper |
 
+Exportarr also reads its key at startup. In the context-bound shell
+below, use `k -n media rollout restart deployment/exportarr-sonarr deployment/exportarr-sonarr-4k`
+after rotating or rolling back `SONARR_API_KEY`. For other API keys
+restart only the matching exporter. Arr keys must be 20–32 alphanumeric
+characters; the standard generator makes 32.
+
 Fence **all** old writers before publication: a Job that already read
 the old Secret can restore old connection credentials later. CronJob
 concurrency and process locks do not fence generations, and hook
@@ -554,6 +560,27 @@ unset the parent variables or run cleanup separately after a stopped
 block. Once successful cleanup and restored policies are confirmed,
 unpause SAB and resume requests. On failed recovery leave writers fenced;
 do not silently resume automation or erase recovery evidence.
+
+### Refresh monitoring separately
+
+After normal service, the saved Argo policies and downloads are
+restored, restart the affected exporters in the same context-bound
+shell. For this example, after either rotation or rollback:
+
+```sh
+(
+  k -n media rollout restart deployment/exportarr-radarr deployment/exportarr-sabnzbd || exit
+  for app in exportarr-radarr exportarr-sabnzbd; do
+    k -n media rollout status deployment/"$app" --timeout=600s || exit
+  done
+)
+```
+
+TCP readiness does not prove key adoption. On the Media acquisition
+dashboard, require fresh **Reporting** readings for Radarr and SABnzbd
+after their old exporter Pods terminate. If absent or unknown, check the
+exporter rollout, key references and API connectivity. Do not roll back
+working credentials or suspend normal service to repair monitoring.
 
 ## Reconciliation failures
 

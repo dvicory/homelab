@@ -35,6 +35,7 @@
       cluster,
       routes,
       computeResources,
+      mediaExporters,
       ...
     }:
     let
@@ -55,46 +56,19 @@
       routePrefix =
         route:
         if route == null || route.pathPrefix == "/" then "" else lib.removeSuffix "/" route.pathPrefix;
-      factFor =
-        {
-          namespace,
-          service,
-          port,
-          routeKey,
-          apiSecretKey ? null,
-        }:
+      routeFor =
+        fact:
         let
-          route = if routeKey == null then null else builtins.getAttr routeKey routes;
-          prefix = routePrefix route;
+          key = fact.routeKey or fact.service;
         in
-        {
-          inherit
-            namespace
-            service
-            port
-            routeKey
-            apiSecretKey
-            ;
-          routePrefix = prefix;
-          externalUrl = if route == null then null else "https://${builtins.head route.hostnames}${prefix}";
-        };
-      arrFacts = kind: lib.mapAttrs (_: cfg: factFor cfg.integration) settings.${kind};
-      services = {
-        prowlarr = factFor (
-          cluster.settings.kubernetes.services.prowlarr.integration // { routeKey = "prowlarr"; }
-        );
-        sabnzbd = factFor (
-          cluster.settings.kubernetes.services.sabnzbd.integration // { routeKey = "sabnzbd"; }
-        );
-        seerr = factFor (
-          cluster.settings.kubernetes.services.seerr.integration // { routeKey = "requests"; }
-        );
-        radarr = arrFacts "radarr";
-        sonarr = arrFacts "sonarr";
-      };
+        if key == null then null else routes.${key};
+      externalUrl =
+        route: if route == null then null else "https://${builtins.head route.hostnames}${routePrefix route}";
       apps = {
         jellyfin = cluster.settings.kubernetes.services.jellyfin.integration;
-        inherit (services) prowlarr sabnzbd seerr;
+        prowlarr = cluster.settings.kubernetes.services.prowlarr.integration;
+        sabnzbd = cluster.settings.kubernetes.services.sabnzbd.integration;
+        seerr = cluster.settings.kubernetes.services.seerr.integration // { routeKey = "requests"; };
       };
       images = builtins.mapAttrs (_: image: "${image.repository}:${image.tag}@${image.digest}") {
         configarr = {
@@ -109,23 +83,18 @@
         };
       };
       trashRevision = policySource.revision;
-      prowlarrSecretKey = services.prowlarr.apiSecretKey;
+      prowlarrSecretKey = apps.prowlarr.apiSecretKey;
       yaml = builtins.toJSON;
       endpoint =
-        fact: "http://${fact.service}.${fact.namespace}.svc:${toString fact.port}${fact.routePrefix}";
+        fact: "http://${fact.service}.${fact.namespace}.svc:${toString fact.port}${routePrefix (routeFor fact)}";
       instancePolicy =
-        {
-          kind,
-          instanceName,
-          cfg,
-          ...
-        }:
+        kind: cfg:
         let
-          fact = services.${kind}.${instanceName};
+          fact = cfg.integration;
         in
         {
           url = endpoint fact;
-          externalUrl = fact.externalUrl;
+          externalUrl = externalUrl (routeFor fact);
           root = cfg.root;
           category = cfg.category;
           profile = (profileData kind cfg.defaultQualityProfile).name;
@@ -135,7 +104,6 @@
 
       instanceYaml =
         {
-          cluster,
           kind,
           instances,
         }:
@@ -143,13 +111,7 @@
           instanceName:
           let
             cfg = builtins.getAttr instanceName instances;
-            desired = instancePolicy {
-              inherit
-                kind
-                instanceName
-                cfg
-                ;
-            };
+            desired = instancePolicy kind cfg;
             categoryField = if kind == "radarr" then "movie_category" else "tv_category";
             formats = requiredFormats.${kind};
             tier = formats.tiers.${if cfg.role == "4k" then "uhd" else "hd"} or { };
@@ -243,21 +205,12 @@
         ) (builtins.attrNames instances);
 
       seerrPolicy =
-        cluster: kind: instances:
+        kind: instances:
         let
           selected = role: lib.filter (name: instances.${name}.role == role) (builtins.attrNames instances);
           standard = selected "standard";
           fourK = selected "4k";
-          fact =
-            name:
-            (instancePolicy {
-              inherit kind;
-              cfg = instances.${name};
-              instanceName = name;
-            })
-            // {
-              inherit name;
-            };
+          fact = name: instancePolicy kind instances.${name} // { inherit name; };
         in
         assert lib.assertMsg (
           builtins.length standard == 1
@@ -278,7 +231,7 @@
             kind:
             lib.concatMapStringsSep "\n" (line: "  ${line}") (
               lib.splitString "\n" (instanceYaml {
-                inherit cluster kind;
+                inherit kind;
                 instances = settings.${kind};
               })
             );
@@ -286,10 +239,10 @@
             lib.concatMap
               (
                 kind:
-                lib.mapAttrsToList (instanceName: cfg: {
-                  name = "homelab-${services.${kind}.${instanceName}.service}";
+                lib.mapAttrsToList (_: cfg: {
+                  name = "homelab-${cfg.integration.service}";
                   implementation = if kind == "radarr" then "Radarr" else "Sonarr";
-                  baseUrl = endpoint services.${kind}.${instanceName};
+                  baseUrl = endpoint cfg.integration;
                   apiSecretKey = cfg.apiSecretKey;
                   syncLevel = "fullSync";
                   prowlarrUrl = endpoint apps.prowlarr;
@@ -340,13 +293,13 @@
         {
           seerr = builtins.toJSON {
             arr = {
-              radarr = seerrPolicy cluster "radarr" settings.radarr;
-              sonarr = seerrPolicy cluster "sonarr" settings.sonarr;
+              radarr = seerrPolicy "radarr" settings.radarr;
+              sonarr = seerrPolicy "sonarr" settings.sonarr;
             };
             seerr = {
               inherit (apps.seerr) apiSecretKey;
               url = endpoint apps.seerr;
-              applicationUrl = apps.seerr.externalUrl;
+              applicationUrl = externalUrl (routeFor apps.seerr);
             };
             jellyfin = {
               namespace = apps.jellyfin.namespace;
@@ -354,7 +307,7 @@
               port = apps.jellyfin.port;
               useSsl = jellyfinRoute.backendTLS;
               urlBase = routePrefix jellyfinRoute;
-              externalHostname = "https://${builtins.head jellyfinRoute.hostnames}${routePrefix jellyfinRoute}";
+              externalHostname = externalUrl jellyfinRoute;
               username = cluster.settings.kubernetes.services.jellyfin.administrator;
               # Only the video libraries intended for requests.
               libraries = map (library: { inherit (library) name collectionType; }) (
@@ -487,13 +440,10 @@
         };
       };
 
-      secretName = cluster.settings.kubernetes.services.media.configurationSecret;
-      arrSecretKeys = lib.unique (
-        map (cfg: cfg.apiSecretKey) (
-          builtins.attrValues cluster.settings.kubernetes.services.media.radarr
-          ++ builtins.attrValues cluster.settings.kubernetes.services.media.sonarr
-        )
-      );
+      secretName = settings.configurationSecret;
+      arrSecretKeys = lib.unique (map (cfg: cfg.apiSecretKey) (
+        builtins.attrValues settings.radarr ++ builtins.attrValues settings.sonarr
+      ));
       generatedPolicy = policyConfig cluster routes;
       configurationData = {
         "config.yml" = configarrConfig cluster;
@@ -760,6 +710,136 @@
         }
       ];
       seerrScript = builtins.readFile ./seerr.mjs;
+      exporter =
+        source:
+        let
+          inherit (source) app namespace port;
+          name = source.service;
+          metadata = {
+            inherit namespace name;
+            inherit (source) labels;
+          };
+          env = {
+            URL = endpoint source.target;
+            PORT = toString port;
+            REQUEST_TIMEOUT = "5s";
+            # Redirect errors may include SAB's query key. Suppress slog
+            # through ERROR and rely on the collector error metrics.
+            LOG_LEVEL = "ERROR+1";
+          }
+          // lib.optionalAttrs (app != "sabnzbd") {
+            DISABLE_HISTORY_METRICS = "true";
+          }
+          // lib.optionalAttrs (app == "radarr" || app == "sonarr") {
+            ENABLE_UNKNOWN_QUEUE_ITEMS = "true";
+            DISABLE_WANTED_METRICS = "true";
+          }
+          // lib.optionalAttrs (app == "sonarr") {
+            DISABLE_EPISODE_METRICS = "true";
+            DISABLE_QUALITY_METRICS = "true";
+          };
+        in
+        [
+          # The same Application installs each policy before its credentialed
+          # Pod and prunes it last. Sibling Applications can sync independently.
+          {
+            apiVersion = "networking.k8s.io/v1";
+            kind = "NetworkPolicy";
+            metadata = {
+              inherit namespace;
+              name = "media-${name}-ingress";
+              annotations."argocd.argoproj.io/sync-wave" = "-1";
+            };
+            spec = {
+              podSelector.matchLabels = metadata.labels;
+              policyTypes = [ "Ingress" "Egress" ];
+              ingress = [
+                {
+                  from = [ cluster.settings.kubernetes.services.monitoring.integration.scraper ];
+                  ports = [ { protocol = "TCP"; inherit port; } ];
+                }
+              ];
+              egress = [
+                {
+                  to = [ { podSelector.matchLabels = source.backend; } ];
+                  ports = [ { protocol = "TCP"; inherit (source.target) port; } ];
+                }
+                {
+                  to = [
+                    {
+                      namespaceSelector.matchLabels."kubernetes.io/metadata.name" = "kube-system";
+                      podSelector.matchLabels."k8s-app" = "kube-dns";
+                    }
+                  ];
+                  ports = map (protocol: { inherit protocol; port = 53; }) [ "TCP" "UDP" ];
+                }
+              ];
+            };
+          }
+          {
+            apiVersion = "v1";
+            kind = "Service";
+            inherit metadata;
+            spec = {
+              selector = metadata.labels;
+              ports = [
+                {
+                  name = "metrics";
+                  inherit port;
+                }
+              ];
+            };
+          }
+          {
+            apiVersion = "apps/v1";
+            kind = "Deployment";
+            inherit metadata;
+            spec = {
+              selector.matchLabels = metadata.labels;
+              template = {
+                metadata.labels = metadata.labels;
+                spec = {
+                  automountServiceAccountToken = false;
+                  enableServiceLinks = false;
+                  securityContext = {
+                    runAsUser = 1000;
+                    runAsGroup = 1000;
+                    runAsNonRoot = true;
+                    seccompProfile.type = "RuntimeDefault";
+                  };
+                  containers = [
+                    {
+                      name = "exportarr";
+                      # Upstream linux/amd64, revision 88b9d3d0. v2.3 mislabels
+                      # mixed queues and emits no sample for an empty one.
+                      image = "ghcr.io/onedr0p/exportarr@sha256:6c0bcd481705f85ea71d698c4d876afc708cfbc2a2a62cfba5e256eda9260d5e";
+                      args = [ app ];
+                      env = lib.mapAttrsToList (name: value: { inherit name value; }) env ++ [
+                        ((secretEnv secretName source.target.apiSecretKey) // { name = "API_KEY"; })
+                      ];
+                      securityContext = {
+                        allowPrivilegeEscalation = false;
+                        readOnlyRootFilesystem = true;
+                        capabilities.drop = [ "ALL" ];
+                      };
+                      resources = {
+                        requests = {
+                          cpu = "25m";
+                          memory = "64Mi";
+                        };
+                        limits = {
+                          cpu = "500m";
+                          memory = "256Mi";
+                        };
+                      };
+                      readinessProbe.tcpSocket.port = port;
+                    }
+                  ];
+                };
+              };
+            };
+          }
+        ];
     in
     assert lib.assertMsg (
       coordination.uid == 1000
@@ -829,6 +909,13 @@
           (periodic "media-configarr" 7 configarrJob)
           (periodic "media-config-seerr" 37 (seerrJob false))
         ];
+      };
+      # Sync alongside monitoring: a failed exporter must not block the
+      # collector that reports its failure on a fresh cluster.
+      applications.media-acquisition = {
+        namespace = "media";
+        annotations."argocd.argoproj.io/sync-wave" = "6";
+        objects = lib.concatMap exporter mediaExporters;
       };
     };
 }
