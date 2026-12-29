@@ -23,9 +23,11 @@ let
     }.
     Build one with `nix build --no-link -L .#ciJobs.${system}.<group>`.
   '';
-  applicationSection = system: application: ''
-    ### `${application.name}` on `${system}`
-
+  applicationInstructions = application: if application.name == "qualify-dependency-track" then ''
+    Hosted runner only. Check the latest completed **Software vulnerability
+    inventory** run on `main`. It must have succeeded in the last seven days
+    and include `compute-1` and Argo Redis. PRs and older runs do not qualify.
+  '' else ''
     Executor requirements: ${
       lib.concatMapStringsSep ", " quote (
         builtins.attrNames (lib.filterAttrs (_: enabled: enabled) application.requirements)
@@ -62,7 +64,11 @@ let
     }```
 
     To use the hosted executor for a reviewed ref instead:
+  '';
+  applicationSection = system: application: ''
+    ### `${application.name}` on `${system}`
 
+    ${applicationInstructions application}
     ```sh
     gh workflow run ci.yml --ref "$REF" -f system=${system} -f check=${application.name}
     ```
