@@ -358,6 +358,8 @@ def validate_metadata(metadata):
 
 def prepare_declaration():
     CANDIDATES.mkdir(exist_ok=True)
+    branch = None
+    stage = "metadata"
     try:
         data = pathlib.Path(os.environ["RENOVATE_POST_UPGRADE_COMMAND_DATA_FILE"])
         if data.stat().st_size > 4096:
@@ -365,16 +367,31 @@ def prepare_declaration():
         metadata = json.loads(data.read_text())
         metadata["revision"] = run("git", "rev-parse", "HEAD")
         key = validate_metadata(metadata)
+        branch = metadata["branch"]
+        # A terminated hook cannot record its exception. Never seal a partial set.
+        pending = CANDIDATES / (key + ".pending")
+        pending.touch(exist_ok=False)
+        stage = "base image"
         image = BASE_IMAGE.read_text().strip()
         if not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
             raise ValueError("expected a local immutable Nix image ID")
         # Renovate's main revision may differ from the workflow ref.
+        stage = "source isolation"
         with disposable_source():
-            generate_in_disposable(repair_owners(), image=image)
+            stage = "owner refresh"
+            input_changed = repair_owners()
+            stage = "flake and output generation" if input_changed else "output generation"
+            generate_in_disposable(input_changed, image=image)
+            stage = "patch validation"
             write_patch(CANDIDATES / (key + ".patch"), declarations=True)
+            stage = "source cleanup"
+        stage = "candidate record"
         (CANDIDATES / (key + ".json")).write_text(json.dumps(metadata, sort_keys=True) + "\n")
+        pending.unlink()
     except BaseException:
-        (CANDIDATES / "failed").write_text("A preparation hook failed; no candidates may be exported.\n")
+        # Renovate catches hook errors. Keep only the stage and a validated branch.
+        with (CANDIDATES / "failed").open("a") as failures:
+            failures.write(f"{branch}: {stage}\n" if branch else f"{stage}\n")
         raise
 
 
@@ -404,8 +421,11 @@ def candidate_files(directory):
 
 def seal_candidates():
     CANDIDATES.mkdir(exist_ok=True)
-    if (CANDIDATES / "failed").exists():
-        raise ValueError("Renovate caught a preparation failure; refusing all artifact export")
+    failures = CANDIDATES / "failed"
+    if failures.exists():
+        raise ValueError("Preparation failed; refusing all artifact export:\n" + failures.read_text().rstrip())
+    if any(CANDIDATES.glob("*.pending")):
+        raise ValueError("Interrupted preparation; refusing all artifact export")
     keys = sorted(path.stem for path in CANDIDATES.glob("*.json") if path.name != "manifest.json")
     (CANDIDATES / "manifest.json").write_text(json.dumps(keys) + "\n")
     candidates = list(candidate_files(CANDIDATES))
@@ -562,19 +582,36 @@ chart = lib.helm.downloadHelmChart {
                 with contextlib.redirect_stdout(None):
                     seal_candidates()
                 assert json.loads((CANDIDATES / "manifest.json").read_text()) == [key]
-                os.environ.pop("RENOVATE_POST_UPGRADE_COMMAND_DATA_FILE", None)
+                data = live / "command.json"
+                os.environ["RENOVATE_POST_UPGRADE_COMMAND_DATA_FILE"] = str(data)
+                data.write_text(json.dumps(dict(metadata, branch="untrusted\n::warning::invalid")))
                 try:
                     prepare_declaration()
-                except KeyError:
-                    pass
-                else:
-                    raise AssertionError("missing preparation metadata accepted")
-                try:
-                    seal_candidates()
                 except ValueError:
                     pass
                 else:
+                    raise AssertionError("invalid preparation metadata accepted")
+                data.write_text(json.dumps(metadata))
+                with patch(__name__ + ".BASE_IMAGE", live / "unavailable-image"):
+                    try:
+                        prepare_declaration()
+                    except FileNotFoundError:
+                        pass
+                    else:
+                        raise AssertionError("missing base image accepted")
+                try:
+                    seal_candidates()
+                except ValueError as error:
+                    assert str(error).splitlines()[1:] == ["metadata", metadata["branch"] + ": base image"]
+                else:
                     raise AssertionError("failed preparation allowed artifact export")
+                (CANDIDATES / "failed").unlink()
+                try:
+                    seal_candidates()
+                except ValueError as error:
+                    assert "Interrupted preparation" in str(error)
+                else:
+                    raise AssertionError("interrupted preparation exported a partial set")
         finally:
             os.chdir(original)
     print("dependency-update isolation self-check passed")
