@@ -96,12 +96,32 @@ def test_nix_metrics():
     assert data['expensive'] == [dict(name='tool', seconds=3, count=3)]
     assert 'private' not in json.dumps(data) and '/nix/store' not in json.dumps(data)
     retry = dict(id=1, run_attempt=2, event='pull_request')
+    add(1, 'ci-receipt-bootstrap-1', archive(**{'groups.json': dict(inactiveGroups=[], receipts=[])}))
     intact = collect(retry, api, jobs)
+    assert intact['total'] == data['total']
+    runs[1].pop()
     add(1, 'ci-receipt-bootstrap-1', archive(**{'groups.json': dict(inactiveGroups='checks')}))
     damaged = collect(retry, api, jobs)
     assert damaged['total'] is None and damaged['runtime'] == intact['runtime']
     assert damaged['built'] == 3 and damaged['activities'] == intact['activities']
+    assert damaged['activitiesTruncated'] and damaged['membersTruncated']
     runs[1].pop()
+    # A retry can leave a prior worker's sidecar without its current layout.
+    # Independent runtime samples don't depend on that layout.
+    saved, runs[1] = runs[1], []
+    add(1, 'ci-receipt-aarch64-darwin-checks-group-1', archive(**{'nix.jsonl': worker}))
+    add(1, 'ci-receipt-aarch64-darwin-runtime-group-1', archive(**{'nix.jsonl': worker}))
+    for layout in (None, 'invalid', [], ['checks']):
+        if layout is not None:
+            add(1, 'ci-receipt-bootstrap-1', archive(**{'groups.json': dict(inactiveGroups=layout)}))
+        retried = collect(retry, api, jobs)
+        groups = {a['group'] for a in retried['activities']}
+        assert groups == ({'checks', 'runtime'} if layout == [] else {'runtime'})
+        assert retried['built'] == retried['buildSeconds'] == (2 if layout == [] else 1)
+        assert retried['activitiesTruncated'] == retried['membersTruncated'] == (layout in (None, 'invalid'))
+        if layout is not None:
+            runs[1].pop()
+    runs[1] = saved
     conclusion = None
     pending = collect(dict(id=1, run_attempt=1, event='pull_request'), api, jobs)
     assert pending['pendingBase'] and pending['unchangedMisses'] is pending['repeatDispatches'] is None
