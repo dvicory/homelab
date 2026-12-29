@@ -22,6 +22,7 @@ CANDIDATES = TRUSTED_ROOT / ".github/dependency-update-candidates"
 BASE_IMAGE = TRUSTED_ROOT / ".github/dependency-update-base"
 MAX_BYTES = 32 * 1024 * 1024
 MAX_FILES = 4096
+README_HEADER = b"<!-- provenance: generated from evaluated Den entities and Nixidy Gateway objects by modules/flake/docs/readme.nix;"
 
 
 def run(*args):
@@ -92,6 +93,8 @@ def safe_path(name):
 
 
 def generated_path(name):
+    if name == "README.md":
+        return True
     if not safe_path(name):
         return False
     path = pathlib.PurePosixPath(name)
@@ -104,6 +107,11 @@ def declaration_path(name):
         name == "flake.nix" or (
             name.startswith(("modules/meta/", "modules/den/", "modules/flake/")) and name.endswith(".nix")
             and name != "modules/den/aspects/kubernetes/services/jellyfin.nix")))
+
+
+def incoming_path(name):
+    # Only the canonical writer may change the generated root README.
+    return name != "README.md" and declaration_path(name)
 
 
 def regular_path(name, missing=False):
@@ -166,6 +174,13 @@ def index_regular(names):
         mode = metadata.split()[1]
         if mode not in (b"100644", b"000000"):
             raise ValueError(f"non-regular candidate index entry: {name}")
+        if name == "README.md":
+            # Git may report the tracked spelling after a case-only rename.
+            if name not in os.listdir() or metadata.split()[0] != b":100644" or mode != b"100644":
+                raise ValueError("expected an existing regular README.md")
+            for ref in ("HEAD:README.md", ":README.md"):
+                if not subprocess.check_output(["git", "show", ref]).startswith(README_HEADER):
+                    raise ValueError("README.md is not a generated file")
         staged[name] = mode
     if staged.keys() != set(names):
         raise ValueError("staged paths differ from the admitted candidate")
@@ -196,6 +211,8 @@ def apply_patch(path, declarations=False):
         return
     names = patch_paths(path, declarations)
     for name in names:
+        if not incoming_path(name):
+            raise ValueError(f"unexpected initial source change: {name}")
         regular_path(name, missing=True)
     # Validate resulting index modes before materializing files.
     subprocess.run(["git", "apply", "--cached", "--", str(path)], check=True)
@@ -214,7 +231,7 @@ def disposable_source():
     base = run("git", "rev-parse", "HEAD")
     names = changed_paths()
     for name in names:
-        if not declaration_path(name):
+        if not incoming_path(name):
             raise ValueError(f"unexpected initial source change: {name}")
         regular_path(name, missing=True)
     patch = subprocess.check_output(["git", "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "HEAD"])
@@ -270,7 +287,7 @@ def generate_in_disposable(input_changed=False, *, image=NIX_IMAGE, warm=False):
     ]
     setup = """set -euo pipefail
 fix_ownership() {
-  for output in flake.nix flake.lock docs generated/manifests; do
+  for output in flake.nix flake.lock README.md docs generated/manifests; do
     if [ -e "$output" ] || [ -L "$output" ]; then chown -hR "$OUTPUT_OWNER" "$output"; fi
   done
 }
@@ -459,7 +476,8 @@ chart = lib.helm.downloadHelmChart {
         raise AssertionError("ambiguous inherited chart owner accepted")
     new = "sha256-BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB="
     assert field(replace_hash(text, field(text, "chartHash"), new), "chartHash") == new
-    for name in [".github/workflows/evil.yml", "../flake.lock", "docs/../evil.md", "docs/.git/config.md", "README.md", "docs/README.md"]:
+    for name in [".github/workflows/evil.yml", "../flake.lock", "docs/../evil.md", "docs/.git/config.md",
+                 "readme.md", "Readme.md", "docs/README.md", "docs/readme.md", "./README.md"]:
         assert not declaration_path(name), name
     assert declaration_path("modules/meta/inputs.nix") and generated_path("docs/operations/example.md")
     original = pathlib.Path.cwd()
@@ -542,10 +560,30 @@ chart = lib.helm.downloadHelmChart {
         try:
             subprocess.run(["git", "init", "--quiet"], check=True)
             pathlib.Path("flake.lock").write_text("before\n")
-            subprocess.run(["git", "add", "flake.lock"], check=True)
+            readme = pathlib.Path("README.md")
+            original_readme = README_HEADER + b" regenerate with nix run .#write-files. -->\nold\n"
+            readme.write_bytes(original_readme)
+            subprocess.run(["git", "add", "flake.lock", "README.md"], check=True)
             subprocess.run(["git", "-c", "user.name=test", "-c", "user.email=test@example.test", "commit", "--quiet", "-m", "base"], check=True)
             pathlib.Path("flake.lock").write_text("candidate\n")
             live = pathlib.Path.cwd()
+            readme.write_bytes(original_readme + b"direct edit\n")
+            try:
+                with disposable_source():
+                    raise AssertionError("incoming README change accepted")
+            except ValueError as error:
+                assert "initial source" in str(error)
+            readme.write_bytes(original_readme)
+            for spelling, content in [("readme.md", original_readme + b"edit\n"), ("README.md", b"handwritten\n")]:
+                with disposable_source():
+                    readme.rename(spelling)
+                    pathlib.Path(spelling).write_bytes(content)
+                    try:
+                        write_patch(live / "refused.patch")
+                    except ValueError:
+                        pass
+                    else:
+                        raise AssertionError("noncanonical README output accepted")
             try:
                 with disposable_source():
                     assert pathlib.Path("flake.lock").read_text() == "candidate\n"
@@ -572,7 +610,10 @@ chart = lib.helm.downloadHelmChart {
             with patch(__name__ + ".CANDIDATES", live / "exports"), patch.dict(os.environ):
                 output = live / "lock.patch"
                 with disposable_source():
+                    readme.write_bytes(original_readme.replace(b"old\n", b"new\n"))
                     write_patch(output)
+                assert set(patch_paths(output)) == {"flake.lock", "README.md"}
+                assert readme.read_bytes() == original_readme
                 CANDIDATES.mkdir()
                 metadata = {"branch": "dependency-update/renovate/example", "base": "main",
                             "revision": run("git", "rev-parse", "HEAD")}
