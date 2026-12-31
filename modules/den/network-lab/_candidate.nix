@@ -25,6 +25,7 @@ let
   };
 in
 {
+  wanTransit = 3900;
   primary = "edge";
   standby = "t730";
 

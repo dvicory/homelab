@@ -13,13 +13,36 @@ nix eval --json "path:$PWD#homeNetworkLab.routers" | jq
 
 For a change review, save `nix eval --json "path:$PWD#homeNetworkLab.plan" | jq -S` before and after editing [_candidate.nix](_candidate.nix), then compare with `diff -u`. Use the same approach for `routers`. With inputs cached, add `--offline` to the Nix commands.
 
+## Compare wiring and failure domains
+
+Generate the standalone interactive map from the flake. Write the result outside the source tree. Open the file locally, switch layouts, and select a failure or the recovery wiring view.
+
+```sh
+nix eval --raw "path:$PWD#homeNetworkLab.atlas" > /tmp/home-network-atlas.html
+nix eval --json "path:$PWD#homeNetworkLab.layouts.split" | jq '.hostPorts, .scenarios.lanBreak'
+```
+
+[The layout definitions](_layouts.nix) use the host's checked-in Facter inventory for NIC type and nominal speed. The assignments are proposed. Nothing queries live link status during evaluation.
+
+| Layout | eno1 · 10 Gb | eno2 · 10 Gb | eno3 · 1 Gb |
+| --- | --- | --- | --- |
+| Separate WAN (preferred) | Fiber 3 to Omada, filtered LAN bridge for VM and host | Fiber 1 to MikroTik, WAN only | Spare |
+| Router on a stick | Application trunk to ICX | Fiber 1 to MikroTik, tagged WAN and LAN | Spare |
+| Dedicated router ports | Fiber 3 to Omada for VM LAN | Fiber 1 to MikroTik, WAN only | Application trunk to ICX |
+
+The preferred layout places the app host and VM on separate ports of a virtual switch. Only the router port takes the full LAN trunk. The host takes the server VLAN subset. LAN and application traffic share the physical port. Garage traffic from the ICX to that host consumes both inter-room LAN fibers. The stick variant instead needs a local LAN trunk between the MikroTik and Omada, plus a local transit tag on the VM trunk. That tag does not describe ISP tagging. The WAN reaches neither the AP nor the Omada. The dedicated layout caps external application traffic at 1 Gb. All three keep eno4 spare.
+
+`plan` is the original two-router-port fixture. `layouts` adds port assignments and alternatives. The VM test still models two guest interfaces and abstract Ethernet segments. It does not exercise the specific physical bridge, trunk or switch implementation. The HTML template supplies diagram positions and labels. Nix owns wiring, VLANs, host attachment, failure scenarios and paths. If adding a device or run, update its display placement too.
+
+The amber warning marks loss of peer contact while both routers retain a physical path to the handoff. Absence of a warning never authorizes failover. A path to the service network does not imply that DNS, firewall policy, ingress, application or storage works. The host OS can stop while iDRAC stays powered.
+
 ## What the model means
 
 - [The Den option](default.nix) holds a typed lab fixture. Names identify devices and their logical ports. A link declares both ends once. A VM endpoint stands for a dedicated connection through its host. No passthrough, bridge, NIC or actual port assignment is implied.
-- [The plan](_plan.nix) produces versioned JSON. Each switch port has a peer, plane, cable run, native segment, PVID and tagged VLAN IDs. On LAN trunks, null native means discard untagged data. WAN and OOB are separate untagged networks with no assigned LAN VLAN ID. The MikroTik needs explicit separation between its WAN ports and management CPU. Never translate null PVID to a vendor default automatically.
+- [The plan](_plan.nix) produces versioned JSON. Each switch port has a peer, plane, cable run, native segment, PVID and tagged VLAN IDs. On LAN trunks, null native means discard untagged data. The base layout keeps WAN and OOB on separate untagged networks. The MikroTik needs explicit separation between its WAN ports and management CPU. Never translate null PVID to a vendor default automatically.
 - Each scenario traces paths from the office AP to the handoff through each router, between the peers, and from a garage laptop to management ports. A path says the relevant links exist. It says nothing about service health, ownership, throughput, actual optics or power negotiation. A stopped host leaves its management controller powered. Losing garage power also removes that controller. All inter-room runs share one failure domain.
 - Fiber 1 carries WAN, 2 carries the access switch uplink to the ICX, 3 carries LAN straight to the VM, and 4 reaches the standby management NIC through suitable conversion. The copper carries OOB data and a proposed independent feed through a garage injector. Confirm actual support before energizing. Quad ports 3 and 4 remain free. Sync shares the LAN trunk on its own VLAN.
-- The model assumes an office switch with two suitable fiber uplinks and PoE for the AP. It assumes the host has two suitable router ports in addition to its existing connectivity. The physical AP, managed switches, media conversion and PoE feeds are modeled only. The VM test uses virtual Ethernet.
+- The model assumes an office switch with two suitable fiber uplinks and PoE for the AP. The physical AP, managed switches, media conversion and PoE feeds are modeled only. The VM test uses virtual Ethernet.
 
 ## What runs in the router test
 

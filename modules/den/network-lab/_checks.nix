@@ -3,6 +3,9 @@
   network,
   plan,
   routers,
+  layouts,
+  ports,
+  shared,
 }:
 let
   inherit (plan)
@@ -38,7 +41,67 @@ let
       a
       b
     ];
+  stick = layouts.stick;
   checks = {
+    availablePorts =
+      ports.eno1.gbps == 10 && ports.eno2.gbps == 10 && ports.eno3.gbps == 1 && ports.eno4.gbps == 1;
+    sharedTrunk =
+      stick.switches.mikrotik.ont.pvid == network.wanTransit
+      && stick.switches.mikrotik.backup.pvid == network.wanTransit
+      && builtins.elem network.wanTransit stick.switches.mikrotik.primary.tagged
+      && !(builtins.elem network.wanTransit stick.switches.mikrotik.lan.tagged)
+      && stick.switches.mikrotik.primary.pvid == null;
+    noWanLeak =
+      let
+        result = import ./_plan.nix {
+          inherit lib;
+          network = lib.recursiveUpdate shared {
+            links.office-trunk.tagged = shared.links.office-trunk.tagged ++ [ "wan" ];
+          };
+        };
+      in
+      builtins.elem "office-trunk: WAN or OOB boundary" result.errors;
+    reservedTransit = rejects { wanTransit = network.segments.home.vlan; } "WAN VLAN reused";
+    stickFailures =
+      stick.scenarios.intact.officeInternetPaths == both
+      && stick.scenarios.primaryLink.wanPeers == [ standby ]
+      && stick.scenarios.lanBreak.wanPeers == both
+      && !stick.scenarios.lanBreak.sync
+      && stick.scenarios.wanSwitchDown.clientPaths == [ standby ]
+      && scenarios.wanSwitchDown.clientPaths == both;
+    hostPorts = lib.all (
+      layout:
+      lib.all (name: ports ? ${name} && layout.links ? ${layout.hostPorts.${name}}) (
+        lib.attrNames layout.hostPorts
+      )
+      && lib.allUnique (lib.attrValues layout.hostPorts)
+    ) (lib.attrValues layouts);
+    bridgeFailure =
+      layouts.split.scenarios.lanBreak.servicePaths == [ ]
+      && layouts.stick.scenarios.lanBreak.servicePaths == [ standby ]
+      && layouts.split.scenarios.lanBreak.officeInternetPaths == [ standby ]
+      && layouts.split.scenarios.lanBreak.wanPeers == both;
+    commonFailures = lib.all (
+      layout:
+      let
+        s = layout.scenarios;
+      in
+      s.syncPartition.competingWan
+      && s.lanBreak.competingWan
+      && !s.vmDown.competingWan
+      && !s.intact.competingWan
+      && s.syncPartition.wanPeers == both
+      && !s.syncPartition.sync
+      && s.syncPartition.officeInternetPaths == both
+      && s.icxDown.servicePaths == (if layout.links ? uplink then both else [ ])
+      && s.icxDown.officeInternetPaths == both
+      && s.vmDown.servicePaths == [ standby ]
+      && s.hostDown.servicePaths == [ ]
+      && s.hostDown.officeInternetPaths == [ standby ]
+      && s.bundleCut.officeInternetPaths == [ standby ]
+      && s.oobDown.garageRecovery == [ ]
+      && s.oobDown.officeInternetPaths == both
+    ) (lib.attrValues layouts);
     gateways =
       a.priority > b.priority
       && a.noPreempt

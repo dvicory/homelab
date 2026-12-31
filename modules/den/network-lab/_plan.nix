@@ -39,14 +39,19 @@ let
   runs = filter (r: r != null) (map (l: l.run) (attrValues links));
   distinct = xs: builtins.length xs == builtins.length (unique xs);
   require = condition: message: lib.optional (!condition) message;
+  shared = links ? office-trunk;
+  bridged = links ? uplink;
+  primaryTag = name: shared && name == "primary-lan";
   isolated = {
     wan = [
       "frontier.ont"
       "mikrotik.ont"
-      "mikrotik.primary"
       "mikrotik.backup"
-      "${primary}.wan"
       "${standby}.quad1"
+    ]
+    ++ lib.optionals (!shared) [
+      "mikrotik.primary"
+      "${primary}.wan"
     ];
     oob = [
       "rescue.nic"
@@ -91,7 +96,14 @@ let
       let
         plane = special end;
       in
-      if plane == null then
+      if primaryTag name then
+        elem end [
+          "mikrotik.primary"
+          "${primary}.trunk"
+        ]
+        && link.native == null
+        && elem "wan" link.tagged
+      else if plane == null then
         !(elem "wan" carries || elem "oob" carries)
       else
         link.native == plane && link.tagged == [ ]
@@ -99,7 +111,24 @@ let
     ++ require (
       !(elem "sync" carries)
       || (
-        elem "omada" (nodes link) && lib.any (d: elem d routers) (nodes link) && elem "sync" link.tagged
+        elem "sync" link.tagged
+        && (
+          (
+            name == "primary-lan"
+            && elem primary (nodes link)
+            && elem (
+              if shared then
+                "mikrotik"
+              else if bridged then
+                "bridge"
+              else
+                "omada"
+            ) (nodes link)
+          )
+          || (bridged && name == "uplink" && elem "omada" (nodes link) && elem "bridge" (nodes link))
+          || (name == "backup-lan" && elem standby (nodes link) && elem "omada" (nodes link))
+          || (shared && name == "office-trunk" && elem "mikrotik" (nodes link) && elem "omada" (nodes link))
+        )
       )
     ) "${name}: sync outside router trunks";
 
@@ -113,6 +142,18 @@ let
     ++ require (lib.all (id: builtins.match "[a-z][a-z0-9-]*" id != null) (
       names ++ attrNames devices
     )) "invalid logical ID"
+    ++ require (
+      !shared
+      || (
+        !(links ? primary-wan)
+        && links.office-trunk.native == null
+        && lib.sort builtins.lessThan links.office-trunk.tagged == names
+      )
+    ) "invalid office trunk"
+    ++ require (!(elem network.wanTransit (map (s: s.vlan) (attrValues segments)))) "WAN VLAN reused"
+    ++ require (
+      !bridged || (links.uplink.native == null && lib.sort builtins.lessThan links.uplink.tagged == names)
+    ) "invalid bridge uplink"
     ++ require (distinct endpoints) "port reused"
     ++ require (distinct runs) "cable run reused"
     ++ require (distinct (map (s: s.vlan) (attrValues segments))) "duplicate VLAN"
@@ -142,7 +183,13 @@ let
     ) "unexpected AP membership"
     ++ require (lib.all (p: elem p endpoints) (isolated.oob ++ isolated.wan)) "missing isolated port"
     ++ require (lib.all
-      (name: links.${name}.native == null && lib.sort builtins.lessThan links.${name}.tagged == names)
+      (
+        name:
+        links.${name}.native == null
+        &&
+          lib.sort builtins.lessThan links.${name}.tagged
+          == lib.sort builtins.lessThan (names ++ lib.optional (primaryTag name) "wan")
+      )
       [
         "primary-lan"
         "backup-lan"
@@ -151,8 +198,15 @@ let
     ++ lib.concatLists (mapAttrsToList validateLink links);
 
   # Each link defines both ends. LAN trunks with no native segment drop
-  # untagged frames. Dedicated WAN and OOB links have no lab VLAN number.
-  vlan = s: if s == null then null else segments.${s}.vlan or null;
+  # untagged frames. WAN access ports map to the local transit VLAN on the shared layout.
+  vlan =
+    s:
+    if s == null then
+      null
+    else if s == "wan" && shared then
+      network.wanTransit
+    else
+      segments.${s}.vlan or null;
   ports =
     device:
     concatMapAttrs (
@@ -168,7 +222,9 @@ let
           pvid = vlan link.native;
           tagged = map vlan link.tagged;
           plane =
-            if
+            if elem "wan" link.tagged then
+              "mixed"
+            else if
               elem link.native [
                 "oob"
                 "wan"
@@ -188,6 +244,8 @@ let
       stoppedHosts ? [ ],
       bundle ? false,
       lostFeeds ? [ ],
+      broken ? [ ],
+      syncLost ? false,
     }:
     let
       alive =
@@ -205,6 +263,14 @@ let
             feed == "garage-poe" && (bundle || elem "garage" lostFeeds || links.alternate-power.run != "copper")
           )
         ) d.feeds;
+      failedLinks = attrNames (
+        filterAttrs (
+          name: l: elem name broken || (bundle && l.run != null) || !(lib.all alive (nodes l))
+        ) links
+      );
+      working = attrValues (removeAttrs links failedLinks);
+      sync = !syncLost && path "sync" primary standby;
+      wanPeers = filter (r: path "wan" r "frontier") routers;
       path =
         segment: src: dst:
         let
@@ -212,10 +278,10 @@ let
             key:
             concatMap (
               l:
-              lib.optionals (!(bundle && l.run != null) && elem segment (members l) && elem key (nodes l)) (
+              lib.optionals (elem segment (members l) && elem key (nodes l)) (
                 filter (d: d != key && alive d) (nodes l)
               )
-            ) (attrValues links);
+            ) working;
           reachable = builtins.genericClosure {
             startSet = lib.optional (alive src) { key = src; };
             operator =
@@ -229,7 +295,17 @@ let
       officeInternetPaths = filter (
         r: segments.home.internet && path "home" "wifi" r && path "wan" r "frontier"
       ) routers;
-      sync = path "sync" primary standby;
+      inherit failedLinks stoppedHosts;
+      offline = filter (d: !(alive d)) (attrNames devices);
+      inherit sync wanPeers;
+      # A sufficient warning condition, never a decision to promote a peer.
+      competingWan = !sync && wanPeers == routers;
+      clientPaths = filter (r: path "home" "wifi" r) routers;
+      # Physical path to the proposed ingress only. Host OS and application
+      # availability are separate from a powered iDRAC.
+      servicePaths = filter (
+        r: !(elem "hvn-hyp1" stoppedHosts) && path "home" "wifi" r && path "services" r "hvn-hyp1"
+      ) routers;
       garageRecovery = filter (d: path "oob" "rescue" d) [
         "hvn-hyp1"
         "icx"
@@ -246,7 +322,8 @@ in
       throw (lib.concatStringsSep "\n" errors)
     else
       {
-        schemaVersion = 1;
+        schemaVersion = 2;
+        inherit shared;
         status = "simulation";
         inherit
           devices
@@ -265,6 +342,21 @@ in
         wireless = mapAttrs (_: vlan) ssids;
         scenarios = mapAttrs (_: scenario) {
           intact = { };
+          syncPartition.syncLost = true;
+          vmDown.down = [ primary ];
+          standbyDown.down = [ standby ];
+          primaryLink.broken = [ (if shared then "primary-lan" else "primary-wan") ];
+          lanBreak.broken = [
+            (
+              if shared then
+                "office-trunk"
+              else if bridged then
+                "uplink"
+              else
+                "primary-lan"
+            )
+          ];
+          oobDown.down = [ "netgear" ];
           hostDown.stoppedHosts = [ "hvn-hyp1" ];
           icxDown.down = [ "icx" ];
           omadaDown.down = [ "omada" ];

@@ -7,6 +7,7 @@
 let
   network = config.den.networkLabs.home;
   inherit (import ./_plan.nix { inherit lib network; }) plan;
+  inherit (import ./_layouts.nix { inherit lib network plan; }) layouts ports shared;
   test = import ./_test.nix {
     inherit plan;
     pkgs = inputs.nixpkgs.legacyPackages.x86_64-linux;
@@ -39,13 +40,27 @@ in
   config = {
     den.networkLabs.home = import ./_candidate.nix;
     flake.homeNetworkLab = {
-      inherit plan routers test;
+      inherit
+        plan
+        routers
+        test
+        layouts
+        ports
+        ;
+      atlas =
+        builtins.replaceStrings
+          [ "@MODEL@" ]
+          [ (builtins.replaceStrings [ "<" ] [ "\\u003c" ] (builtins.toJSON { inherit layouts ports; })) ]
+          (builtins.readFile ./atlas.html);
       checks = import ./_checks.nix {
         inherit
           lib
           network
           plan
           routers
+          layouts
+          ports
+          shared
           ;
       };
     };

@@ -70,6 +70,8 @@ in
       };
     };
     ssids = field (types.attrsOf id);
+    # Local fabric VLAN for the untagged handoff, never a Frontier setting.
+    wanTransit = field (types.ints.between 1 4094);
     primary = field id;
     standby = field id;
   };
