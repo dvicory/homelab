@@ -7,6 +7,51 @@ let
 in
 {
   options = {
+    ups = field (
+      types.listOf (
+        types.enum [
+          "office"
+          "garage"
+        ]
+      )
+    );
+    household = registry {
+      label = field types.str;
+      segment = field (types.nullOr id);
+      timing = field (
+        types.enum [
+          "initial"
+          "future"
+        ]
+      );
+      intent = field types.str;
+    };
+    migration = field (
+      types.listOf (
+        types.submodule {
+          options = {
+            title = field types.str;
+            wan = field (
+              types.enum [
+                "vyos"
+                "vm"
+                "elected"
+              ]
+            );
+            t730 = field (
+              types.enum [
+                "live"
+                "isolated"
+                "install"
+                "standby"
+              ]
+            );
+            gate = field types.str;
+            rollback = field types.str;
+          };
+        }
+      )
+    );
     segments = registry {
       vlan = field (types.ints.between 1 4094);
       # Lab-only addressing convention, 10.77.<subnet>.0/24.

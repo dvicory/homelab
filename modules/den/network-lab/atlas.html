@@ -1,4 +1,5 @@
 <!doctype html>
+<!-- Generated from den.networkLabs.home. Edit modules/den/network-lab, then run the repository writer. -->
 <html lang="en">
   <head>
     <meta charset="utf-8" />
@@ -203,80 +204,402 @@
           max-width: 210px;
         }
       }
+
+      nav {
+        display: flex;
+        gap: 6px;
+        border-bottom: 1px solid var(--line);
+        margin-bottom: 14px;
+      }
+      nav button {
+        border: 0;
+        border-radius: 0;
+        font-weight: 600;
+        padding: 10px;
+        border-bottom: 2px solid transparent;
+      }
+      nav button[aria-pressed="true"] {
+        background: none;
+      }
+      .statusline {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+        margin-bottom: 12px;
+        color: var(--dim);
+        font-size: 13px;
+      }
+      .badge {
+        border-radius: 6px;
+        background: color-mix(in srgb, var(--sea) 10%, transparent);
+        color: var(--sea);
+        padding: 4px 8px;
+        font-weight: 650;
+      }
+      .steps {
+        display: grid;
+        gap: 0;
+        grid-template-columns: repeat(6, 1fr);
+        margin: 18px 0;
+      }
+      .steps button {
+        border: 0;
+        border-top: 3px solid var(--line);
+        border-radius: 0;
+        padding: 10px 6px;
+        text-align: left;
+        font-size: 13px;
+        line-height: 1.4;
+      }
+      .steps button[aria-pressed="true"] {
+        border-color: var(--sea);
+      }
+      .steps button[data-role="install"] {
+        border-color: var(--warn);
+      }
+      .steps button:hover {
+        background: var(--tile);
+      }
+      .steps b {
+        display: block;
+        font-size: 11px;
+        letter-spacing: 1px;
+        color: var(--dim);
+        margin-bottom: 4px;
+      }
+      .steps button[data-role="install"] b {
+        color: var(--warn);
+      }
+      .phase {
+        border: 1px solid var(--line);
+        padding: 16px;
+        border-radius: var(--radius, 12px);
+        background: var(--tile);
+      }
+      .phase h2 {
+        margin: 0 0 12px;
+        font-size: 19px;
+        letter-spacing: -0.5px;
+      }
+      .phase p {
+        margin: 4px 0 14px;
+      }
+      .phase p:last-child {
+        margin-bottom: 0;
+      }
+      .pair {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 12px;
+        margin: 0 0 16px;
+      }
+      .pair div {
+        border-left: 3px solid var(--sea);
+        padding-left: 10px;
+      }
+      .pair b {
+        display: block;
+        font-size: 15px;
+      }
+      .caution {
+        color: var(--warn);
+        margin: 14px 0;
+        font-size: 13px;
+      }
+      .flows {
+        display: grid;
+        grid-template-columns: 1fr auto 1.3fr auto 1.1fr;
+        align-items: stretch;
+        margin-bottom: 10px;
+        gap: 5px;
+      }
+      .flows span {
+        align-self: center;
+        color: var(--dim);
+      }
+      .flows div {
+        padding: 10px;
+        border-radius: 8px;
+        background: color-mix(in srgb, var(--sea) 9%, transparent);
+      }
+      .flows div b {
+        display: block;
+        font-size: 13px;
+        color: var(--sea);
+      }
+      .flows.apps div {
+        background: color-mix(in srgb, var(--violet) 10%, transparent);
+      }
+      .flows.apps div b {
+        color: var(--violet);
+      }
+      #serviceRows td {
+        text-align: left;
+        vertical-align: top;
+        padding: 9px 5px;
+        font-size: 13px;
+      }
+      #serviceRows td:nth-child(1) {
+        width: 24%;
+        font-weight: 600;
+      }
+      #serviceRows td:nth-child(2) {
+        width: 21%;
+        color: var(--dim);
+      }
+      @media (max-width: 580px) {
+        .steps {
+          grid-template-columns: repeat(3, 1fr);
+        }
+        nav button {
+          padding: 8px 5px;
+          font-size: 12px;
+        }
+        .pair b {
+          font-size: 13px;
+        }
+        .flows div {
+          padding: 5px;
+        }
+        .flows div b,
+        .flows small,
+        #serviceRows td {
+          font-size: 11px;
+        }
+        .steps button {
+          font-size: 12px;
+        }
+      }
     </style>
   </head>
   <body>
     <main>
-      <div class="controls" id="choices"></div>
-      <div id="ports"></div>
-      <div class="row">
-        <select id="fault" aria-label="Simulate a failure"></select
-        ><button id="view" class="switch">Show recovery wiring</button>
-      </div>
-      <div class="scroll">
-        <svg
-          id="map"
-          viewBox="0 0 692 285"
-          role="img"
-          aria-label="Office and garage links under selected failure"
-        ></svg>
-      </div>
-      <div class="legend" id="legend"></div>
-      <div id="stats" class="stats" aria-live="polite"></div>
-      <div id="message"></div>
-      <div class="row"><b>Failure domains</b><small>Select a row to trace its impact</small></div>
-      <table>
-        <thead>
-          <tr>
-            <th>Outage</th>
-            <th>Internet</th>
-            <th>App path</th>
-            <th>Peer link</th>
-            <th>OOB</th>
-          </tr>
-        </thead>
-        <tbody id="matrix"></tbody>
-      </table>
-      <div class="note">
-        ⚠ Both routers can reach the handoff without peer contact. Paths from office Wi-Fi assume safe
-        takeover. App path means wiring to the proposed service network. OOB counts endpoints reachable from
-        the garage laptop. These are modeled paths, not measurements of uptime, DNS, leases or TCP continuity.
-      </div>
-      <details>
-        <summary>Port and VLAN schedule</summary>
-        <div class="scroll">
-          <table>
-            <thead>
-              <tr>
-                <th>Link</th>
-                <th>Run</th>
-                <th>Native</th>
-                <th>Tagged VLANs</th>
-              </tr>
-            </thead>
-            <tbody id="schedule"></tbody>
-          </table>
+      <nav aria-label="Home network views">
+        <button data-page="migration">Migration</button>
+        <button data-page="household">Household</button>
+        <button data-page="wiring">Wiring &amp; failures</button>
+      </nav>
+      <section id="migration">
+        <div class="statusline">
+          <span class="badge">Today · VyOS on T730</span> Proposed handoff to the NixOS router VM on hvn-hyp1
         </div>
-      </details>
+        <div class="steps" id="steps" aria-label="Migration stage"></div>
+        <article id="stage" class="phase" aria-live="polite"></article>
+        <div class="caution">
+          <b>Recovery boundary</b> · Reinstalling the T730 removes the quick cable-swap rollback. Keep a
+          tested VyOS restore kit offline.
+        </div>
+        <div class="row"><b>Who owns the Frontier lease?</b><small>One owner at a time</small></div>
+        <table>
+          <thead>
+            <tr>
+              <th>Stage</th>
+              <th>WAN owner</th>
+              <th>Recovery</th>
+            </tr>
+          </thead>
+          <tbody id="handoff"></tbody>
+        </table>
+        <p class="note">
+          Planning view only. Selecting a stage never changes a device. Automatic failover requires proof of
+          exclusive ownership even when the peers cannot see each other.
+        </p>
+      </section>
+      <section id="household" hidden>
+        <div class="statusline">
+          <span class="badge">Target behavior</span> Proposed placement and acceptance tests
+        </div>
+        <div class="flows">
+          <div><b>Home Wi-Fi</b><small>New client</small></div>
+          <span>→</span>
+          <div><b>Active router</b><small>DHCP + DNS</small></div>
+          <span>→</span>
+          <div><b>Internet</b><small>Survives host loss</small></div>
+        </div>
+        <div class="flows apps">
+          <div><b>Home Wi-Fi</b><small>Private name</small></div>
+          <span>→</span>
+          <div><b>Split DNS</b><small>Private ingress IP</small></div>
+          <span>→</span>
+          <div><b>HTTPS ingress</b><small>Needs app host</small></div>
+        </div>
+        <p class="note">
+          The first path is the availability goal. The second needs explicit firewall rules. The current
+          simulator blocks application access.
+        </p>
+        <table>
+          <thead>
+            <tr>
+              <th>Use</th>
+              <th>Placement</th>
+              <th>What to prove</th>
+            </tr>
+          </thead>
+          <tbody id="serviceRows"></tbody>
+        </table>
+      </section>
+      <section id="wiring" hidden>
+        <div class="statusline"><span class="badge">Simulated end state</span><span id="power"></span></div>
+        <div class="controls" id="choices"></div>
+        <div id="ports"></div>
+        <div class="row">
+          <select id="fault" aria-label="Simulate a failure"></select
+          ><button id="view" class="switch">Show recovery wiring</button>
+        </div>
+        <div class="scroll">
+          <svg
+            id="map"
+            viewBox="0 0 692 285"
+            role="img"
+            aria-label="Office and garage links under selected failure"
+          ></svg>
+        </div>
+        <div class="legend" id="legend"></div>
+        <div id="stats" class="stats" aria-live="polite"></div>
+        <div id="message"></div>
+        <div class="row"><b>Failure domains</b><small>Select a row to trace its impact</small></div>
+        <table>
+          <thead>
+            <tr>
+              <th>Outage</th>
+              <th>Internet</th>
+              <th>App path</th>
+              <th>Peer link</th>
+              <th>OOB</th>
+            </tr>
+          </thead>
+          <tbody id="matrix"></tbody>
+        </table>
+        <div class="note">
+          ⚠ Both routers can reach the handoff without peer contact. Paths from office Wi-Fi assume safe
+          takeover. App path means wiring to the proposed service network. OOB counts endpoints reachable from
+          the garage laptop. These are modeled paths, not measurements of uptime, DNS, leases or TCP
+          continuity.
+        </div>
+        <details>
+          <summary>Port and VLAN schedule</summary>
+          <div class="scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>Link</th>
+                  <th>Run</th>
+                  <th>Native</th>
+                  <th>Tagged VLANs</th>
+                </tr>
+              </thead>
+              <tbody id="schedule"></tbody>
+            </table>
+          </div>
+        </details>
+      </section>
     </main>
     <script type="application/json" id="data">
       @MODEL@
     </script>
     <script>
       const $ = (id) => document.getElementById(id),
-        { layouts, ports } = JSON.parse($("data").textContent);
+        { layouts, ports, stages, devices, ups } = JSON.parse($("data").textContent);
       const esc = (s) =>
         String(s)
           .replaceAll("&", "&amp;")
           .replaceAll("<", "&lt;")
           .replaceAll(">", "&gt;")
           .replaceAll('"', "&quot;");
+      const pages = Array.from(document.querySelectorAll("nav button[data-page]"));
+      function page(id) {
+        for (const button of pages) {
+          const active = button.dataset.page === id;
+          button.setAttribute("aria-pressed", String(active));
+          $(button.dataset.page).hidden = !active;
+        }
+      }
+      function showStage(index) {
+        const current = stages[index];
+        $("steps").innerHTML = stages
+          .map(
+            (s, i) =>
+              '<button data-step="' +
+              i +
+              '" data-role="' +
+              s.t730 +
+              '" aria-pressed="' +
+              (i === index) +
+              '"><b>0' +
+              s.step +
+              "</b>" +
+              esc(s.title) +
+              "</button>",
+          )
+          .join("");
+        $("stage").innerHTML =
+          "<h2>" +
+          current.step +
+          " · " +
+          esc(current.title) +
+          '</h2><div class="pair"><div><small>WAN owner</small><b>' +
+          esc(current.owner) +
+          "</b></div><div><small>Recovery</small><b>" +
+          esc(current.fallback) +
+          "</b></div></div><b>Before moving on</b><p>" +
+          esc(current.gate) +
+          "</p><b>How to back out</b><p>" +
+          esc(current.rollback) +
+          "</p>";
+        $("handoff").innerHTML = stages
+          .map(
+            (s, i) =>
+              '<tr class="' +
+              (i === index ? "selected" : "") +
+              '"><td><button data-step="' +
+              i +
+              '">' +
+              s.step +
+              " · " +
+              esc(s.title) +
+              "</button></td><td>" +
+              esc(s.owner) +
+              "</td><td>" +
+              esc(s.fallback) +
+              "</td></tr>",
+          )
+          .join("");
+      }
+      function pickStage(e) {
+        const button = e.target.closest("button[data-step]");
+        if (button) {
+          showStage(Number(button.dataset.step));
+          $("steps").querySelector("[aria-pressed=true]").focus({ preventScroll: true });
+        }
+      }
+      $("handoff").onclick = pickStage;
+      $("steps").onclick = pickStage;
+      $("serviceRows").innerHTML = [...devices]
+        .sort((a, b) => Number(a.timing === "future") - Number(b.timing === "future"))
+        .map(
+          (d) =>
+            "<tr><td>" +
+            esc(d.label) +
+            "</td><td>" +
+            (d.vlan === null ? "Future" : esc(d.segment) + " · " + d.vlan) +
+            "</td><td>" +
+            esc(d.intent) +
+            "</td></tr>",
+        )
+        .join("");
+      $("power").textContent = "UPS assumed in " + ups.join(" and ") + ". No runtime estimate.";
+      for (const button of pages) button.onclick = () => page(button.dataset.page);
+      const initial = location.hash.slice(1);
+      page(pages.some((b) => b.dataset.page === initial) ? initial : "migration");
+      showStage(0);
       const options = { split: "Separate WAN", stick: "Router on a stick", dedicated: "1 Gb app uplink" };
       const faults = {
         intact: "All links up",
+        utilityDown: "Utility power · on UPS",
         vmDown: "Primary VM",
         hostDown: "Host OS",
-        garageDark: "Garage power",
+        garageDark: "Garage UPS exhausted",
         bundleCut: "All five runs",
         syncPartition: "Sync VLAN only",
         lanBreak: "Primary LAN uplink",
@@ -286,7 +609,7 @@
         omadaDown: "Omada switch",
         ispDown: "Frontier",
         standbyDown: "T730",
-        officeDark: "Office power",
+        officeDark: "Office UPS exhausted",
         officeDarkBundleCut: "Office + bundle",
         oobDown: "Netgear",
         routersDown: "Both routers",
@@ -502,30 +825,33 @@
           )
           .join("");
         const risk = s.competingWan;
-        const msg = recovery
-          ? (s.garageRecovery.length
-              ? "Garage laptop can reach " +
-                s.garageRecovery.map((id) => (id === "hvn-hyp1" ? "iDRAC" : names[id])).join(", ") +
-                "."
-              : "No modeled management target is reachable from the garage laptop.") +
-            (s.mikrotikPowered && s.offline.includes("omada") && key === "officeDark"
-              ? " The alternate feed keeps the MikroTik powered, but the AP and standby have lost local power."
-              : "")
-          : risk
-            ? "Both routers can still reach the handoff. Require proof the previous owner is fenced before granting the other router WAN ownership."
-            : !s.officeInternetPaths.length
-              ? "No complete path from the office AP to Frontier. Router failover alone cannot restore it."
-              : s.officeInternetPaths.length === 1
-                ? "Only the " +
-                  pathsText(s.officeInternetPaths) +
-                  " has a complete path. A surviving path still needs a valid lease and one active gateway."
-                : mode === "split"
-                  ? "The WAN stays on its own port. Applications and the router share the LAN bridge. Fiber 3 bypasses the ICX."
-                  : mode === "stick"
-                    ? "Fiber 1 carries tagged WAN and LAN. Fiber 3 is spare. Only the router trunk carries the WAN VLAN."
-                    : "The router gets both 10 Gb ports. The application uplink to the ICX is limited to " +
-                      cap("server") +
-                      " Gb.";
+        const msg =
+          key === "utilityDown" && !recovery
+            ? "Assumes all modeled loads are on working UPS feeds and the ISP stays up. Battery runtime is unknown."
+            : recovery
+              ? (s.garageRecovery.length
+                  ? "Garage laptop can reach " +
+                    s.garageRecovery.map((id) => (id === "hvn-hyp1" ? "iDRAC" : names[id])).join(", ") +
+                    "."
+                  : "No modeled management target is reachable from the garage laptop.") +
+                (s.mikrotikPowered && s.offline.includes("omada") && key === "officeDark"
+                  ? " The alternate feed keeps the MikroTik powered, but the AP and standby have lost local power."
+                  : "")
+              : risk
+                ? "Both routers can still reach the handoff. Require proof the previous owner is fenced before granting the other router WAN ownership."
+                : !s.officeInternetPaths.length
+                  ? "No complete path from the office AP to Frontier. Router failover alone cannot restore it."
+                  : s.officeInternetPaths.length === 1
+                    ? "Only the " +
+                      pathsText(s.officeInternetPaths) +
+                      " has a complete path. A surviving path still needs a valid lease and one active gateway."
+                    : mode === "split"
+                      ? "The WAN stays on its own port. Applications and the router share the LAN bridge. Fiber 3 bypasses the ICX."
+                      : mode === "stick"
+                        ? "Fiber 1 carries tagged WAN and LAN. Fiber 3 is spare. Only the router trunk carries the WAN VLAN."
+                        : "The router gets both 10 Gb ports. The application uplink to the ICX is limited to " +
+                          cap("server") +
+                          " Gb.";
         $("message").style.color =
           "var(--" + (risk ? "warn" : !s.officeInternetPaths.length ? "fail" : "sea") + ")";
         $("message").innerHTML =

@@ -2,6 +2,10 @@
 
 Use this lab to review a wiring change, compare switch port intent and rehearse router loss. Everything in it is a candidate, including port names and addresses. It has no deployment target, vendor credentials, controller calls or dependency on a running homelab. The production host inventory and current OpenSpec contracts remain separate.
 
+Start with the [migration and topology guide](../../../docs/home-network.md) or open the [interactive HTML](../../../docs/home-network.html) in a browser. Both are checked in and work without a running lab. The HTML supports links ending in `#migration`, `#household` or `#wiring`. The last view represents the proposed end state. The current T730 still runs VyOS.
+
+Edit [_household.nix](_household.nix) for the migration gates and proposed device placements. The network inventory supplies VLANs, links and assumed UPS feeds. Keep an offline copy of the generated guide on the recovery laptop. No private exports, backup keys or credentials belong in these files.
+
 Run these commands from the workspace root. Explicit path references keep Nix in this workspace when an enclosing directory is a Git repository.
 
 ```sh
@@ -12,6 +16,17 @@ nix eval --json "path:$PWD#homeNetworkLab.routers" | jq
 ```
 
 For a change review, save `nix eval --json "path:$PWD#homeNetworkLab.plan" | jq -S` before and after editing [_candidate.nix](_candidate.nix), then compare with `diff -u`. Use the same approach for `routers`. With inputs cached, add `--offline` to the Nix commands.
+
+## Refresh the reference
+
+The repository writer owns both files. Use the normal writer after a model change. To refresh just the network pages without evaluating unrelated fleet documentation, run the narrower commands below.
+
+```sh
+nix eval --raw "path:$PWD#homeNetworkLab.reference" > docs/home-network.md
+nix eval --raw "path:$PWD#homeNetworkLab.atlas" > docs/home-network.html
+system=$(nix eval --impure --raw --expr builtins.currentSystem)
+nix build --no-link "path:$PWD#checks.$system.\"files/docs/home-network.md\"" "path:$PWD#checks.$system.\"files/docs/home-network.html\""
+```
 
 ## Compare wiring and failure domains
 

@@ -42,7 +42,60 @@ let
       b
     ];
   stick = layouts.stick;
+  withoutOfficeUPS =
+    (import ./_plan.nix {
+      inherit lib;
+      network = network // {
+        ups = [ "garage" ];
+      };
+    }).plan;
   checks = {
+    utilityPower =
+      lib.all (layout: layout.scenarios.utilityDown == layout.scenarios.intact) (lib.attrValues layouts)
+      && withoutOfficeUPS.scenarios.utilityDown.officeInternetPaths == [ ]
+      && withoutOfficeUPS.scenarios.utilityDown.mikrotikPowered;
+    migrationOrder =
+      (map (s: [
+        s.wan
+        s.t730
+      ]) network.migration) == [
+        [
+          "vyos"
+          "live"
+        ]
+        [
+          "vyos"
+          "live"
+        ]
+        [
+          "vm"
+          "isolated"
+        ]
+        [
+          "vm"
+          "install"
+        ]
+        [
+          "vm"
+          "standby"
+        ]
+        [
+          "elected"
+          "standby"
+        ]
+      ];
+    householdPlacement =
+      lib.all (
+        d:
+        if d.timing == "initial" then
+          d.segment != null && network.segments ? ${d.segment}
+        else
+          d.segment == null
+      ) (lib.attrValues network.household)
+      && network.household.printing.segment == network.ssids.household
+      && network.household.media.segment == network.ssids.household
+      && network.household.things.segment == network.ssids.things;
+
     availablePorts =
       ports.eno1.gbps == 10 && ports.eno2.gbps == 10 && ports.eno3.gbps == 1 && ports.eno4.gbps == 1;
     sharedTrunk =

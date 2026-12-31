@@ -15,6 +15,8 @@ NixOS homelab and nix-darwin workstation configuration, composed with
 
 ## Services and topology
 
+[Home network](docs/home-network.md) · [Offline interactive guide](docs/home-network.html)
+
 ### `prod-home`
 
 - **Kubernetes API:** `1.36.7`; ingress `direct` on NodePort `30443`.

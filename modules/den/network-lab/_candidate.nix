@@ -25,6 +25,12 @@ let
   };
 in
 {
+  inherit (import ./_household.nix) household migration;
+  # Assumes each room's networking equipment is on its local UPS.
+  ups = [
+    "office"
+    "garage"
+  ];
   wanTransit = 3900;
   primary = "edge";
   standby = "t730";

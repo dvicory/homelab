@@ -244,10 +244,12 @@ let
       stoppedHosts ? [ ],
       bundle ? false,
       lostFeeds ? [ ],
+      utilityLoss ? [ ],
       broken ? [ ],
       syncLost ? false,
     }:
     let
+      unavailable = lostFeeds ++ lib.subtractLists network.ups utilityLoss;
       alive =
         name:
         let
@@ -258,9 +260,10 @@ let
         && !(elem d.host stoppedHosts)
         && lib.any (
           feed:
-          !(elem feed lostFeeds)
+          !(elem feed unavailable)
           && !(
-            feed == "garage-poe" && (bundle || elem "garage" lostFeeds || links.alternate-power.run != "copper")
+            feed == "garage-poe"
+            && (bundle || elem "garage" unavailable || links.alternate-power.run != "copper")
           )
         ) d.feeds;
       failedLinks = attrNames (
@@ -342,6 +345,10 @@ in
         wireless = mapAttrs (_: vlan) ssids;
         scenarios = mapAttrs (_: scenario) {
           intact = { };
+          utilityDown.utilityLoss = [
+            "office"
+            "garage"
+          ];
           syncPartition.syncLost = true;
           vmDown.down = [ primary ];
           standbyDown.down = [ standby ];

@@ -8,6 +8,20 @@ let
   network = config.den.networkLabs.home;
   inherit (import ./_plan.nix { inherit lib network; }) plan;
   inherit (import ./_layouts.nix { inherit lib network plan; }) layouts ports shared;
+  guide = import ./_guide.nix { inherit lib network layouts; };
+  atlas =
+    builtins.replaceStrings
+      [ "@MODEL@" ]
+      [
+        (builtins.replaceStrings [ "<" ] [ "\\u003c" ] (
+          builtins.toJSON {
+            inherit layouts ports;
+            inherit (guide) stages devices;
+            inherit (network) ups;
+          }
+        ))
+      ]
+      (builtins.readFile ./atlas.html);
   test = import ./_test.nix {
     inherit plan;
     pkgs = inputs.nixpkgs.legacyPackages.x86_64-linux;
@@ -38,6 +52,10 @@ in
     default = { };
   };
   config = {
+    perSystem = { ... }: {
+      files.file."docs/home-network.html".text = atlas;
+      files.file."docs/home-network.md".text = guide.markdown;
+    };
     den.networkLabs.home = import ./_candidate.nix;
     flake.homeNetworkLab = {
       inherit
@@ -47,11 +65,8 @@ in
         layouts
         ports
         ;
-      atlas =
-        builtins.replaceStrings
-          [ "@MODEL@" ]
-          [ (builtins.replaceStrings [ "<" ] [ "\\u003c" ] (builtins.toJSON { inherit layouts ports; })) ]
-          (builtins.readFile ./atlas.html);
+      inherit atlas;
+      reference = guide.markdown;
       checks = import ./_checks.nix {
         inherit
           lib

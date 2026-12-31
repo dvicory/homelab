@@ -1,0 +1,927 @@
+<!doctype html>
+<!-- Generated from den.networkLabs.home. Edit modules/den/network-lab, then run the repository writer. -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Home network · wiring and fault rehearsal</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --ink: var(--foreground, light-dark(#192737, #edf2f9));
+        --dim: var(--muted-foreground, light-dark(#526276, #adc0d5));
+        --line: var(--border, light-dark(#d5dee6, #384350));
+        --tile: var(--card, light-dark(#fff, #242d38));
+        --sea: light-dark(#007269, #5cdacc);
+        --sky: light-dark(#245fb1, #85bafd);
+        --warn: light-dark(#a3550b, #ffc777);
+        --fail: light-dark(#a83444, #ff919b);
+        --violet: light-dark(#7452ac, #c6a5ff);
+      }
+      body {
+        margin: 0;
+        color: var(--ink);
+        font: 14px/1.45 var(--font-sans, system-ui, sans-serif);
+      }
+      main {
+        max-width: 920px;
+        margin: auto;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      button,
+      select {
+        cursor: pointer;
+        font: inherit;
+        color: inherit;
+        border: 1px solid var(--line);
+        background: transparent;
+        border-radius: 8px;
+        padding: 6px 10px;
+      }
+      option {
+        background: var(--tile);
+        color: var(--ink);
+      }
+      button:hover,
+      select:hover {
+        border-color: var(--sea);
+      }
+      button[aria-pressed="true"],
+      tr.selected {
+        color: var(--sea);
+        background: color-mix(in srgb, var(--sea) 10%, transparent);
+        border-color: var(--sea);
+      }
+      .controls,
+      .row,
+      .legend {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+      .controls {
+        margin: 4px 0 10px;
+      }
+      .row {
+        justify-content: space-between;
+        margin: 10px 0;
+      }
+      .switch {
+        font-size: 12px;
+      }
+      small,
+      .note,
+      .legend {
+        font-size: 12px;
+        color: var(--dim);
+      }
+      .note {
+        margin: 6px 0 12px;
+      }
+      .legend {
+        gap: 15px;
+        justify-content: center;
+      }
+      .legend i {
+        display: inline-block;
+        width: 16px;
+        border-top: 3px solid;
+        margin-right: 4px;
+        vertical-align: middle;
+      }
+      svg {
+        display: block;
+        width: 100%;
+        font-family: inherit;
+      }
+      svg text {
+        fill: var(--ink);
+        text-anchor: middle;
+        font-size: 14px;
+        font-weight: 600;
+      }
+      svg .detail {
+        font-size: 12px;
+        font-weight: 450;
+        fill: var(--dim);
+      }
+      svg .region {
+        font-size: 11px;
+        letter-spacing: 2px;
+        fill: var(--dim);
+      }
+      .wire {
+        stroke-width: 2.4;
+        stroke-linejoin: round;
+        stroke-linecap: round;
+        fill: none;
+      }
+      #message {
+        padding: 10px 12px;
+        border-radius: var(--radius, 10px);
+        background: color-mix(in srgb, currentColor 8%, transparent);
+        margin: 10px 0;
+        font-size: 13px;
+      }
+      #message span {
+        color: var(--ink);
+      }
+      .stats {
+        display: grid;
+        grid-template-columns: repeat(4, 1fr);
+        gap: 6px;
+        margin: 10px 0;
+      }
+      .stats div {
+        border-top: 2px solid var(--line);
+        padding: 6px 1px;
+      }
+      .stats b {
+        display: block;
+        font-size: 15px;
+      }
+      table {
+        border-collapse: collapse;
+        width: 100%;
+        font-size: 12px;
+        font-variant-numeric: tabular-nums;
+      }
+      th,
+      td {
+        padding: 6px;
+        text-align: center;
+        border-bottom: 1px solid var(--line);
+      }
+      th {
+        color: var(--dim);
+        font-weight: 550;
+      }
+      th:first-child,
+      td:first-child {
+        text-align: left;
+      }
+      td button {
+        font-size: inherit;
+        text-align: left;
+        padding: 0;
+        border: none;
+        width: 100%;
+      }
+      tr:hover {
+        background: color-mix(in srgb, var(--sea) 6%, transparent);
+      }
+      summary {
+        cursor: pointer;
+        font-weight: 600;
+        padding: 8px 0;
+      }
+      .scroll {
+        overflow-x: auto;
+      }
+      @media (max-width: 530px) {
+        .controls button {
+          font-size: 12px;
+          padding: 5px 6px;
+        }
+        .stats {
+          grid-template-columns: 1fr 1fr;
+        }
+        th,
+        td {
+          padding: 5px 2px;
+          font-size: 11px;
+        }
+        svg {
+          min-width: 515px;
+        }
+        .legend {
+          gap: 8px;
+        }
+        select {
+          max-width: 210px;
+        }
+      }
+
+      nav {
+        display: flex;
+        gap: 6px;
+        border-bottom: 1px solid var(--line);
+        margin-bottom: 14px;
+      }
+      nav button {
+        border: 0;
+        border-radius: 0;
+        font-weight: 600;
+        padding: 10px;
+        border-bottom: 2px solid transparent;
+      }
+      nav button[aria-pressed="true"] {
+        background: none;
+      }
+      .statusline {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+        margin-bottom: 12px;
+        color: var(--dim);
+        font-size: 13px;
+      }
+      .badge {
+        border-radius: 6px;
+        background: color-mix(in srgb, var(--sea) 10%, transparent);
+        color: var(--sea);
+        padding: 4px 8px;
+        font-weight: 650;
+      }
+      .steps {
+        display: grid;
+        gap: 0;
+        grid-template-columns: repeat(6, 1fr);
+        margin: 18px 0;
+      }
+      .steps button {
+        border: 0;
+        border-top: 3px solid var(--line);
+        border-radius: 0;
+        padding: 10px 6px;
+        text-align: left;
+        font-size: 13px;
+        line-height: 1.4;
+      }
+      .steps button[aria-pressed="true"] {
+        border-color: var(--sea);
+      }
+      .steps button[data-role="install"] {
+        border-color: var(--warn);
+      }
+      .steps button:hover {
+        background: var(--tile);
+      }
+      .steps b {
+        display: block;
+        font-size: 11px;
+        letter-spacing: 1px;
+        color: var(--dim);
+        margin-bottom: 4px;
+      }
+      .steps button[data-role="install"] b {
+        color: var(--warn);
+      }
+      .phase {
+        border: 1px solid var(--line);
+        padding: 16px;
+        border-radius: var(--radius, 12px);
+        background: var(--tile);
+      }
+      .phase h2 {
+        margin: 0 0 12px;
+        font-size: 19px;
+        letter-spacing: -0.5px;
+      }
+      .phase p {
+        margin: 4px 0 14px;
+      }
+      .phase p:last-child {
+        margin-bottom: 0;
+      }
+      .pair {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 12px;
+        margin: 0 0 16px;
+      }
+      .pair div {
+        border-left: 3px solid var(--sea);
+        padding-left: 10px;
+      }
+      .pair b {
+        display: block;
+        font-size: 15px;
+      }
+      .caution {
+        color: var(--warn);
+        margin: 14px 0;
+        font-size: 13px;
+      }
+      .flows {
+        display: grid;
+        grid-template-columns: 1fr auto 1.3fr auto 1.1fr;
+        align-items: stretch;
+        margin-bottom: 10px;
+        gap: 5px;
+      }
+      .flows span {
+        align-self: center;
+        color: var(--dim);
+      }
+      .flows div {
+        padding: 10px;
+        border-radius: 8px;
+        background: color-mix(in srgb, var(--sea) 9%, transparent);
+      }
+      .flows div b {
+        display: block;
+        font-size: 13px;
+        color: var(--sea);
+      }
+      .flows.apps div {
+        background: color-mix(in srgb, var(--violet) 10%, transparent);
+      }
+      .flows.apps div b {
+        color: var(--violet);
+      }
+      #serviceRows td {
+        text-align: left;
+        vertical-align: top;
+        padding: 9px 5px;
+        font-size: 13px;
+      }
+      #serviceRows td:nth-child(1) {
+        width: 24%;
+        font-weight: 600;
+      }
+      #serviceRows td:nth-child(2) {
+        width: 21%;
+        color: var(--dim);
+      }
+      @media (max-width: 580px) {
+        .steps {
+          grid-template-columns: repeat(3, 1fr);
+        }
+        nav button {
+          padding: 8px 5px;
+          font-size: 12px;
+        }
+        .pair b {
+          font-size: 13px;
+        }
+        .flows div {
+          padding: 5px;
+        }
+        .flows div b,
+        .flows small,
+        #serviceRows td {
+          font-size: 11px;
+        }
+        .steps button {
+          font-size: 12px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <nav aria-label="Home network views">
+        <button data-page="migration">Migration</button>
+        <button data-page="household">Household</button>
+        <button data-page="wiring">Wiring &amp; failures</button>
+      </nav>
+      <section id="migration">
+        <div class="statusline">
+          <span class="badge">Today · VyOS on T730</span> Proposed handoff to the NixOS router VM on hvn-hyp1
+        </div>
+        <div class="steps" id="steps" aria-label="Migration stage"></div>
+        <article id="stage" class="phase" aria-live="polite"></article>
+        <div class="caution">
+          <b>Recovery boundary</b> · Reinstalling the T730 removes the quick cable-swap rollback. Keep a
+          tested VyOS restore kit offline.
+        </div>
+        <div class="row"><b>Who owns the Frontier lease?</b><small>One owner at a time</small></div>
+        <table>
+          <thead>
+            <tr>
+              <th>Stage</th>
+              <th>WAN owner</th>
+              <th>Recovery</th>
+            </tr>
+          </thead>
+          <tbody id="handoff"></tbody>
+        </table>
+        <p class="note">
+          Planning view only. Selecting a stage never changes a device. Automatic failover requires proof of
+          exclusive ownership even when the peers cannot see each other.
+        </p>
+      </section>
+      <section id="household" hidden>
+        <div class="statusline">
+          <span class="badge">Target behavior</span> Proposed placement and acceptance tests
+        </div>
+        <div class="flows">
+          <div><b>Home Wi-Fi</b><small>New client</small></div>
+          <span>→</span>
+          <div><b>Active router</b><small>DHCP + DNS</small></div>
+          <span>→</span>
+          <div><b>Internet</b><small>Survives host loss</small></div>
+        </div>
+        <div class="flows apps">
+          <div><b>Home Wi-Fi</b><small>Private name</small></div>
+          <span>→</span>
+          <div><b>Split DNS</b><small>Private ingress IP</small></div>
+          <span>→</span>
+          <div><b>HTTPS ingress</b><small>Needs app host</small></div>
+        </div>
+        <p class="note">
+          The first path is the availability goal. The second needs explicit firewall rules. The current
+          simulator blocks application access.
+        </p>
+        <table>
+          <thead>
+            <tr>
+              <th>Use</th>
+              <th>Placement</th>
+              <th>What to prove</th>
+            </tr>
+          </thead>
+          <tbody id="serviceRows"></tbody>
+        </table>
+      </section>
+      <section id="wiring" hidden>
+        <div class="statusline"><span class="badge">Simulated end state</span><span id="power"></span></div>
+        <div class="controls" id="choices"></div>
+        <div id="ports"></div>
+        <div class="row">
+          <select id="fault" aria-label="Simulate a failure"></select
+          ><button id="view" class="switch">Show recovery wiring</button>
+        </div>
+        <div class="scroll">
+          <svg
+            id="map"
+            viewBox="0 0 692 285"
+            role="img"
+            aria-label="Office and garage links under selected failure"
+          ></svg>
+        </div>
+        <div class="legend" id="legend"></div>
+        <div id="stats" class="stats" aria-live="polite"></div>
+        <div id="message"></div>
+        <div class="row"><b>Failure domains</b><small>Select a row to trace its impact</small></div>
+        <table>
+          <thead>
+            <tr>
+              <th>Outage</th>
+              <th>Internet</th>
+              <th>App path</th>
+              <th>Peer link</th>
+              <th>OOB</th>
+            </tr>
+          </thead>
+          <tbody id="matrix"></tbody>
+        </table>
+        <div class="note">
+          ⚠ Both routers can reach the handoff without peer contact. Paths from office Wi-Fi assume safe
+          takeover. App path means wiring to the proposed service network. OOB counts endpoints reachable from
+          the garage laptop. These are modeled paths, not measurements of uptime, DNS, leases or TCP
+          continuity.
+        </div>
+        <details>
+          <summary>Port and VLAN schedule</summary>
+          <div class="scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>Link</th>
+                  <th>Run</th>
+                  <th>Native</th>
+                  <th>Tagged VLANs</th>
+                </tr>
+              </thead>
+              <tbody id="schedule"></tbody>
+            </table>
+          </div>
+        </details>
+      </section>
+    </main>
+    <script type="application/json" id="data">
+      {"devices":[{"id":"applications","intent":"Give both routers local copies of approved DNS records. Allow household HTTPS only to the intended ingress. Application access can stop during host loss.","label":"Private applications","segment":"services","timing":"initial","vlan":30},{"id":"automation","intent":"Plan a second compute location, recoverable state and radio access. Test a restore before choosing automatic failover. Keep routing and DNS independent.","label":"Home Assistant","segment":null,"timing":"future","vlan":null},{"id":"backup","intent":"Connect a future backup box to the garage ICX. Measure the two inter-room LAN links during backup before changing the router layout.","label":"Scheduled backup","segment":null,"timing":"future","vlan":null},{"id":"cameras","intent":"Reserve a separate camera network at the garage ICX. Verify PoE capacity. Plan recorder access and block general Internet access by default.","label":"PoE cameras","segment":null,"timing":"future","vlan":null},{"id":"guest","intent":"Internet only. Keep private DNS answers, printers and receivers out of the guest view.","label":"Visitors","segment":"guest","timing":"initial","vlan":50},{"id":"media","intent":"Keep trusted receivers with senders initially. Test discovery, playback and reconnection. Avoid forwarding discovery into guest or camera networks.","label":"AirPlay","segment":"home","timing":"initial","vlan":20},{"id":"printing","intent":"Start on the trusted household LAN. Test discovery and a print job from a phone and a laptop. Confirm the exact model’s AirPrint support.","label":"Brother printer","segment":"home","timing":"initial","vlan":20},{"id":"things","intent":"Allow Internet access. Add selected discovery and control flows only after identifying a device that needs them.","label":"IoT devices","segment":"iot","timing":"initial","vlan":40}],"layouts":{"dedicated":{"devices":{"edge":{"feeds":["garage"],"host":"hvn-hyp1","kind":"router","location":"garage","model":"NixOS VM"},"frontier":{"feeds":["office"],"host":null,"kind":"endpoint","location":"office","model":"Frontier DHCP / SFP+ ONT"},"hvn-hyp1":{"feeds":["garage"],"host":null,"kind":"endpoint","location":"garage","model":"Hypervisor / iDRAC"},"icx":{"feeds":["garage"],"host":null,"kind":"switch","location":"garage","model":"ICX 7250"},"mikrotik":{"feeds":["office","garage-poe"],"host":null,"kind":"switch","location":"office","model":"CRS305 or CRS309, verify OS and power"},"netgear":{"feeds":["garage"],"host":null,"kind":"switch","location":"garage","model":"GS716T or GS724T, revision pending"},"omada":{"feeds":["office"],"host":null,"kind":"switch","location":"office","model":"Omada access switch, SKU pending"},"rescue":{"feeds":["garage"],"host":null,"kind":"endpoint","location":"garage","model":"Static recovery laptop"},"t730":{"feeds":["office"],"host":null,"kind":"router","location":"office","model":"HP T730, quad GbE + onboard"},"wifi":{"feeds":["office"],"host":null,"kind":"ap","location":"office","model":"Omada AP"}},"hostPorts":{"eno1":"primary-lan","eno2":"primary-wan","eno3":"server"},"links":{"alternate-power":{"a":"netgear.office","b":"mikrotik.ether1","native":"oob","run":"copper","tagged":[]},"backup-lan":{"a":"omada.backup","b":"t730.quad2","native":null,"run":null,"tagged":["home","iot","guest","infra","services","lab","sync"]},"backup-mgmt":{"a":"netgear.backup","b":"t730.onboard","native":"oob","run":"fiber4","tagged":[]},"backup-wan":{"a":"mikrotik.backup","b":"t730.quad1","native":"wan","run":null,"tagged":[]},"console":{"a":"netgear.icx","b":"icx.mgmt","native":"oob","run":null,"tagged":[]},"distribution":{"a":"omada.garage","b":"icx.office","native":null,"run":"fiber2","tagged":["home","iot","guest","infra","services","lab"]},"handoff":{"a":"frontier.ont","b":"mikrotik.ont","native":"wan","run":null,"tagged":[]},"idrac":{"a":"netgear.server","b":"hvn-hyp1.idrac","native":"oob","run":null,"tagged":[]},"primary-lan":{"a":"omada.primary","b":"edge.lan","native":null,"run":"fiber3","tagged":["home","iot","guest","infra","services","lab","sync"]},"primary-wan":{"a":"mikrotik.primary","b":"edge.wan","native":"wan","run":"fiber1","tagged":[]},"recovery":{"a":"rescue.nic","b":"netgear.rescue","native":"oob","run":null,"tagged":[]},"server":{"a":"icx.server","b":"hvn-hyp1.trunk","native":null,"run":null,"tagged":["infra","services","lab"]},"wireless":{"a":"omada.ap","b":"wifi.uplink","native":"infra","run":null,"tagged":["home","iot","guest"]}},"primary":"edge","scenarios":{"bundleCut":{"clientPaths":["t730"],"competingWan":false,"failedLinks":["alternate-power","backup-mgmt","distribution","primary-lan","primary-wan"],"garageRecovery":["hvn-hyp1","icx"],"mikrotikPowered":true,"officeInternetPaths":["t730"],"offline":[],"servicePaths":[],"stoppedHosts":[],"sync":false,"wanPeers":["t730"]},"garageDark":{"clientPaths":["t730"],"competingWan":false,"failedLinks":["alternate-power","backup-mgmt","console","distribution","idrac","primary-lan","primary-wan","recovery","server"],"garageRecovery":[],"mikrotikPowered":true,"officeInternetPaths":["t730"],"offline":["edge","hvn-hyp1","icx","netgear","rescue"],"servicePaths":[],"stoppedHosts":[],"sync":false,"wanPeers":["t730"]},"hostDown":{"clientPaths":["t730"],"competingWan":false,"failedLinks":["primary-lan","primary-wan"],"garageRecovery":["hvn-hyp1","icx","mikrotik","t730"],"mikrotikPowered":true,"officeInternetPaths":["t730"],"offline":["edge"],"servicePaths":[],"stoppedHosts":["hvn-hyp1"],"sync":false,"wanPeers":["t730"]},"icxDown":{"clientPaths":["edge","t730"],"competingWan":false,"failedLinks":["console","distribution","server"],"garageRecovery":["hvn-hyp1","mikrotik","t730"],"mikrotikPowered":true,"officeInternetPaths":["edge","t730"],"offline":["icx"],"servicePaths":[],"stoppedHosts":[],"sync":true,"wanPeers":["edge","t730"]},"intact":{"clientPaths":["edge","t730"],"competingWan":false,"failedLinks":[],"garageRecovery":["hvn-hyp1","icx","mikrotik","t730"],"mikrotikPowered":true,"officeInternetPaths":["edge","t730"],"offline":[],"servicePaths":["edge","t730"],"stoppedHosts":[],"sync":true,"wanPeers":["edge","t730"]},"ispDown":{"clientPaths":["edge","t730"],"competingWan":false,"failedLinks":["handoff"],"garageRecovery":["hvn-hyp1","icx","mikrotik","t730"],"mikrotikPowered":true,"officeInternetPaths":[],"offline":["frontier"],"servicePaths":["edge","t730"],"stoppedHosts":[],"sync":true,"wanPeers":[]},"lanBreak":{"clientPaths":["t730"],"competingWan":true,"failedLinks":["primary-lan"],"garageRecovery":["hvn-hyp1","icx","mikrotik","t730"],"mikrotikPowered":true,"officeInternetPaths":["t730"],"offline":[],"servicePaths":["t730"],"stoppedHosts":[],"sync":false,"wanPeers":["edge","t730"]},"officeDark":{"clientPaths":[],"competingWan":false,"failedLinks":["backup-lan","backup-mgmt","backup-wan","distribution","handoff","primary-lan","wireless"],"garageRecovery":["hvn-hyp1","icx","mikrotik"],"mikrotikPowered":true,"officeInternetPaths":[],"offline":["frontier","omada","t730","wifi"],"servicePaths":[],"stoppedHosts":[],"sync":false,"wanPeers":[]},"officeDarkBundleCut":{"clientPaths":[],"competingWan":false,"failedLinks":["alternate-power","backup-lan","backup-mgmt","backup-wan","distribution","handoff","primary-lan","primary-wan","wireless"],"garageRecovery":["hvn-hyp1","icx"],"mikrotikPowered":false,"officeInternetPaths":[],"offline":["frontier","mikrotik","omada","t730","wifi"],"servicePaths":[],"stoppedHosts":[],"sync":false,"wanPeers":[]},"omadaDown":{"clientPaths":[],"competingWan":true,"failedLinks":["backup-lan","distribution","primary-lan","wireless"],"garageRecovery":["hvn-hyp1","icx","mikrotik","t730"],"mikrotikPowered":true,"officeInternetPaths":[],"offline":["omada"],"servicePaths":[],"stoppedHosts":[],"sync":false,"wanPeers":["edge","t730"]},"oobDown":{"clientPaths":["edge","t730"],"competingWan":false,"failedLinks":["alternate-power","backup-mgmt","console","idrac","recovery"],"garageRecovery":[],"mikrotikPowered":true,"officeInternetPaths":["edge","t730"],"offline":["netgear"],"servicePaths":["edge","t730"],"stoppedHosts":[],"sync":true,"wanPeers":["edge","t730"]},"primaryLink":{"clientPaths":["edge","t730"],"competingWan":false,"failedLinks":["primary-wan"],"garageRecovery":["hvn-hyp1","icx","mikrotik","t730"],"mikrotikPowered":true,"officeInternetPaths":["t730"],"offline":[],"servicePaths":["edge","t730"],"stoppedHosts":[],"sync":true,"wanPeers":["t730"]},"routersDown":{"clientPaths":[],"competingWan":false,"failedLinks":["backup-lan","backup-mgmt","backup-wan","primary-lan","primary-wan"],"garageRecovery":["hvn-hyp1","icx","mikrotik"],"mikrotikPowered":true,"officeInternetPaths":[],"offline":["edge","t730"],"servicePaths":[],"stoppedHosts":[],"sync":false,"wanPeers":[]},"standbyDown":{"clientPaths":["edge"],"competingWan":false,"failedLinks":["backup-lan","backup-mgmt","backup-wan"],"garageRecovery":["hvn-hyp1","icx","mikrotik"],"mikrotikPowered":true,"officeInternetPaths":["edge"],"offline":["t730"],"servicePaths":["edge"],"stoppedHosts":[],"sync":false,"wanPeers":["edge"]},"syncPartition":{"clientPaths":["edge","t730"],"competingWan":true,"failedLinks":[],"garageRecovery":["hvn-hyp1","icx","mikrotik","t730"],"mikrotikPowered":true,"officeInternetPaths":["edge","t730"],"offline":[],"servicePaths":["edge","t730"],"stoppedHosts":[],"sync":false,"wanPeers":["edge","t730"]},"utilityDown":{"clientPaths":["edge","t730"],"competingWan":false,"failedLinks":[],"garageRecovery":["hvn-hyp1","icx","mikrotik","t730"],"mikrotikPowered":true,"officeInternetPaths":["edge","t730"],"offline":[],"servicePaths":["edge","t730"],"stoppedHosts":[],"sync":true,"wanPeers":["edge","t730"]},"vmDown":{"clientPaths":["t730"],"competingWan":false,"failedLinks":["primary-lan","primary-wan"],"garageRecovery":["hvn-hyp1","icx","mikrotik","t730"],"mikrotikPowered":true,"officeInternetPaths":["t730"],"offline":["edge"],"servicePaths":["t730"],"stoppedHosts":[],"sync":false,"wanPeers":["t730"]},"wanSwitchDown":{"clientPaths":["edge","t730"],"competingWan":false,"failedLinks":["alternate-power","backup-wan","handoff","primary-wan"],"garageRecovery":["hvn-hyp1","icx","t730"],"mikrotikPowered":false,"officeInternetPaths":[],"offline":["mikrotik"],"servicePaths":["edge","t730"],"stoppedHosts":[],"sync":true,"wanPeers":[]}},"schemaVersion":2,"segments":{"guest":{"clients":true,"internet":true,"prefix":"10.77.50","subnet":50,"vlan":50},"home":{"clients":true,"internet":true,"prefix":"10.77.20","subnet":20,"vlan":20},"infra":{"clients":false,"internet":false,"prefix":"10.77.10","subnet":10,"vlan":10},"iot":{"clients":true,"internet":true,"prefix":"10.77.40","subnet":40,"vlan":40},"lab":{"clients":false,"internet":false,"prefix":"10.77.60","subnet":60,"vlan":60},"services":{"clients":false,"internet":false,"prefix":"10.77.30","subnet":30,"vlan":30},"sync":{"clients":false,"internet":false,"prefix":"10.77.90","subnet":90,"vlan":90}},"shared":false,"standby":"t730","status":"simulation","switches":{"icx":{"mgmt":{"native":"oob","peer":"netgear.icx","plane":"oob","pvid":null,"run":null,"tagged":[]},"office":{"native":null,"peer":"omada.garage","plane":"lan","pvid":null,"run":"fiber2","tagged":[20,40,50,10,30,60]},"server":{"native":null,"peer":"hvn-hyp1.trunk","plane":"lan","pvid":null,"run":null,"tagged":[10,30,60]}},"mikrotik":{"backup":{"native":"wan","peer":"t730.quad1","plane":"wan","pvid":null,"run":null,"tagged":[]},"ether1":{"native":"oob","peer":"netgear.office","plane":"oob","pvid":null,"run":"copper","tagged":[]},"ont":{"native":"wan","peer":"frontier.ont","plane":"wan","pvid":null,"run":null,"tagged":[]},"primary":{"native":"wan","peer":"edge.wan","plane":"wan","pvid":null,"run":"fiber1","tagged":[]}},"netgear":{"backup":{"native":"oob","peer":"t730.onboard","plane":"oob","pvid":null,"run":"fiber4","tagged":[]},"icx":{"native":"oob","peer":"icx.mgmt","plane":"oob","pvid":null,"run":null,"tagged":[]},"office":{"native":"oob","peer":"mikrotik.ether1","plane":"oob","pvid":null,"run":"copper","tagged":[]},"rescue":{"native":"oob","peer":"rescue.nic","plane":"oob","pvid":null,"run":null,"tagged":[]},"server":{"native":"oob","peer":"hvn-hyp1.idrac","plane":"oob","pvid":null,"run":null,"tagged":[]}},"omada":{"ap":{"native":"infra","peer":"wifi.uplink","plane":"lan","pvid":10,"run":null,"tagged":[20,40,50]},"backup":{"native":null,"peer":"t730.quad2","plane":"lan","pvid":null,"run":null,"tagged":[20,40,50,10,30,60,90]},"garage":{"native":null,"peer":"icx.office","plane":"lan","pvid":null,"run":"fiber2","tagged":[20,40,50,10,30,60]},"primary":{"native":null,"peer":"edge.lan","plane":"lan","pvid":null,"run":"fiber3","tagged":[20,40,50,10,30,60,90]}}},"wireless":{"household":20,"things":40,"visitors":50}},"split":{"devices":{"bridge":{"feeds":["garage"],"host":"hvn-hyp1","kind":"switch","location":"garage","model":"VLAN-aware host bridge"},"edge":{"feeds":["garage"],"host":"hvn-hyp1","kind":"router","location":"garage","model":"NixOS VM"},"frontier":{"feeds":["office"],"host":null,"kind":"endpoint","location":"office","model":"Frontier DHCP / SFP+ ONT"},"hvn-hyp1":{"feeds":["garage"],"host":null,"kind":"endpoint","location":"garage","model":"Hypervisor / iDRAC"},"icx":{"feeds":["garage"],"host":null,"kind":"switch","location":"garage","model":"ICX 7250"},"mikrotik":{"feeds":["office","garage-poe"],"host":null,"kind":"switch","location":"office","model":"CRS305 or CRS309, verify OS and power"},"netgear":{"feeds":["garage"],"host":null,"kind":"switch","location":"garage","model":"GS716T or GS724T, revision pending"},"omada":{"feeds":["office"],"host":null,"kind":"switch","location":"office","model":"Omada access switch, SKU pending"},"rescue":{"feeds":["garage"],"host":null,"kind":"endpoint","location":"garage","model":"Static recovery laptop"},"t730":{"feeds":["office"],"host":null,"kind":"router","location":"office","model":"HP T730, quad GbE + onboard"},"wifi":{"feeds":["office"],"host":null,"kind":"ap","location":"office","model":"Omada AP"}},"hostPorts":{"eno1":"uplink","eno2":"primary-wan"},"links":{"alternate-power":{"a":"netgear.office","b":"mikrotik.ether1","native":"oob","run":"copper","tagged":[]},"backup-lan":{"a":"omada.backup","b":"t730.quad2","native":null,"run":null,"tagged":["home","iot","guest","infra","services","lab","sync"]},"backup-mgmt":{"a":"netgear.backup","b":"t730.onboard","native":"oob","run":"fiber4","tagged":[]},"backup-wan":{"a":"mikrotik.backup","b":"t730.quad1","native":"wan","run":null,"tagged":[]},"console":{"a":"netgear.icx","b":"icx.mgmt","native":"oob","run":null,"tagged":[]},"distribution":{"a":"omada.garage","b":"icx.office","native":null,"run":"fiber2","tagged":["home","iot","guest","infra","services","lab"]},"handoff":{"a":"frontier.ont","b":"mikrotik.ont","native":"wan","run":null,"tagged":[]},"idrac":{"a":"netgear.server","b":"hvn-hyp1.idrac","native":"oob","run":null,"tagged":[]},"primary-lan":{"a":"bridge.router","b":"edge.lan","native":null,"run":null,"tagged":["home","iot","guest","infra","services","lab","sync"]},"primary-wan":{"a":"mikrotik.primary","b":"edge.wan","native":"wan","run":"fiber1","tagged":[]},"recovery":{"a":"rescue.nic","b":"netgear.rescue","native":"oob","run":null,"tagged":[]},"server":{"a":"bridge.host","b":"hvn-hyp1.trunk","native":null,"run":null,"tagged":["infra","services","lab"]},"uplink":{"a":"omada.primary","b":"bridge.uplink","native":null,"run":"fiber3","tagged":["home","iot","guest","infra","services","lab","sync"]},"wireless":{"a":"omada.ap","b":"wifi.uplink","native":"infra","run":null,"tagged":["home","iot","guest"]}},"primary":"edge","scenarios":{"bundleCut":{"clientPaths":["t730"],"competingWan":false,"failedLinks":["alternate-power","backup-mgmt","distribution","primary-wan","uplink"],"garageRecovery":["hvn-hyp1","icx"],"mikrotikPowered":true,"officeInternetPaths":["t730"],"offline":[],"servicePaths":[],"stoppedHosts":[],"sync":false,"wanPeers":["t730"]},"garageDark":{"clientPaths":["t730"],"competingWan":false,"failedLinks":["alternate-power","backup-mgmt","console","distribution","idrac","primary-lan","primary-wan","recovery","server","uplink"],"garageRecovery":[],"mikrotikPowered":true,"officeInternetPaths":["t730"],"offline":["bridge","edge","hvn-hyp1","icx","netgear","rescue"],"servicePaths":[],"stoppedHosts":[],"sync":false,"wanPeers":["t730"]},"hostDown":{"clientPaths":["t730"],"competingWan":false,"failedLinks":["primary-lan","primary-wan","server","uplink"],"garageRecovery":["hvn-hyp1","icx","mikrotik","t730"],"mikrotikPowered":true,"officeInternetPaths":["t730"],"offline":["bridge","edge"],"servicePaths":[],"stoppedHosts":["hvn-hyp1"],"sync":false,"wanPeers":["t730"]},"icxDown":{"clientPaths":["edge","t730"],"competingWan":false,"failedLinks":["console","distribution"],"garageRecovery":["hvn-hyp1","mikrotik","t730"],"mikrotikPowered":true,"officeInternetPaths":["edge","t730"],"offline":["icx"],"servicePaths":["edge","t730"],"stoppedHosts":[],"sync":true,"wanPeers":["edge","t730"]},"intact":{"clientPaths":["edge","t730"],"competingWan":false,"failedLinks":[],"garageRecovery":["hvn-hyp1","icx","mikrotik","t730"],"mikrotikPowered":true,"officeInternetPaths":["edge","t730"],"offline":[],"servicePaths":["edge","t730"],"stoppedHosts":[],"sync":true,"wanPeers":["edge","t730"]},"ispDown":{"clientPaths":["edge","t730"],"competingWan":false,"failedLinks":["handoff"],"garageRecovery":["hvn-hyp1","icx","mikrotik","t730"],"mikrotikPowered":true,"officeInternetPaths":[],"offline":["frontier"],"servicePaths":["edge","t730"],"stoppedHosts":[],"sync":true,"wanPeers":[]},"lanBreak":{"clientPaths":["t730"],"competingWan":true,"failedLinks":["uplink"],"garageRecovery":["hvn-hyp1","icx","mikrotik","t730"],"mikrotikPowered":true,"officeInternetPaths":["t730"],"offline":[],"servicePaths":[],"stoppedHosts":[],"sync":false,"wanPeers":["edge","t730"]},"officeDark":{"clientPaths":[],"competingWan":false,"failedLinks":["backup-lan","backup-mgmt","backup-wan","distribution","handoff","uplink","wireless"],"garageRecovery":["hvn-hyp1","icx","mikrotik"],"mikrotikPowered":true,"officeInternetPaths":[],"offline":["frontier","omada","t730","wifi"],"servicePaths":[],"stoppedHosts":[],"sync":false,"wanPeers":[]},"officeDarkBundleCut":{"clientPaths":[],"competingWan":false,"failedLinks":["alternate-power","backup-lan","backup-mgmt","backup-wan","distribution","handoff","primary-wan","uplink","wireless"],"garageRecovery":["hvn-hyp1","icx"],"mikrotikPowered":false,"officeInternetPaths":[],"offline":["frontier","mikrotik","omada","t730","wifi"],"servicePaths":[],"stoppedHosts":[],"sync":false,"wanPeers":[]},"omadaDown":{"clientPaths":[],"competingWan":true,"failedLinks":["backup-lan","distribution","uplink","wireless"],"garageRecovery":["hvn-hyp1","icx","mikrotik","t730"],"mikrotikPowered":true,"officeInternetPaths":[],"offline":["omada"],"servicePaths":[],"stoppedHosts":[],"sync":false,"wanPeers":["edge","t730"]},"oobDown":{"clientPaths":["edge","t730"],"competingWan":false,"failedLinks":["alternate-power","backup-mgmt","console","idrac","recovery"],"garageRecovery":[],"mikrotikPowered":true,"officeInternetPaths":["edge","t730"],"offline":["netgear"],"servicePaths":["edge","t730"],"stoppedHosts":[],"sync":true,"wanPeers":["edge","t730"]},"primaryLink":{"clientPaths":["edge","t730"],"competingWan":false,"failedLinks":["primary-wan"],"garageRecovery":["hvn-hyp1","icx","mikrotik","t730"],"mikrotikPowered":true,"officeInternetPaths":["t730"],"offline":[],"servicePaths":["edge","t730"],"stoppedHosts":[],"sync":true,"wanPeers":["t730"]},"routersDown":{"clientPaths":[],"competingWan":false,"failedLinks":["backup-lan","backup-mgmt","backup-wan","primary-lan","primary-wan"],"garageRecovery":["hvn-hyp1","icx","mikrotik"],"mikrotikPowered":true,"officeInternetPaths":[],"offline":["edge","t730"],"servicePaths":[],"stoppedHosts":[],"sync":false,"wanPeers":[]},"standbyDown":{"clientPaths":["edge"],"competingWan":false,"failedLinks":["backup-lan","backup-mgmt","backup-wan"],"garageRecovery":["hvn-hyp1","icx","mikrotik"],"mikrotikPowered":true,"officeInternetPaths":["edge"],"offline":["t730"],"servicePaths":["edge"],"stoppedHosts":[],"sync":false,"wanPeers":["edge"]},"syncPartition":{"clientPaths":["edge","t730"],"competingWan":true,"failedLinks":[],"garageRecovery":["hvn-hyp1","icx","mikrotik","t730"],"mikrotikPowered":true,"officeInternetPaths":["edge","t730"],"offline":[],"servicePaths":["edge","t730"],"stoppedHosts":[],"sync":false,"wanPeers":["edge","t730"]},"utilityDown":{"clientPaths":["edge","t730"],"competingWan":false,"failedLinks":[],"garageRecovery":["hvn-hyp1","icx","mikrotik","t730"],"mikrotikPowered":true,"officeInternetPaths":["edge","t730"],"offline":[],"servicePaths":["edge","t730"],"stoppedHosts":[],"sync":true,"wanPeers":["edge","t730"]},"vmDown":{"clientPaths":["t730"],"competingWan":false,"failedLinks":["primary-lan","primary-wan"],"garageRecovery":["hvn-hyp1","icx","mikrotik","t730"],"mikrotikPowered":true,"officeInternetPaths":["t730"],"offline":["edge"],"servicePaths":["t730"],"stoppedHosts":[],"sync":false,"wanPeers":["t730"]},"wanSwitchDown":{"clientPaths":["edge","t730"],"competingWan":false,"failedLinks":["alternate-power","backup-wan","handoff","primary-wan"],"garageRecovery":["hvn-hyp1","icx","t730"],"mikrotikPowered":false,"officeInternetPaths":[],"offline":["mikrotik"],"servicePaths":["edge","t730"],"stoppedHosts":[],"sync":true,"wanPeers":[]}},"schemaVersion":2,"segments":{"guest":{"clients":true,"internet":true,"prefix":"10.77.50","subnet":50,"vlan":50},"home":{"clients":true,"internet":true,"prefix":"10.77.20","subnet":20,"vlan":20},"infra":{"clients":false,"internet":false,"prefix":"10.77.10","subnet":10,"vlan":10},"iot":{"clients":true,"internet":true,"prefix":"10.77.40","subnet":40,"vlan":40},"lab":{"clients":false,"internet":false,"prefix":"10.77.60","subnet":60,"vlan":60},"services":{"clients":false,"internet":false,"prefix":"10.77.30","subnet":30,"vlan":30},"sync":{"clients":false,"internet":false,"prefix":"10.77.90","subnet":90,"vlan":90}},"shared":false,"standby":"t730","status":"simulation","switches":{"bridge":{"host":{"native":null,"peer":"hvn-hyp1.trunk","plane":"lan","pvid":null,"run":null,"tagged":[10,30,60]},"router":{"native":null,"peer":"edge.lan","plane":"lan","pvid":null,"run":null,"tagged":[20,40,50,10,30,60,90]},"uplink":{"native":null,"peer":"omada.primary","plane":"lan","pvid":null,"run":"fiber3","tagged":[20,40,50,10,30,60,90]}},"icx":{"mgmt":{"native":"oob","peer":"netgear.icx","plane":"oob","pvid":null,"run":null,"tagged":[]},"office":{"native":null,"peer":"omada.garage","plane":"lan","pvid":null,"run":"fiber2","tagged":[20,40,50,10,30,60]}},"mikrotik":{"backup":{"native":"wan","peer":"t730.quad1","plane":"wan","pvid":null,"run":null,"tagged":[]},"ether1":{"native":"oob","peer":"netgear.office","plane":"oob","pvid":null,"run":"copper","tagged":[]},"ont":{"native":"wan","peer":"frontier.ont","plane":"wan","pvid":null,"run":null,"tagged":[]},"primary":{"native":"wan","peer":"edge.wan","plane":"wan","pvid":null,"run":"fiber1","tagged":[]}},"netgear":{"backup":{"native":"oob","peer":"t730.onboard","plane":"oob","pvid":null,"run":"fiber4","tagged":[]},"icx":{"native":"oob","peer":"icx.mgmt","plane":"oob","pvid":null,"run":null,"tagged":[]},"office":{"native":"oob","peer":"mikrotik.ether1","plane":"oob","pvid":null,"run":"copper","tagged":[]},"rescue":{"native":"oob","peer":"rescue.nic","plane":"oob","pvid":null,"run":null,"tagged":[]},"server":{"native":"oob","peer":"hvn-hyp1.idrac","plane":"oob","pvid":null,"run":null,"tagged":[]}},"omada":{"ap":{"native":"infra","peer":"wifi.uplink","plane":"lan","pvid":10,"run":null,"tagged":[20,40,50]},"backup":{"native":null,"peer":"t730.quad2","plane":"lan","pvid":null,"run":null,"tagged":[20,40,50,10,30,60,90]},"garage":{"native":null,"peer":"icx.office","plane":"lan","pvid":null,"run":"fiber2","tagged":[20,40,50,10,30,60]},"primary":{"native":null,"peer":"bridge.uplink","plane":"lan","pvid":null,"run":"fiber3","tagged":[20,40,50,10,30,60,90]}}},"wireless":{"household":20,"things":40,"visitors":50}},"stick":{"devices":{"edge":{"feeds":["garage"],"host":"hvn-hyp1","kind":"router","location":"garage","model":"NixOS VM"},"frontier":{"feeds":["office"],"host":null,"kind":"endpoint","location":"office","model":"Frontier DHCP / SFP+ ONT"},"hvn-hyp1":{"feeds":["garage"],"host":null,"kind":"endpoint","location":"garage","model":"Hypervisor / iDRAC"},"icx":{"feeds":["garage"],"host":null,"kind":"switch","location":"garage","model":"ICX 7250"},"mikrotik":{"feeds":["office","garage-poe"],"host":null,"kind":"switch","location":"office","model":"CRS305 or CRS309, verify OS and power"},"netgear":{"feeds":["garage"],"host":null,"kind":"switch","location":"garage","model":"GS716T or GS724T, revision pending"},"omada":{"feeds":["office"],"host":null,"kind":"switch","location":"office","model":"Omada access switch, SKU pending"},"rescue":{"feeds":["garage"],"host":null,"kind":"endpoint","location":"garage","model":"Static recovery laptop"},"t730":{"feeds":["office"],"host":null,"kind":"router","location":"office","model":"HP T730, quad GbE + onboard"},"wifi":{"feeds":["office"],"host":null,"kind":"ap","location":"office","model":"Omada AP"}},"hostPorts":{"eno1":"server","eno2":"primary-lan"},"links":{"alternate-power":{"a":"netgear.office","b":"mikrotik.ether1","native":"oob","run":"copper","tagged":[]},"backup-lan":{"a":"omada.backup","b":"t730.quad2","native":null,"run":null,"tagged":["home","iot","guest","infra","services","lab","sync"]},"backup-mgmt":{"a":"netgear.backup","b":"t730.onboard","native":"oob","run":"fiber4","tagged":[]},"backup-wan":{"a":"mikrotik.backup","b":"t730.quad1","native":"wan","run":null,"tagged":[]},"console":{"a":"netgear.icx","b":"icx.mgmt","native":"oob","run":null,"tagged":[]},"distribution":{"a":"omada.garage","b":"icx.office","native":null,"run":"fiber2","tagged":["home","iot","guest","infra","services","lab"]},"handoff":{"a":"frontier.ont","b":"mikrotik.ont","native":"wan","run":null,"tagged":[]},"idrac":{"a":"netgear.server","b":"hvn-hyp1.idrac","native":"oob","run":null,"tagged":[]},"office-trunk":{"a":"mikrotik.lan","b":"omada.primary","native":null,"run":null,"tagged":["home","iot","guest","infra","services","lab","sync"]},"primary-lan":{"a":"mikrotik.primary","b":"edge.trunk","native":null,"run":"fiber1","tagged":["home","iot","guest","infra","services","lab","sync","wan"]},"recovery":{"a":"rescue.nic","b":"netgear.rescue","native":"oob","run":null,"tagged":[]},"server":{"a":"icx.server","b":"hvn-hyp1.trunk","native":null,"run":null,"tagged":["infra","services","lab"]},"wireless":{"a":"omada.ap","b":"wifi.uplink","native":"infra","run":null,"tagged":["home","iot","guest"]}},"primary":"edge","scenarios":{"bundleCut":{"clientPaths":["t730"],"competingWan":false,"failedLinks":["alternate-power","backup-mgmt","distribution","primary-lan"],"garageRecovery":["hvn-hyp1","icx"],"mikrotikPowered":true,"officeInternetPaths":["t730"],"offline":[],"servicePaths":[],"stoppedHosts":[],"sync":false,"wanPeers":["t730"]},"garageDark":{"clientPaths":["t730"],"competingWan":false,"failedLinks":["alternate-power","backup-mgmt","console","distribution","idrac","primary-lan","recovery","server"],"garageRecovery":[],"mikrotikPowered":true,"officeInternetPaths":["t730"],"offline":["edge","hvn-hyp1","icx","netgear","rescue"],"servicePaths":[],"stoppedHosts":[],"sync":false,"wanPeers":["t730"]},"hostDown":{"clientPaths":["t730"],"competingWan":false,"failedLinks":["primary-lan"],"garageRecovery":["hvn-hyp1","icx","mikrotik","t730"],"mikrotikPowered":true,"officeInternetPaths":["t730"],"offline":["edge"],"servicePaths":[],"stoppedHosts":["hvn-hyp1"],"sync":false,"wanPeers":["t730"]},"icxDown":{"clientPaths":["edge","t730"],"competingWan":false,"failedLinks":["console","distribution","server"],"garageRecovery":["hvn-hyp1","mikrotik","t730"],"mikrotikPowered":true,"officeInternetPaths":["edge","t730"],"offline":["icx"],"servicePaths":[],"stoppedHosts":[],"sync":true,"wanPeers":["edge","t730"]},"intact":{"clientPaths":["edge","t730"],"competingWan":false,"failedLinks":[],"garageRecovery":["hvn-hyp1","icx","mikrotik","t730"],"mikrotikPowered":true,"officeInternetPaths":["edge","t730"],"offline":[],"servicePaths":["edge","t730"],"stoppedHosts":[],"sync":true,"wanPeers":["edge","t730"]},"ispDown":{"clientPaths":["edge","t730"],"competingWan":false,"failedLinks":["handoff"],"garageRecovery":["hvn-hyp1","icx","mikrotik","t730"],"mikrotikPowered":true,"officeInternetPaths":[],"offline":["frontier"],"servicePaths":["edge","t730"],"stoppedHosts":[],"sync":true,"wanPeers":[]},"lanBreak":{"clientPaths":["t730"],"competingWan":true,"failedLinks":["office-trunk"],"garageRecovery":["hvn-hyp1","icx","mikrotik","t730"],"mikrotikPowered":true,"officeInternetPaths":["t730"],"offline":[],"servicePaths":["t730"],"stoppedHosts":[],"sync":false,"wanPeers":["edge","t730"]},"officeDark":{"clientPaths":[],"competingWan":false,"failedLinks":["backup-lan","backup-mgmt","backup-wan","distribution","handoff","office-trunk","wireless"],"garageRecovery":["hvn-hyp1","icx","mikrotik"],"mikrotikPowered":true,"officeInternetPaths":[],"offline":["frontier","omada","t730","wifi"],"servicePaths":[],"stoppedHosts":[],"sync":false,"wanPeers":[]},"officeDarkBundleCut":{"clientPaths":[],"competingWan":false,"failedLinks":["alternate-power","backup-lan","backup-mgmt","backup-wan","distribution","handoff","office-trunk","primary-lan","wireless"],"garageRecovery":["hvn-hyp1","icx"],"mikrotikPowered":false,"officeInternetPaths":[],"offline":["frontier","mikrotik","omada","t730","wifi"],"servicePaths":[],"stoppedHosts":[],"sync":false,"wanPeers":[]},"omadaDown":{"clientPaths":[],"competingWan":true,"failedLinks":["backup-lan","distribution","office-trunk","wireless"],"garageRecovery":["hvn-hyp1","icx","mikrotik","t730"],"mikrotikPowered":true,"officeInternetPaths":[],"offline":["omada"],"servicePaths":[],"stoppedHosts":[],"sync":false,"wanPeers":["edge","t730"]},"oobDown":{"clientPaths":["edge","t730"],"competingWan":false,"failedLinks":["alternate-power","backup-mgmt","console","idrac","recovery"],"garageRecovery":[],"mikrotikPowered":true,"officeInternetPaths":["edge","t730"],"offline":["netgear"],"servicePaths":["edge","t730"],"stoppedHosts":[],"sync":true,"wanPeers":["edge","t730"]},"primaryLink":{"clientPaths":["t730"],"competingWan":false,"failedLinks":["primary-lan"],"garageRecovery":["hvn-hyp1","icx","mikrotik","t730"],"mikrotikPowered":true,"officeInternetPaths":["t730"],"offline":[],"servicePaths":["t730"],"stoppedHosts":[],"sync":false,"wanPeers":["t730"]},"routersDown":{"clientPaths":[],"competingWan":false,"failedLinks":["backup-lan","backup-mgmt","backup-wan","primary-lan"],"garageRecovery":["hvn-hyp1","icx","mikrotik"],"mikrotikPowered":true,"officeInternetPaths":[],"offline":["edge","t730"],"servicePaths":[],"stoppedHosts":[],"sync":false,"wanPeers":[]},"standbyDown":{"clientPaths":["edge"],"competingWan":false,"failedLinks":["backup-lan","backup-mgmt","backup-wan"],"garageRecovery":["hvn-hyp1","icx","mikrotik"],"mikrotikPowered":true,"officeInternetPaths":["edge"],"offline":["t730"],"servicePaths":["edge"],"stoppedHosts":[],"sync":false,"wanPeers":["edge"]},"syncPartition":{"clientPaths":["edge","t730"],"competingWan":true,"failedLinks":[],"garageRecovery":["hvn-hyp1","icx","mikrotik","t730"],"mikrotikPowered":true,"officeInternetPaths":["edge","t730"],"offline":[],"servicePaths":["edge","t730"],"stoppedHosts":[],"sync":false,"wanPeers":["edge","t730"]},"utilityDown":{"clientPaths":["edge","t730"],"competingWan":false,"failedLinks":[],"garageRecovery":["hvn-hyp1","icx","mikrotik","t730"],"mikrotikPowered":true,"officeInternetPaths":["edge","t730"],"offline":[],"servicePaths":["edge","t730"],"stoppedHosts":[],"sync":true,"wanPeers":["edge","t730"]},"vmDown":{"clientPaths":["t730"],"competingWan":false,"failedLinks":["primary-lan"],"garageRecovery":["hvn-hyp1","icx","mikrotik","t730"],"mikrotikPowered":true,"officeInternetPaths":["t730"],"offline":["edge"],"servicePaths":["t730"],"stoppedHosts":[],"sync":false,"wanPeers":["t730"]},"wanSwitchDown":{"clientPaths":["t730"],"competingWan":false,"failedLinks":["alternate-power","backup-wan","handoff","office-trunk","primary-lan"],"garageRecovery":["hvn-hyp1","icx","t730"],"mikrotikPowered":false,"officeInternetPaths":[],"offline":["mikrotik"],"servicePaths":["t730"],"stoppedHosts":[],"sync":false,"wanPeers":[]}},"schemaVersion":2,"segments":{"guest":{"clients":true,"internet":true,"prefix":"10.77.50","subnet":50,"vlan":50},"home":{"clients":true,"internet":true,"prefix":"10.77.20","subnet":20,"vlan":20},"infra":{"clients":false,"internet":false,"prefix":"10.77.10","subnet":10,"vlan":10},"iot":{"clients":true,"internet":true,"prefix":"10.77.40","subnet":40,"vlan":40},"lab":{"clients":false,"internet":false,"prefix":"10.77.60","subnet":60,"vlan":60},"services":{"clients":false,"internet":false,"prefix":"10.77.30","subnet":30,"vlan":30},"sync":{"clients":false,"internet":false,"prefix":"10.77.90","subnet":90,"vlan":90}},"shared":true,"standby":"t730","status":"simulation","switches":{"icx":{"mgmt":{"native":"oob","peer":"netgear.icx","plane":"oob","pvid":null,"run":null,"tagged":[]},"office":{"native":null,"peer":"omada.garage","plane":"lan","pvid":null,"run":"fiber2","tagged":[20,40,50,10,30,60]},"server":{"native":null,"peer":"hvn-hyp1.trunk","plane":"lan","pvid":null,"run":null,"tagged":[10,30,60]}},"mikrotik":{"backup":{"native":"wan","peer":"t730.quad1","plane":"wan","pvid":3900,"run":null,"tagged":[]},"ether1":{"native":"oob","peer":"netgear.office","plane":"oob","pvid":null,"run":"copper","tagged":[]},"lan":{"native":null,"peer":"omada.primary","plane":"lan","pvid":null,"run":null,"tagged":[20,40,50,10,30,60,90]},"ont":{"native":"wan","peer":"frontier.ont","plane":"wan","pvid":3900,"run":null,"tagged":[]},"primary":{"native":null,"peer":"edge.trunk","plane":"mixed","pvid":null,"run":"fiber1","tagged":[20,40,50,10,30,60,90,3900]}},"netgear":{"backup":{"native":"oob","peer":"t730.onboard","plane":"oob","pvid":null,"run":"fiber4","tagged":[]},"icx":{"native":"oob","peer":"icx.mgmt","plane":"oob","pvid":null,"run":null,"tagged":[]},"office":{"native":"oob","peer":"mikrotik.ether1","plane":"oob","pvid":null,"run":"copper","tagged":[]},"rescue":{"native":"oob","peer":"rescue.nic","plane":"oob","pvid":null,"run":null,"tagged":[]},"server":{"native":"oob","peer":"hvn-hyp1.idrac","plane":"oob","pvid":null,"run":null,"tagged":[]}},"omada":{"ap":{"native":"infra","peer":"wifi.uplink","plane":"lan","pvid":10,"run":null,"tagged":[20,40,50]},"backup":{"native":null,"peer":"t730.quad2","plane":"lan","pvid":null,"run":null,"tagged":[20,40,50,10,30,60,90]},"garage":{"native":null,"peer":"icx.office","plane":"lan","pvid":null,"run":"fiber2","tagged":[20,40,50,10,30,60]},"primary":{"native":null,"peer":"mikrotik.lan","plane":"lan","pvid":null,"run":null,"tagged":[20,40,50,10,30,60,90]}}},"wireless":{"household":20,"things":40,"visitors":50}}},"ports":{"eno1":{"driver":"ixgbe","gbps":10,"pci":"10fb"},"eno2":{"driver":"ixgbe","gbps":10,"pci":"10fb"},"eno3":{"driver":"igb","gbps":1,"pci":"1521"},"eno4":{"driver":"igb","gbps":1,"pci":"1521"}},"stages":[{"fallback":"VyOS in service","gate":"Save the VyOS configuration, version, port map and recovery media offline. Verify console access and the restore procedure.","owner":"T730 · VyOS","rollback":"Leave the T730 connected. No WAN change.","step":1,"t730":"live","title":"Keep VyOS live","wan":"vyos"},{"fallback":"VyOS in service","gate":"Use a simulated ISP or a private test uplink behind VyOS. Prove DHCP, DNS, NAT, guest isolation and host unlock. Keep lab DHCP off the home LAN.","owner":"T730 · VyOS","rollback":"Stop the lab VM. VyOS still serves the house.","step":2,"t730":"live","title":"Isolate the VM","wan":"vyos"},{"fallback":"VyOS intact","gate":"Disconnect VyOS from the handoff and household gateway duties before enabling the VM. Test a new lease, DNS, Wi-Fi, printing, AirPlay and a host restart with independent unlock.","owner":"Router VM","rollback":"Disable the VM’s WAN and LAN gateway first. Reconnect the intact VyOS installation and verify the Frontier lease.","step":3,"t730":"isolated","title":"Move the house","wan":"vm"},{"fallback":"Restore required","gate":"Proceed only after a stable VM trial and a tested VyOS restore. Expect Internet and DNS loss if the VM or host stops during the rebuild.","owner":"Router VM","rollback":"Once the disk is overwritten, restore VyOS from offline media or recover the VM. Repatching alone no longer works.","step":4,"t730":"install","title":"Reinstall the T730","wan":"vm"},{"fallback":"Manual only","gate":"Keep automatic takeover off. Rehearse cold boot, failed sync, WAN loss, host loss and manual handback. Prove the old owner cannot transmit before granting the lease.","owner":"Router VM","rollback":"Isolate the standby. Keep the VM as sole owner or perform a fenced manual transfer.","step":5,"t730":"standby","title":"Prove the standby","wan":"vm"},{"fallback":"Fenced failover","gate":"Require one owner through partitions. With the garage down, join Wi-Fi, obtain a fresh lease, resolve public names and open a new connection. Measure existing TCP sessions separately.","owner":"One elected peer","rollback":"Disable automatic promotion, confirm the other peer is fenced and select one known-good gateway. Hand back deliberately.","step":6,"t730":"standby","title":"Enable failover","wan":"elected"}],"ups":["office","garage"]}
+    </script>
+    <script>
+      const $ = (id) => document.getElementById(id),
+        { layouts, ports, stages, devices, ups } = JSON.parse($("data").textContent);
+      const esc = (s) =>
+        String(s)
+          .replaceAll("&", "&amp;")
+          .replaceAll("<", "&lt;")
+          .replaceAll(">", "&gt;")
+          .replaceAll('"', "&quot;");
+      const pages = Array.from(document.querySelectorAll("nav button[data-page]"));
+      function page(id) {
+        for (const button of pages) {
+          const active = button.dataset.page === id;
+          button.setAttribute("aria-pressed", String(active));
+          $(button.dataset.page).hidden = !active;
+        }
+      }
+      function showStage(index) {
+        const current = stages[index];
+        $("steps").innerHTML = stages
+          .map(
+            (s, i) =>
+              '<button data-step="' +
+              i +
+              '" data-role="' +
+              s.t730 +
+              '" aria-pressed="' +
+              (i === index) +
+              '"><b>0' +
+              s.step +
+              "</b>" +
+              esc(s.title) +
+              "</button>",
+          )
+          .join("");
+        $("stage").innerHTML =
+          "<h2>" +
+          current.step +
+          " · " +
+          esc(current.title) +
+          '</h2><div class="pair"><div><small>WAN owner</small><b>' +
+          esc(current.owner) +
+          "</b></div><div><small>Recovery</small><b>" +
+          esc(current.fallback) +
+          "</b></div></div><b>Before moving on</b><p>" +
+          esc(current.gate) +
+          "</p><b>How to back out</b><p>" +
+          esc(current.rollback) +
+          "</p>";
+        $("handoff").innerHTML = stages
+          .map(
+            (s, i) =>
+              '<tr class="' +
+              (i === index ? "selected" : "") +
+              '"><td><button data-step="' +
+              i +
+              '">' +
+              s.step +
+              " · " +
+              esc(s.title) +
+              "</button></td><td>" +
+              esc(s.owner) +
+              "</td><td>" +
+              esc(s.fallback) +
+              "</td></tr>",
+          )
+          .join("");
+      }
+      function pickStage(e) {
+        const button = e.target.closest("button[data-step]");
+        if (button) {
+          showStage(Number(button.dataset.step));
+          $("steps").querySelector("[aria-pressed=true]").focus({ preventScroll: true });
+        }
+      }
+      $("handoff").onclick = pickStage;
+      $("steps").onclick = pickStage;
+      $("serviceRows").innerHTML = [...devices]
+        .sort((a, b) => Number(a.timing === "future") - Number(b.timing === "future"))
+        .map(
+          (d) =>
+            "<tr><td>" +
+            esc(d.label) +
+            "</td><td>" +
+            (d.vlan === null ? "Future" : esc(d.segment) + " · " + d.vlan) +
+            "</td><td>" +
+            esc(d.intent) +
+            "</td></tr>",
+        )
+        .join("");
+      $("power").textContent = "UPS assumed in " + ups.join(" and ") + ". No runtime estimate.";
+      for (const button of pages) button.onclick = () => page(button.dataset.page);
+      const initial = location.hash.slice(1);
+      page(pages.some((b) => b.dataset.page === initial) ? initial : "migration");
+      showStage(0);
+      const options = { split: "Separate WAN", stick: "Router on a stick", dedicated: "1 Gb app uplink" };
+      const faults = {
+        intact: "All links up",
+        utilityDown: "Utility power · on UPS",
+        vmDown: "Primary VM",
+        hostDown: "Host OS",
+        garageDark: "Garage UPS exhausted",
+        bundleCut: "All five runs",
+        syncPartition: "Sync VLAN only",
+        lanBreak: "Primary LAN uplink",
+        primaryLink: "Fiber 1",
+        icxDown: "ICX 7250",
+        wanSwitchDown: "MikroTik",
+        omadaDown: "Omada switch",
+        ispDown: "Frontier",
+        standbyDown: "T730",
+        officeDark: "Office UPS exhausted",
+        officeDarkBundleCut: "Office + bundle",
+        oobDown: "Netgear",
+        routersDown: "Both routers",
+      };
+      let mode = "split",
+        recovery = false;
+      const names = {
+        frontier: "Frontier",
+        mikrotik: "MikroTik",
+        omada: "Omada",
+        wifi: "Wi-Fi AP",
+        edge: "Router VM",
+        t730: "HP T730",
+        icx: "ICX 7250",
+        bridge: "LAN bridge",
+        "hvn-hyp1": "hvn-hyp1",
+        netgear: "Netgear",
+        rescue: "Laptop",
+      };
+      const dataPos = {
+        frontier: [76, 63],
+        mikrotik: [230, 63],
+        t730: [76, 150],
+        wifi: [76, 237],
+        omada: [230, 237],
+        edge: [464, 63],
+        bridge: [464, 150],
+        "hvn-hyp1": [612, 150],
+        icx: [464, 237],
+      };
+      const oobPos = {
+        mikrotik: [135, 78],
+        t730: [135, 222],
+        netgear: [457, 150],
+        rescue: [615, 150],
+        icx: [565, 61],
+        "hvn-hyp1": [565, 237],
+      };
+      // Only bend points are presentational. Endpoints come from the evaluated graph.
+      const bends = {
+        "backup-wan": "H207 V103 H76",
+        "backup-lan": "H207 V192 H76",
+        uplink: "H250 V150",
+        "office-trunk": "H251 V237",
+        idrac: "V237",
+        console: "V61",
+        "backup-mgmt": "V165 H365 V222",
+        "alternate-power": "V135 H365 V78",
+      };
+      const role = { "primary-wan": "WAN", "primary-lan": "LAN", server: "Apps", uplink: "LAN + apps" };
+      const colors = { WAN: "warn", LAN: "sea", Mixed: "violet", OOB: "sky", Lost: "fail" };
+      function render() {
+        const p = layouts[mode],
+          key = $("fault").value,
+          s = p.scenarios[key],
+          pos = recovery ? oobPos : dataPos;
+        const hostPort = (link) => Object.keys(p.hostPorts).find((n) => p.hostPorts[n] === link);
+        const cap = (link) => ports[hostPort(link)]?.gbps;
+        const desc = {
+          frontier: "2 Gb · DHCP",
+          mikrotik: "ONT switch",
+          omada: "Access switch",
+          wifi: "Home · IoT · guest",
+          edge: "Primary on host",
+          t730: "1 Gb standby",
+          icx: "Garage LAN",
+          bridge: "On hvn-hyp1",
+          "hvn-hyp1": recovery ? "iDRAC" : s.stoppedHosts.length ? "OS stopped" : "Applications",
+          netgear: "OOB switch",
+          rescue: "Static IP",
+        };
+        $("choices").innerHTML = Object.entries(options)
+          .map(
+            ([m, n]) =>
+              '<button data-mode="' + m + '" aria-pressed="' + (mode === m) + '">' + n + "</button>",
+          )
+          .join("");
+        $("ports").innerHTML = Object.entries(p.hostPorts)
+          .sort()
+          .map(
+            ([id, l]) =>
+              "<b>" +
+              esc(id) +
+              "</b> · " +
+              ports[id].gbps +
+              " Gb " +
+              (p.shared && l === "primary-lan" ? "WAN + LAN" : role[l]),
+          )
+          .join(" &nbsp; / &nbsp; ");
+        $("view").textContent = recovery ? "Show data wiring" : "Show recovery wiring";
+        const route = {
+          ...bends,
+          server: mode === "split" ? "" : "H612",
+          "primary-lan": mode === "dedicated" ? "H250 V150 H464" : "",
+        };
+        let svg =
+          '<path d="M342 6V277" stroke="var(--line)" stroke-dasharray="4 5"/><text class="region" x="155" y="18">OFFICE</text><text class="region" x="535" y="18">GARAGE</text>';
+        let schedule = "";
+        for (const [k, l] of Object.entries(p.links)) {
+          const lost = s.failedLinks.includes(k),
+            ids = l.tagged.map((t) => p.segments[t]?.vlan ?? p.switches.mikrotik.ont.pvid);
+          schedule +=
+            "<tr><td>" +
+            esc(l.a) +
+            " ↔ " +
+            esc(l.b) +
+            "</td><td>" +
+            esc(l.run ?? "—") +
+            "</td><td>" +
+            esc(l.native ?? "—") +
+            "</td><td>" +
+            esc(ids.join(" · ") || "—") +
+            "</td></tr>";
+          if ((l.native === "oob") !== recovery) continue;
+          const kind = lost
+              ? "Lost"
+              : recovery
+                ? "OOB"
+                : l.native === "wan"
+                  ? "WAN"
+                  : l.tagged.includes("wan")
+                    ? "Mixed"
+                    : "LAN",
+            color = "var(--" + colors[kind] + ")";
+          const start = pos[l.a.split(".")[0]],
+            end = pos[l.b.split(".")[0]];
+          const wire = "M" + start.join(" ") + " " + (route[k] || "") + " L" + end.join(" ");
+          svg +=
+            '<path class="wire" d="' +
+            wire +
+            '" stroke="' +
+            color +
+            '" ' +
+            (lost ? 'stroke-dasharray="4 6"' : "") +
+            "><title>" +
+            esc(l.a + " ↔ " + l.b) +
+            "</title></path>";
+          if (l.run) {
+            const y = {
+              "primary-wan": 63,
+              "primary-lan": p.shared ? 63 : 150,
+              uplink: 150,
+              distribution: 237,
+              "backup-mgmt": 222,
+              "alternate-power": 78,
+            }[k];
+            const label = l.run === "copper" ? "PoE + data" : "Fiber " + l.run.slice(-1);
+            svg +=
+              '<rect x="300" y="' +
+              (y - 11) +
+              '" width="84" height="22" rx="7" fill="var(--tile)" stroke="' +
+              color +
+              '"/><text x="342" y="' +
+              (y + 4) +
+              '" style="fill:' +
+              color +
+              ';font-size:12px">' +
+              label +
+              "</text>";
+          }
+        }
+        for (const [id, [x, y]] of Object.entries(pos)) {
+          if (!p.devices[id]) continue;
+          const dead = s.offline.includes(id) || (!recovery && s.stoppedHosts.includes(id));
+          const accent = dead ? "fail" : id === p.primary || id === p.standby ? "sea" : "line";
+          svg +=
+            '<g transform="translate(' +
+            x +
+            " " +
+            y +
+            ')"><rect x="-65" y="-25" width="130" height="50" rx="9" stroke="var(--' +
+            accent +
+            ')" fill="var(--tile)"/><text y="-3">' +
+            names[id] +
+            '</text><text class="detail" y="14" ' +
+            (dead ? 'style="fill:var(--fail)"' : "") +
+            ">" +
+            (dead ? "Offline" : desc[id]) +
+            "</text></g>";
+        }
+        $("map").innerHTML = svg;
+        $("schedule").innerHTML = schedule;
+        $("legend").innerHTML = (
+          recovery ? ["OOB", "Lost"] : p.shared ? ["WAN", "LAN", "Mixed", "Lost"] : ["WAN", "LAN", "Lost"]
+        )
+          .map(
+            (k) =>
+              '<span><i style="border-color:var(--' +
+              colors[k] +
+              ");" +
+              (k === "Lost" ? "border-top-style:dashed" : "") +
+              '"></i>' +
+              (k === "Mixed" ? "WAN + LAN" : k) +
+              "</span>",
+          )
+          .join("");
+        const pathsText = (rs) =>
+          rs.length === 2 ? "Both" : rs.length === 0 ? "None" : rs[0] === p.primary ? "VM" : "T730";
+        const cols = (r) => [
+          pathsText(r.officeInternetPaths),
+          pathsText(r.servicePaths),
+          r.sync ? "Up" : "Lost",
+          r.garageRecovery.length + "/" + p.scenarios.intact.garageRecovery.length,
+        ];
+        $("stats").innerHTML = cols(s)
+          .map(
+            (v, i) =>
+              "<div><small>" +
+              ["Internet paths", "App paths", "Peer link", "OOB devices"][i] +
+              "</small><b>" +
+              v +
+              "</b></div>",
+          )
+          .join("");
+        const risk = s.competingWan;
+        const msg =
+          key === "utilityDown" && !recovery
+            ? "Assumes all modeled loads are on working UPS feeds and the ISP stays up. Battery runtime is unknown."
+            : recovery
+              ? (s.garageRecovery.length
+                  ? "Garage laptop can reach " +
+                    s.garageRecovery.map((id) => (id === "hvn-hyp1" ? "iDRAC" : names[id])).join(", ") +
+                    "."
+                  : "No modeled management target is reachable from the garage laptop.") +
+                (s.mikrotikPowered && s.offline.includes("omada") && key === "officeDark"
+                  ? " The alternate feed keeps the MikroTik powered, but the AP and standby have lost local power."
+                  : "")
+              : risk
+                ? "Both routers can still reach the handoff. Require proof the previous owner is fenced before granting the other router WAN ownership."
+                : !s.officeInternetPaths.length
+                  ? "No complete path from the office AP to Frontier. Router failover alone cannot restore it."
+                  : s.officeInternetPaths.length === 1
+                    ? "Only the " +
+                      pathsText(s.officeInternetPaths) +
+                      " has a complete path. A surviving path still needs a valid lease and one active gateway."
+                    : mode === "split"
+                      ? "The WAN stays on its own port. Applications and the router share the LAN bridge. Fiber 3 bypasses the ICX."
+                      : mode === "stick"
+                        ? "Fiber 1 carries tagged WAN and LAN. Fiber 3 is spare. Only the router trunk carries the WAN VLAN."
+                        : "The router gets both 10 Gb ports. The application uplink to the ICX is limited to " +
+                          cap("server") +
+                          " Gb.";
+        $("message").style.color =
+          "var(--" + (risk ? "warn" : !s.officeInternetPaths.length ? "fail" : "sea") + ")";
+        $("message").innerHTML =
+          "<b>" +
+          (recovery
+            ? "Recovery. "
+            : risk
+              ? "Split-brain risk. "
+              : !s.officeInternetPaths.length
+                ? "Path lost. "
+                : "") +
+          "</b><span>" +
+          msg +
+          "</span>";
+        $("matrix").innerHTML = Object.entries(faults)
+          .map(([id, name]) => {
+            const r = p.scenarios[id];
+            return (
+              '<tr data-scenario="' +
+              id +
+              '" class="' +
+              (id === key ? "selected" : "") +
+              '"><td><button>' +
+              name +
+              (r.competingWan ? " ⚠" : "") +
+              "</button></td>" +
+              cols(r)
+                .map(
+                  (v, i) =>
+                    '<td style="color:var(--' +
+                    (["None", "0/4"].includes(v)
+                      ? "fail"
+                      : i === 2 && !r.sync
+                        ? "warn"
+                        : v === "Both" || v === "Up"
+                          ? "sea"
+                          : "ink") +
+                    ')">' +
+                    v +
+                    "</td>",
+                )
+                .join("") +
+              "</tr>"
+            );
+          })
+          .join("");
+      }
+      $("fault").innerHTML = Object.entries(faults)
+        .map(([k, n]) => '<option value="' + k + '">' + (k === "intact" ? n : "Outage · " + n) + "</option>")
+        .join("");
+      $("fault").onchange = render;
+      $("choices").onclick = (e) => {
+        if (e.target.dataset.mode) {
+          mode = e.target.dataset.mode;
+          render();
+        }
+      };
+      $("view").onclick = () => {
+        recovery = !recovery;
+        render();
+      };
+      $("matrix").onclick = (e) => {
+        const row = e.target.closest("tr");
+        if (row) {
+          $("fault").value = row.dataset.scenario;
+          render();
+          $("fault").scrollIntoView({ block: "nearest" });
+        }
+      };
+      render();
+    </script>
+  </body>
+</html>
