@@ -9,6 +9,11 @@
   util-linux,
   systemdMinimal,
   xfsprogs,
+  runCommand,
+  bash,
+  findutils,
+  gnugrep,
+  gnused,
 }:
 writeShellApplication {
   name = "prepare-luks-storage";
@@ -27,4 +32,21 @@ writeShellApplication {
     xfsprogs
   ];
   text = builtins.readFile ./prepare-luks-storage.sh;
+  passthru.tests =
+    runCommand "prepare-luks-storage-check"
+      {
+        nativeBuildInputs = [
+          bash
+          coreutils
+          findutils
+          gnugrep
+          gnused
+          python3
+          rsync
+        ];
+      }
+      ''
+        ${bash}/bin/bash ${./.}/test.sh
+        touch "$out"
+      '';
 }
