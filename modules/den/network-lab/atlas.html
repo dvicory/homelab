@@ -418,9 +418,9 @@
           <div class="controls" id="partitions"></div>
         </article>
         <p class="note">
-          These counts describe the model. The separate NixOS test uses two simulated leases, tests client
-          traffic and crashes the primary. Frontier lease transfer and existing TCP sessions remain outside
-          its scope.
+          These counts cover the model. The separate NixOS test runs up to <b id="guests"></b> on a simulated
+          ISP with one DHCP address. One TCP socket must survive a crash and the primary’s return.
+          The driver confirms shutdown before takeover. Physical fencing and Frontier lease behavior remain untested.
         </p>
       </section>
       <section id="migration">
@@ -543,7 +543,7 @@
     </script>
     <script>
       const $ = (id) => document.getElementById(id),
-        { layouts, ports, stages, devices, ups, coverage, layoutNames } = JSON.parse($("data").textContent);
+        { layouts, ports, stages, devices, ups, coverage, layoutNames, guests } = JSON.parse($("data").textContent);
       const esc = (s) =>
         String(s)
           .replaceAll("&", "&amp;")
@@ -637,6 +637,7 @@
       page(pages.some((b) => b.dataset.page === initial) ? initial : "migration");
       showStage(0);
       const options = layoutNames;
+      $("guests").textContent = guests.length + " VMs";
       const reports = Object.values(coverage);
       const sum = (field) => reports.reduce((n, r) => n + r[field], 0);
       $("counts").innerHTML = [

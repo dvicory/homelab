@@ -309,6 +309,7 @@
         else
           {
             schemaVersion = 2;
+            inherit (network) handoff;
             inherit shared;
             status = "simulation";
             inherit

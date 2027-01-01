@@ -36,6 +36,12 @@ in
       "office"
       "garage"
     ];
+    # Synthetic DHCP identity and documentation-only IPv4 address.
+    handoff = {
+      mac = "02:00:00:00:fa:01";
+      address = "192.0.2.100";
+      leaseSeconds = 300;
+    };
     wanTransit = 3900;
     primary = "edge";
     standby = "t730";

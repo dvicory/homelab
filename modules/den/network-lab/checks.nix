@@ -220,6 +220,38 @@ in
       a = routers.${network.primary};
       b = routers.${network.standby};
       clients = filterAttrs (_: s: s.clients) network.segments;
+      # Parse the rendered dnsmasq pools. Different strings can still
+      # allocate overlapping addresses on the same client segment.
+      disjointPools =
+        name:
+        let
+          prefix = compiled.dedicated.plan.segments.${name}.prefix;
+          pool =
+            r:
+            let
+              fields = lib.splitString "," (
+                lib.findSingle (lib.hasPrefix "set:${name},") (throw "Missing DHCP pool for ${name}")
+                  (throw "Duplicate DHCP pool for ${name}")
+                  r.dhcp-range
+              );
+              host =
+                index:
+                let
+                  ip = builtins.elemAt fields index;
+                in
+                if lib.hasPrefix "${prefix}." ip then
+                  lib.toInt (lib.removePrefix "${prefix}." ip)
+                else
+                  throw "DHCP pool outside ${name}";
+              lo = host 1;
+              hi = host 2;
+            in
+            if lo > 3 && lo <= hi && hi < 255 && builtins.elemAt fields 3 == "255.255.255.0" then
+              lib.range lo hi
+            else
+              throw "Invalid DHCP pool for ${name}";
+        in
+        lib.intersectLists (pool a) (pool b) == [ ];
       expectedVIPs = map (s: "${s.prefix}.1/24") (
         attrValues (removeAttrs compiled.dedicated.plan.segments [ "sync" ])
       );
@@ -236,11 +268,34 @@ in
             && map (vip: vip.addr) a.virtualIps == expectedVIPs
             && a.unicastPeers == [ b.unicastSrcIp ]
             && b.unicastPeers == [ a.unicastSrcIp ];
+          # Compare effective peer policy. Physical NIC names may differ on
+          # real hardware, so compare policy for this common VM binding only.
+          peerPolicy =
+            a.extraForwardRules == b.extraForwardRules
+            && a.content == b.content
+            && a.dhcp-option == b.dhcp-option
+            && a.server == b.server
+            && all disjointPools (attrNames clients);
           clientPolicy =
             clients != { }
             && all (s: elem s (attrNames clients)) (attrValues network.ssids)
             &&
-              all (r: r.filterForward && r.wan == "ipv4" && length r.dhcp-range == length (attrNames clients))
+              all
+                (
+                  r:
+                  let
+                    ids = nics: lib.sort builtins.lessThan (map (nic: r.vlanIds.${nic}) nics);
+                    wanted = segments: lib.sort builtins.lessThan (map (s: s.vlan) (attrValues segments));
+                  in
+                  r.filterForward
+                  && r.wan == "ipv4"
+                  && r.activation == "manual"
+                  && r.ClientIdentifier == "mac"
+                  && !r.SendRelease
+                  && ids r.trunk == wanted network.segments
+                  && ids r.interface == wanted clients
+                  && length r.dhcp-range == length (attrNames clients)
+                )
                 [
                   a
                   b

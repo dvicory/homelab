@@ -26,7 +26,9 @@ let
       ;
   };
   inherit (verification) checks coverage;
+  guests = builtins.attrNames test.nodes;
   guide = lab.guide {
+    inherit guests;
     inherit
       lib
       network
@@ -40,7 +42,12 @@ let
       [
         (builtins.replaceStrings [ "<" ] [ "\\u003c" ] (
           builtins.toJSON {
-            inherit layouts ports coverage;
+            inherit
+              layouts
+              ports
+              coverage
+              guests
+              ;
             inherit (guide) stages devices layoutNames;
             inherit (network) ups;
           }
@@ -53,7 +60,7 @@ let
   };
   inspect = node: {
     inherit (node.networking.firewall) filterForward extraInputRules extraForwardRules;
-    inherit (node.networking.nftables.tables.lab-nat) content;
+    inherit (node.networking.nftables.tables.home-nat) content;
     inherit (node.services.dnsmasq.settings) dhcp-option dhcp-range;
     inherit (node.services.keepalived.vrrpInstances.home)
       priority
@@ -62,6 +69,13 @@ let
       unicastSrcIp
       virtualIps
       ;
+    # Inspect the merged NixOS guest, including defaults and overrides.
+    inherit (node.services.dnsmasq.settings) interface server;
+    inherit (node.systemd.network.networks."10-wan".dhcpV4Config) ClientIdentifier SendRelease;
+    activation = node.systemd.network.networks."10-wan".linkConfig.ActivationPolicy;
+    vlanIds = lib.mapAttrs' (_: d: lib.nameValuePair d.netdevConfig.Name d.vlanConfig.Id) (
+      lib.filterAttrs (_: d: d.netdevConfig.Kind == "vlan") node.systemd.network.netdevs
+    );
     trunk = node.systemd.network.networks."10-trunk".vlan;
     wan = node.systemd.network.networks."10-wan".networkConfig.DHCP;
   };
@@ -94,7 +108,7 @@ in
         layouts
         ports
         ;
-      inherit atlas;
+      inherit atlas guests;
       reference = guide.markdown;
       inherit checks coverage;
     };

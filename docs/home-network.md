@@ -95,9 +95,22 @@ in both directions with the paths left after that failure.
 | Separate WAN | device/frontier, device/mikrotik, device/omada, device/wifi, link/handoff, link/wireless | device/bridge, device/omada, link/backup-lan, link/primary-lan, link/uplink |
 | Router on a stick | device/frontier, device/mikrotik, device/omada, device/wifi, link/handoff, link/wireless | device/omada, link/backup-lan, link/office-trunk |
 
-These are layer-2 model checks. The [isolated NixOS test](../modules/den/network-lab/test.nix)
-separately exercises DHCP, DNS, NAT, client isolation, primary loss and return with a fake ISP.
-It uses two WAN leases and cannot prove Frontier lease takeover or TCP continuity.
+These counts cover the layer-2 model. They do not report a VM run.
+
+## Isolated router rehearsal
+
+The [NixOS test](../modules/den/network-lab/test.nix) runs up to **8 VMs**
+(application, client20, client40, client50, fresh, isp, primary, standby). The ISP guest offers just `192.0.2.100`
+for 300 seconds. This is a conservative simulation.
+The number and lifetime of leases on the live Frontier circuit are unknown.
+
+The test checks DHCP, DNS, NAT and isolation before and after the primary crashes.
+The driver confirms the old VM has stopped before granting the standby the shared DHCP
+identity. The standby restores replicated TCP state before taking the LAN gateways.
+One numbered HTTP stream must continue on its original socket through takeover and
+the primary’s return. A pause is allowed. Reconnecting fails the test.
+
+Real deployment still needs independent fencing, ISP validation and a controlled handback.
 
 ## Migration
 

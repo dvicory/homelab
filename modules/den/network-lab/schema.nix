@@ -22,6 +22,24 @@ in
           # Endpoint policy is independent of physical switch and port choices.
           # Each pair in a domain must communicate. Other terminals stay out.
           terminals = field (types.attrsOf (types.nonEmptyListOf id));
+          handoff = field (
+            types.submodule {
+              options = {
+                mac = field (types.strMatching "02(:[0-9a-f]{2}){5}");
+                # Reserve .1 for the simulated ISP. Stay within its /24.
+                address = field (
+                  types.addCheck (types.strMatching "192[.]0[.]2[.][1-9][0-9]{0,2}") (
+                    ip:
+                    let
+                      host = lib.toInt (lib.last (lib.splitString "." ip));
+                    in
+                    host >= 2 && host <= 254
+                  )
+                );
+                leaseSeconds = field (types.ints.between 120 86400);
+              };
+            }
+          );
           ups = field (
             types.listOf (
               types.enum [

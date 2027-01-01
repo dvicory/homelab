@@ -5,6 +5,7 @@ _: {
       network,
       layouts,
       coverage,
+      guests,
     }:
     let
       layout = layouts.split;
@@ -154,9 +155,22 @@ _: {
           "| ${layoutNames.${name}} | ${lib.concatStringsSep ", " c.lost} | ${lib.concatStringsSep ", " c.warnings} |"
         ) (lib.attrNames coverage)}
 
-        These are layer-2 model checks. The [isolated NixOS test](../modules/den/network-lab/test.nix)
-        separately exercises DHCP, DNS, NAT, client isolation, primary loss and return with a fake ISP.
-        It uses two WAN leases and cannot prove Frontier lease takeover or TCP continuity.
+        These counts cover the layer-2 model. They do not report a VM run.
+
+        ## Isolated router rehearsal
+
+        The [NixOS test](../modules/den/network-lab/test.nix) runs up to **${toString (builtins.length guests)} VMs**
+        (${lib.concatStringsSep ", " guests}). The ISP guest offers just `${network.handoff.address}`
+        for ${toString network.handoff.leaseSeconds} seconds. This is a conservative simulation.
+        The number and lifetime of leases on the live Frontier circuit are unknown.
+
+        The test checks DHCP, DNS, NAT and isolation before and after the primary crashes.
+        The driver confirms the old VM has stopped before granting the standby the shared DHCP
+        identity. The standby restores replicated TCP state before taking the LAN gateways.
+        One numbered HTTP stream must continue on its original socket through takeover and
+        the primary’s return. A pause is allowed. Reconnecting fails the test.
+
+        Real deployment still needs independent fencing, ISP validation and a controlled handback.
 
         ## Migration
 
