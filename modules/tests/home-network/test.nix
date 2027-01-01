@@ -1,5 +1,5 @@
 { den, ... }: {
-  den.lib.networkLab.vmTest =
+  den.lib.networkTests.vmTest =
     {
       pkgs,
       plan,
@@ -7,8 +7,13 @@
     }:
     let
       inherit (pkgs) lib;
-      inherit (plan) handoff;
-      fence = den.lib.networkLab.fence { inherit pkgs plan; };
+      # Synthetic DHCP lease on the isolated ISP guest.
+      handoff = {
+        mac = "02:00:00:00:fa:01";
+        address = "192.0.2.100";
+        leaseSeconds = 300;
+      };
+      fence = den.lib.networkTests.fence { inherit pkgs plan; };
       inherit (plan.segments) home services;
       clientSegments = lib.filterAttrs (_: s: s.clients) plan.segments;
       clientName = s: "client${toString s.vlan}";

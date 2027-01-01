@@ -6,7 +6,7 @@ let
   graph = inputs.gen-scope.inputs.gen-graph.lib;
 in
 {
-  den.lib.networkLab.graph =
+  den.lib.network.graph =
     { devices, links, ... }:
     let
       deviceOf = endpoint: builtins.head (lib.splitString "." endpoint);
@@ -76,7 +76,7 @@ in
     in
     {
       # Recompute connectivity after outages. All simple paths are enumerated
-      # separately only for small intact rehearsal graphs, as test witnesses.
+      # separately only for small intact graphs, as test witnesses.
       reachable =
         failed: segment: src: dst:
         graph.canReach (walk failed segment src) src dst;

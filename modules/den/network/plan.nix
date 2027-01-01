@@ -1,5 +1,5 @@
 { den, ... }: {
-  den.lib.networkLab.compile =
+  den.lib.network.compile =
     { lib, network }:
     let
       inherit (network)
@@ -195,10 +195,13 @@
         ++ require (
           !bridged || (links.uplink.native == null && lib.sort builtins.lessThan links.uplink.tagged == names)
         ) "invalid bridge uplink"
+        ++ require (distinct (
+          map (s: s.ssid) (filter (s: s.ssid != null) (attrValues segments))
+        )) "duplicate SSID"
         ++ require (distinct endpoints) "port reused"
         ++ require (distinct runs) "cable run reused"
         ++ require (distinct (map (s: s.vlan) (attrValues segments))) "duplicate VLAN"
-        ++ require (distinct (map (s: s.subnet) (attrValues segments))) "duplicate subnet"
+        ++ require (distinct (map (s: s.ipv4) (attrValues segments))) "duplicate subnet"
         ++ require (lib.all (
           s:
           !(elem s [
@@ -287,7 +290,7 @@
           }
         ) links;
 
-      graph = den.lib.networkLab.graph network;
+      graph = den.lib.network.graph network;
       fenceAt =
         switch: peer:
         let
@@ -316,81 +319,18 @@
           inherit cut exposed preserved;
           safe = cut != [ ] && exposed == [ ] && preserved;
         };
-      scenario =
-        {
-          down ? [ ],
-          stoppedHosts ? [ ],
-          bundle ? false,
-          lostFeeds ? [ ],
-          utilityLoss ? [ ],
-          broken ? [ ],
-          syncLost ? false,
-        }:
-        let
-          unavailable = lostFeeds ++ lib.subtractLists network.ups utilityLoss;
-          alive =
-            name:
-            let
-              d = devices.${name};
-            in
-            !(elem name down)
-            && !(elem d.host down)
-            && !(elem d.host stoppedHosts)
-            && lib.any (
-              feed:
-              !(elem feed unavailable)
-              && !(
-                feed == "garage-poe"
-                && (bundle || elem "garage" unavailable || links.alternate-power.run != "copper")
-              )
-            ) d.feeds;
-          failedLinks = attrNames (
-            filterAttrs (
-              name: l: elem name broken || (bundle && l.run != null) || !(lib.all alive (nodes l))
-            ) links
-          );
-          path = graph.reachable failedLinks;
-          apPaths = lib.genAttrs aps (ap: filter (r: path "home" ap r) routers);
-          fromWifi = r: lib.any (ap: elem r apPaths.${ap}) aps;
-          sync = !syncLost && path "sync" primary standby;
-          wanPeers = filter (r: path "wan" r "frontier") routers;
-        in
-        {
-          officeInternetPaths = filter (
-            r: segments.home.internet && fromWifi r && path "wan" r "frontier"
-          ) routers;
-          inherit failedLinks stoppedHosts apPaths;
-          offline = filter (d: !(alive d)) (attrNames devices);
-          inherit sync wanPeers;
-          # A sufficient warning condition, never a decision to promote a peer.
-          competingWan = !sync && wanPeers == routers;
-          clientPaths = filter (r: fromWifi r) routers;
-          # Physical path to the proposed ingress only. Host OS and application
-          # availability are separate from a powered iDRAC.
-          servicePaths = filter (
-            r: !(elem "hvn-hyp1" stoppedHosts) && fromWifi r && path "services" r "hvn-hyp1"
-          ) routers;
-          garageRecovery = filter (d: path "oob" "rescue" d) [
-            "hvn-hyp1"
-            "icx"
-            "mikrotik"
-            standby
-          ];
-          mikrotikPowered = alive "mikrotik";
-        };
     in
     {
-      inherit errors scenario graph;
+      inherit errors graph;
       plan =
         if errors != [ ] then
           throw (lib.concatStringsSep "\n" errors)
         else
           {
-            schemaVersion = 2;
-            inherit (network) handoff;
+            schemaVersion = 3;
+            inherit (network) hostPorts;
             inherit shared paired access;
             inherit (network) wanTransit;
-            status = "simulation";
             inherit
               devices
               links
@@ -401,48 +341,12 @@
               _: s:
               s
               // {
-                prefix = "10.77.${toString s.subnet}";
+                prefix = lib.removeSuffix ".0/24" s.ipv4;
               }
             ) segments;
             fencing = lib.genAttrs routers (fenceAt "mikrotik");
             switches = mapAttrs (d: _: ports d) (filterAttrs (_: d: d.kind == "switch") devices);
             wireless = mapAttrs (_: vlan) ssids;
-            scenarios = mapAttrs (_: scenario) {
-              intact = { };
-              utilityDown.utilityLoss = [
-                "office"
-                "garage"
-              ];
-              syncPartition.syncLost = true;
-              vmDown.down = [ primary ];
-              standbyDown.down = [ standby ];
-              primaryLink.broken = [ (if shared then "primary-lan" else "primary-wan") ];
-              lanBreak.broken = [
-                (
-                  if shared then
-                    "office-trunk"
-                  else if bridged then
-                    "uplink"
-                  else
-                    "primary-lan"
-                )
-              ];
-              oobDown.down = [ "netgear" ];
-              hostDown.stoppedHosts = [ "hvn-hyp1" ];
-              icxDown.down = [ "icx" ];
-              oneApDown.down = [ (builtins.head aps) ];
-              omadaDown.down = [ "omada" ];
-              wanSwitchDown.down = [ "mikrotik" ];
-              ispDown.down = [ "frontier" ];
-              bundleCut.bundle = true;
-              officeDarkBundleCut = {
-                lostFeeds = [ "office" ];
-                bundle = true;
-              };
-              garageDark.lostFeeds = [ "garage" ];
-              officeDark.lostFeeds = [ "office" ];
-              routersDown.down = routers;
-            };
           };
     };
 }

@@ -131,7 +131,7 @@ let
           outcomes."device/${id}".officeInternetPaths == compiled.plan.scenarios.intact.officeInternetPaths
           && outcomes."device/${id}".apPaths.${id} == [ ]
         ) compiled.plan.access.aps;
-        # Rehearsal goals are independent of which route the graph discovers.
+        # Availability goals are independent of which route the graph discovers.
         continuity =
           all (s: s.officeInternetPaths == [ network.standby ]) (
             with compiled.plan.scenarios;
@@ -161,7 +161,7 @@ let
     };
 in
 {
-  den.lib.networkLab.verify =
+  den.lib.networkTests.verify =
     {
       network,
       layouts,
@@ -186,7 +186,7 @@ in
       reject =
         patch: error:
         let
-          changed = den.lib.networkLab.compile {
+          changed = den.lib.network.compile {
             inherit lib;
             network = lib.recursiveUpdate network patch;
           };
@@ -198,11 +198,16 @@ in
         segment: patch:
         let
           changed = lib.recursiveUpdate network patch;
-          candidate = den.lib.networkLab.compile {
+          candidate = den.lib.network.compile {
             inherit lib;
             network = changed;
           };
-          result = sweep "mutated" changed candidate;
+          result = sweep "mutated" changed (
+            candidate
+            // {
+              scenario = den.lib.networkTests.scenario changed candidate.graph;
+            }
+          );
         in
         candidate.errors == [ ]
         && result.mismatches != [ ]
@@ -214,6 +219,8 @@ in
           links.server.tagged = lib.remove "services" network.links.server.tagged;
         };
         guestLeak = detects "guest" { links.server.tagged = network.links.server.tagged ++ [ "guest" ]; };
+        ssid = reject { segments.guest.ssid = network.segments.home.ssid; } "duplicate SSID";
+        subnet = reject { segments.guest.ipv4 = network.segments.home.ipv4; } "duplicate subnet";
         port = reject { links.server.a = "icx.office"; } "port reused";
         vlan = reject { segments.home.vlan = network.segments.iot.vlan; } "duplicate VLAN";
         oob = reject { links.console.native = "infra"; } "console: WAN or OOB boundary";
@@ -315,7 +322,7 @@ in
         };
     in
     {
-      checks = builtins.seq (assertAll "network lab" checks) checks;
+      checks = builtins.seq (assertAll "home network" checks) checks;
       coverage = builtins.mapAttrs (_: r: r.coverage) results;
     };
 }

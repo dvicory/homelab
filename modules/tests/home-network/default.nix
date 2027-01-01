@@ -1,21 +1,20 @@
 {
   lib,
-  config,
   inputs,
   den,
   ...
 }:
 let
-  network = config.den.networkLabs.home;
-  lab = den.lib.networkLab;
-  inherit (lab.layouts { inherit lib network; })
+  network = den.lib.network.topology;
+  tests = den.lib.networkTests;
+  inherit (tests.layouts { inherit lib network; })
     layouts
     ports
     compiled
     variants
     ;
   inherit (compiled.dedicated) plan;
-  verification = lab.verify {
+  verification = tests.verify {
     inherit
       network
       layouts
@@ -28,44 +27,11 @@ let
   inherit (verification) checks coverage;
   guests = builtins.attrNames test.nodes;
   fenceGuests = builtins.attrNames fencing.nodes;
-  guide = lab.guide {
-    inherit guests fenceGuests;
-    inherit
-      lib
-      network
-      layouts
-      coverage
-      ;
-  };
-  atlas =
-    builtins.replaceStrings
-      [ "@MODEL@" ]
-      [
-        (builtins.replaceStrings [ "<" ] [ "\\u003c" ] (
-          builtins.toJSON {
-            inherit
-              layouts
-              ports
-              coverage
-              guests
-              fenceGuests
-              ;
-            inherit (guide)
-              stages
-              devices
-              layoutNames
-              transfer
-              ;
-            inherit (network) ups;
-          }
-        ))
-      ]
-      (builtins.readFile ./atlas.html);
-  test = lab.vmTest {
+  test = tests.vmTest {
     inherit plan;
     pkgs = inputs.nixpkgs.legacyPackages.x86_64-linux;
   };
-  fencing = lab.vmTest {
+  fencing = tests.vmTest {
     plan = layouts.paired;
     fenced = true;
     pkgs = inputs.nixpkgs.legacyPackages.x86_64-linux;
@@ -109,26 +75,17 @@ in
         home-network-failover = test;
         home-network-fencing = fencing;
       };
-      files.file."docs/home-network.html".text = atlas;
-      files.file."docs/home-network.md".text = guide.markdown;
     };
-
-    flake.homeNetworkLab = {
+    flake.homeNetworkChecks = {
       inherit
-        plan
-        routers
-        test
+        checks
+        coverage
         layouts
         ports
-        ;
-      inherit
-        atlas
+        routers
         guests
-        fencing
         fenceGuests
         ;
-      reference = guide.markdown;
-      inherit checks coverage;
     };
   };
 }

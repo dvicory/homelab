@@ -1,6 +1,6 @@
 # A test-only VLAN bridge with a single tagged trunk per router.
 _: {
-  den.lib.networkLab.fence =
+  den.lib.networkTests.fence =
     { pkgs, plan }:
     let
       inherit (pkgs) lib;

@@ -1,10 +1,10 @@
 <!doctype html>
-<!-- Generated from den.networkLabs.home. Edit modules/den/network-lab, then run the repository writer. -->
+<!-- Generated from den.network. Edit modules/den/network, then run the repository writer. -->
 <html lang="en">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Home network · wiring and fault rehearsal</title>
+    <title>Home network · wiring and failure domains</title>
     <style>
       :root {
         color-scheme: light dark;
@@ -238,40 +238,6 @@
         padding: 4px 8px;
         font-weight: 650;
       }
-      .steps {
-        display: grid;
-        gap: 0;
-        grid-template-columns: repeat(6, 1fr);
-        margin: 18px 0;
-      }
-      .steps button {
-        border: 0;
-        border-top: 3px solid var(--line);
-        border-radius: 0;
-        padding: 10px 6px;
-        text-align: left;
-        font-size: 13px;
-        line-height: 1.4;
-      }
-      .steps button[aria-pressed="true"] {
-        border-color: var(--sea);
-      }
-      .steps button[data-role="install"] {
-        border-color: var(--warn);
-      }
-      .steps button:hover {
-        background: var(--tile);
-      }
-      .steps b {
-        display: block;
-        font-size: 11px;
-        letter-spacing: 1px;
-        color: var(--dim);
-        margin-bottom: 4px;
-      }
-      .steps button[data-role="install"] b {
-        color: var(--warn);
-      }
       .phase {
         border: 1px solid var(--line);
         padding: 16px;
@@ -335,6 +301,10 @@
       .flows.apps div b {
         color: var(--violet);
       }
+      #segments table {
+        margin: 16px 0;
+      }
+      #segments th,
       #serviceRows td {
         text-align: left;
         vertical-align: top;
@@ -346,13 +316,9 @@
         font-weight: 600;
       }
       #serviceRows td:nth-child(2) {
-        width: 21%;
         color: var(--dim);
       }
       @media (max-width: 580px) {
-        .steps {
-          grid-template-columns: repeat(3, 1fr);
-        }
         nav button {
           padding: 8px 5px;
           font-size: 12px;
@@ -368,18 +334,14 @@
         #serviceRows td {
           font-size: 11px;
         }
-        .steps button {
-          font-size: 12px;
-        }
       }
     </style>
   </head>
   <body>
     <main>
       <nav aria-label="Home network views">
-        <button data-page="migration">Migration</button>
-        <button data-page="household">Household</button>
-        <button data-page="wiring">Wiring &amp; failures</button>
+        <button data-page="wiring">Topology</button>
+        <button data-page="segments">Segments</button>
         <button data-page="fencing">Fencing</button>
         <button data-page="verification">Graph tests</button>
       </nav>
@@ -469,35 +431,21 @@
           confirms shutdown before takeover. Physical fencing and Frontier lease behavior remain untested.
         </p>
       </section>
-      <section id="migration">
-        <div class="statusline">
-          <span class="badge">Today · VyOS on T730</span> Proposed handoff to the NixOS router VM on hvn-hyp1
-        </div>
-        <div class="steps" id="steps" aria-label="Migration stage"></div>
-        <article id="stage" class="phase" aria-live="polite"></article>
-        <div class="caution">
-          <b>Recovery boundary</b> · Reinstalling the T730 removes the quick cable-swap rollback. Keep a
-          tested VyOS restore kit offline.
-        </div>
-        <div class="row"><b>Who owns the Frontier lease?</b><small>One owner at a time</small></div>
+      <section id="segments" hidden>
+        <div class="scroll">
         <table>
           <thead>
             <tr>
-              <th>Stage</th>
-              <th>WAN owner</th>
-              <th>Recovery</th>
+              <th>Segment</th>
+              <th>VLAN</th>
+              <th>IPv4</th>
+              <th>SSID</th>
+              <th>DHCP</th>
+              <th>Internet</th>
             </tr>
           </thead>
-          <tbody id="handoff"></tbody>
+          <tbody id="serviceRows"></tbody>
         </table>
-        <p class="note">
-          Planning view only. Selecting a stage never changes a device. Automatic failover requires proof of
-          exclusive ownership even when the peers cannot see each other.
-        </p>
-      </section>
-      <section id="household" hidden>
-        <div class="statusline">
-          <span class="badge">Target behavior</span> Proposed placement and acceptance tests
         </div>
         <div class="flows">
           <div><b>Home Wi-Fi</b><small>New client</small></div>
@@ -517,19 +465,9 @@
           The first path is the availability goal. The second needs explicit firewall rules. The current
           simulator blocks application access.
         </p>
-        <table>
-          <thead>
-            <tr>
-              <th>Use</th>
-              <th>Placement</th>
-              <th>What to prove</th>
-            </tr>
-          </thead>
-          <tbody id="serviceRows"></tbody>
-        </table>
       </section>
       <section id="wiring" hidden>
-        <div class="statusline"><span class="badge">Simulated end state</span><span id="power"></span></div>
+        <div class="statusline"><span class="badge" id="layoutStatus">Target architecture</span><span id="power"></span></div>
         <div class="controls" id="choices"></div>
         <div id="ports"></div>
         <div class="row">
@@ -589,7 +527,7 @@
     </script>
     <script>
       const $ = (id) => document.getElementById(id),
-        { layouts, ports, stages, devices, ups, coverage, layoutNames, guests, fenceGuests, transfer } =
+        { layouts, ports, ups, coverage, guests, fenceGuests } =
           JSON.parse($("data").textContent);
       const esc = (s) =>
         String(s)
@@ -605,86 +543,62 @@
           $(button.dataset.page).hidden = !active;
         }
       }
-      function showStage(index) {
-        const current = stages[index];
-        $("steps").innerHTML = stages
-          .map(
-            (s, i) =>
-              '<button data-step="' +
-              i +
-              '" data-role="' +
-              s.t730 +
-              '" aria-pressed="' +
-              (i === index) +
-              '"><b>0' +
-              s.step +
-              "</b>" +
-              esc(s.title) +
-              "</button>",
-          )
-          .join("");
-        $("stage").innerHTML =
-          "<h2>" +
-          current.step +
-          " · " +
-          esc(current.title) +
-          '</h2><div class="pair"><div><small>WAN owner</small><b>' +
-          esc(current.owner) +
-          "</b></div><div><small>Recovery</small><b>" +
-          esc(current.fallback) +
-          "</b></div></div><b>Before moving on</b><p>" +
-          esc(current.gate) +
-          "</p><b>How to back out</b><p>" +
-          esc(current.rollback) +
-          "</p>";
-        $("handoff").innerHTML = stages
-          .map(
-            (s, i) =>
-              '<tr class="' +
-              (i === index ? "selected" : "") +
-              '"><td><button data-step="' +
-              i +
-              '">' +
-              s.step +
-              " · " +
-              esc(s.title) +
-              "</button></td><td>" +
-              esc(s.owner) +
-              "</td><td>" +
-              esc(s.fallback) +
-              "</td></tr>",
-          )
-          .join("");
-      }
-      function pickStage(e) {
-        const button = e.target.closest("button[data-step]");
-        if (button) {
-          showStage(Number(button.dataset.step));
-          $("steps").querySelector("[aria-pressed=true]").focus({ preventScroll: true });
-        }
-      }
-      $("handoff").onclick = pickStage;
-      $("steps").onclick = pickStage;
-      $("serviceRows").innerHTML = [...devices]
-        .sort((a, b) => Number(a.timing === "future") - Number(b.timing === "future"))
-        .map(
-          (d) =>
-            "<tr><td>" +
-            esc(d.label) +
-            "</td><td>" +
-            (d.vlan === null ? "Future" : esc(d.segment) + " · " + d.vlan) +
-            "</td><td>" +
-            esc(d.intent) +
-            "</td></tr>",
-        )
+      const paired = layouts.paired;
+      $("serviceRows").innerHTML = Object.entries(paired.segments)
+        .sort(([, a], [, b]) => a.vlan - b.vlan)
+        .map(([name, s]) => {
+          const cells = [name, s.vlan, s.ipv4, s.ssid ?? "—", s.clients ? "Yes" : "No", s.internet ? "Yes" : "No"];
+          return "<tr>" + cells.map((cell) => "<td>" + esc(cell) + "</td>").join("") + "</tr>";
+        })
         .join("");
       $("power").textContent = "UPS assumed in " + ups.join(" and ") + ". No runtime estimate.";
       for (const button of pages) button.onclick = () => page(button.dataset.page);
       const initial = location.hash.slice(1);
-      page(pages.some((b) => b.dataset.page === initial) ? initial : "fencing");
-      showStage(0);
-      const options = layoutNames;
-      const paired = layouts.paired;
+      page(pages.some((b) => b.dataset.page === initial) ? initial : "wiring");
+      const options = {
+        paired: "Paired trunks",
+        split: "Separate WAN",
+        stick: "Router on a stick",
+        dedicated: "1 Gb app uplink",
+      };
+      const transfer = [
+        {
+          label: "Normal",
+          owner: paired.primary,
+          paired: true,
+          explanation: "The VM holds the DHCP identity. The T730 receives TCP state over the sync VLAN.",
+        },
+        {
+          label: "Peer loss",
+          owner: paired.primary,
+          paired: false,
+          explanation: "Both routers are alive. Missing heartbeats alone leave the VM in charge. An independent decision is required.",
+        },
+        {
+          label: "Isolate",
+          owner: null,
+          paired: false,
+          explanation: "Disable both router ports. Remove WAN, LAN and sync membership. Read back the port state and VLAN table. If it differs, stop here. Traffic pauses.",
+        },
+        {
+          label: "Prepare",
+          owner: null,
+          paired: false,
+          explanation: "Stage the T730 VLANs with both ports still down. Check the revision and read back membership before opening a port. If the reply is lost, read the current state before deciding what to do.",
+        },
+        {
+          label: "Take over",
+          owner: paired.standby,
+          paired: false,
+          explanation: "Admit only the T730. Acquire the same DHCP identity, restore TCP state, then start the LAN gateways. The old VM may still think it owns them.",
+        },
+        {
+          label: "Rejoin",
+          owner: paired.standby,
+          paired: true,
+          explanation: "Stop the old VM’s WAN and gateway services. Verify it is passive before reconnecting sync. Returning the primary to service is a separate decision.",
+        },
+      ];
       function showTransfer(index) {
         const phase = transfer[index];
         $("phases").innerHTML = transfer
@@ -904,6 +818,7 @@
           netgear: "OOB switch",
           rescue: "Static IP",
         };
+        $("layoutStatus").textContent = mode === "paired" ? "Target architecture" : "Comparison only";
         $("choices").innerHTML = Object.entries(options)
           .map(
             ([m, n]) =>
