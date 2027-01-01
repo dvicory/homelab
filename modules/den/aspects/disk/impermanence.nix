@@ -27,7 +27,7 @@
       }
       // lib.optionalAttrs (host.hasAspect den.aspects.disk.zfs) {
         boot.initrd = lib.mkIf config.boot.initrd.enable {
-          systemd.storePaths = [ inputs.self.packages.${pkgs.stdenv.hostPlatform.system}.initrdZfsRollback ];
+          systemd.storePaths = [ pkgs.local.initrd-zfs-rollback ];
 
           systemd.services.initrd-zfs-rollback = {
             description = "ZFS rollback for impermanence";
@@ -38,7 +38,7 @@
             serviceConfig = {
               Type = "oneshot";
               RemainAfterExit = true;
-              ExecStart = "${inputs.self.packages.${pkgs.stdenv.hostPlatform.system}.initrdZfsRollback}/bin/initrd-zfs-rollback";
+              ExecStart = lib.getExe pkgs.local.initrd-zfs-rollback;
               StandardOutput = "journal+console";
             };
 

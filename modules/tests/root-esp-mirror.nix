@@ -294,13 +294,7 @@
           inputs.disko-zfs.nixosModules.default
           ({ config, pkgs, ... }: poolModule { inherit host config pkgs; })
           (import ../den/aspects/core/hoopsnake.nix { inherit inputs; }).den.aspects.core.hoopsnake.nixos
-          (
-            { config, pkgs, ... }:
-            impermanenceModule {
-              inherit config pkgs;
-              inherit host;
-            }
-          )
+          ({ config, ... }: impermanenceModule { inherit config pkgs host; })
           ({ config, pkgs, ... }: {
             system.stateVersion = "26.05";
             networking.hostName = "root-esp-fixture";

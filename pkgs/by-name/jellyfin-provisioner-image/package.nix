@@ -1,8 +1,9 @@
 {
   lib,
   fetchFromGitHub,
-  jellyfinMultiverse,
-  jellyfinLdapPlugin,
+  inputs,
+  stdenv,
+  jellyfin-ldap-plugin,
   sqlite,
   fontconfig,
   freetype,
@@ -25,6 +26,7 @@ let
     freetype
   ];
 
+  jellyfinMultiverse = inputs.nixpkgs-multiverse.multiverse.${stdenv.hostPlatform.system};
   provisioner = (jellyfinMultiverse.version "jellyfin" version).overrideAttrs {
     # Keep pname = "jellyfin": upstream postFixup reads $out/lib/jellyfin.
     src = fetchFromGitHub {
@@ -99,7 +101,7 @@ let
     compressor = "none";
     contents = [
       runner
-      jellyfinLdapPlugin
+      jellyfin-ldap-plugin
     ];
     config = {
       Entrypoint = [ "${runner}/bin/jellyfin-provision" ];
@@ -115,8 +117,8 @@ in
 image.overrideAttrs (old: {
   passthru = (old.passthru or { }) // {
     inherit provisioner preflight runner;
-    ldapPlugin = jellyfinLdapPlugin.passthru.ldapPlugin;
-    pluginInstaller = jellyfinLdapPlugin;
+    ldapPlugin = jellyfin-ldap-plugin.passthru.ldapPlugin;
+    pluginInstaller = jellyfin-ldap-plugin;
     release = {
       inherit
         version
