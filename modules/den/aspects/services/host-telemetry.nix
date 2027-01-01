@@ -14,7 +14,6 @@
 #   alerts report the failure instead of a failed unit.
 {
   den,
-  inputs,
   lib,
   ...
 }:
@@ -99,7 +98,7 @@ in
       let
         cfg = host.settings.services.host-telemetry;
         monitoring = config.homelab.monitoring;
-        tool = lib.getExe (pkgs.callPackage (inputs.self + "/pkgs/by-name/host-telemetry/package.nix") { });
+        tool = lib.getExe pkgs.local.host-telemetry;
         directory = cfg.textfileDirectory;
         diskArgs = lib.concatMapStringsSep " " (
           name: lib.escapeShellArg "--disk=${name}=${monitoring.disks.${name}}"

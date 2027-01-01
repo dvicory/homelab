@@ -257,7 +257,7 @@ in
           ++ lib.optional (config.services.tailscale.enable or false) (
             config.services.tailscale.interfaceName or "tailscale0"
           );
-        computeRuntime = pkgs.callPackage (inputs.self + "/pkgs/by-name/compute-runtime/package.nix") { };
+        computeRuntime = pkgs.local.compute-runtime;
         lifecycleLock = "/run/lock/compute-${cfg.project}-${cfg.instance}.lock";
         # Must match adoption.OwnerKey in compute-runtime.
         adoptionOwnerKey = "user.homelab.owner";

@@ -38,7 +38,7 @@
           _: req: (req.restartUnits or [ ]) != [ ]
         ) agenixReqs;
 
-        restartGuard = pkgs.callPackage (inputs.self + "/pkgs/by-name/agenix-restart-guard/package.nix") {
+        restartGuard = pkgs.local.agenix-restart-guard.override {
           systemd = config.systemd.package;
         };
       in {

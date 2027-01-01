@@ -93,7 +93,7 @@
       let
         cfg = host.settings.disk.luks-storage.disks or { };
         readyDisks = lib.filterAttrs (_: d: d.provisioned) cfg;
-        formatter = pkgs.callPackage (self + "/pkgs/by-name/prepare-luks-storage/package.nix") { };
+        formatter = pkgs.local.prepare-luks-storage;
         # Receipts are bound to the descriptor's bytes, so its text must not
         # change for a disk whose migration is in progress.
         descriptors = lib.mapAttrs (

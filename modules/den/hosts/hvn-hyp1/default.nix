@@ -325,7 +325,7 @@ in
           # it is not installed, and goes away with the last old disk.
           system.build.classify-legacy-media =
             let
-              classify = pkgs.callPackage (inputs.self + "/pkgs/by-name/classify-legacy-media/package.nix") { };
+              classify = pkgs.local.classify-legacy-media;
               classes = lib.concatMapStringsSep " " (
                 path: "--library-class ${lib.removePrefix "library/" path}"
               ) (lib.filter (lib.hasPrefix "library/") config.system.build.media-namespace-layout);
