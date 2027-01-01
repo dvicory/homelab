@@ -39,14 +39,14 @@ let
     };
 in
 {
+  pkgs-overlays = [ overlay ];
+
   perSystem =
-    { system, ... }:
+    { pkgs, ... }:
     let
-      pkgs = inputs.nixpkgs.legacyPackages.${system}.extend overlay;
       compiler = pkgs.hoopsnake.go;
     in
     {
-      _module.args.pkgs = pkgs;
       checks.hoopsnake-go-security =
         assert lib.assertMsg (
           lib.versionAtLeast compiler.version version
@@ -69,11 +69,4 @@ in
               ' > "$out"
           '';
     };
-
-  den.schema.host.includes = [
-    {
-      name = "security/go-toolchains";
-      os.nixpkgs.overlays = [ overlay ];
-    }
-  ];
 }
