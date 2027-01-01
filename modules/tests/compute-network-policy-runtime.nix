@@ -38,7 +38,6 @@
 # its registry, so the builder must permit sandbox = relaxed.
 {
   config,
-  inputs,
   lib,
   self,
   ...
@@ -60,7 +59,7 @@ in
           guest
           ;
         descriptor = builtins.fromJSON hostConfig.environment.etc."homelab/compute.json".text;
-        computeGuest = pkgs.callPackage (inputs.self + "/pkgs/by-name/compute-runtime/package.nix") { };
+        computeGuest = pkgs.local.compute-runtime;
         guestBundle = guest.config.system.build.computeBundle;
         stageUnit = hostConfig.systemd.services.compute-stage-secrets;
         standInImage = pkgs.dockerTools.buildImage {

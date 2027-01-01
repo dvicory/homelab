@@ -225,8 +225,7 @@ in
     {
       checks =
         lib.optionalAttrs (lib.hasSuffix "-linux" system) {
-          host-telemetry-converters =
-            (pkgs.callPackage (self + "/pkgs/by-name/host-telemetry/package.nix") { }).passthru.tests;
+          host-telemetry-converters = pkgs.local.host-telemetry.passthru.tests;
         }
         // lib.optionalAttrs (system == "x86_64-linux") {
           host-telemetry-runtime = test // {

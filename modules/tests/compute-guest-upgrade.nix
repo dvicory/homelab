@@ -64,7 +64,7 @@
           (import ../den/aspects/services/kubernetes-runtime-secrets.nix {
             inherit den inputs lib;
           }).den.aspects.services."kubernetes-runtime-secrets".nixos;
-        computeGuest = pkgs.callPackage (inputs.self + "/pkgs/by-name/compute-runtime/package.nix") { };
+        computeGuest = pkgs.local.compute-runtime;
         # The permission oracle needs the actual open errno inside the actor.
         guestBundle = (guest.extendModules {
           modules = [ ({ pkgs, ... }: { environment.systemPackages = [ pkgs.python3 ]; }) ];

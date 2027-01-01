@@ -143,7 +143,7 @@
               pkgs.curl
               pkgs.openssh
               pkgs.openssl
-              (pkgs.callPackage (inputs.self + "/pkgs/by-name/compute-runtime/package.nix") { })
+              pkgs.local.compute-runtime
             ];
             specialisation.security-update.configuration = {
               virtualisation.incus = {

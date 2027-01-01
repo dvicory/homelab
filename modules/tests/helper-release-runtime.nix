@@ -14,7 +14,7 @@
             }'
         '';
       });
-      imageB = pkgs.callPackage ../../pkgs/by-name/retained-directories-image/package.nix {
+      imageB = imageA.override {
         compute-runtime = runtimeB;
       };
       # Reference flakes point at the exact real, prebuilt producer derivations.

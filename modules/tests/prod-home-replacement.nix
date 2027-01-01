@@ -113,7 +113,7 @@
             ''
               ffmpeg -hide_banner -loglevel error                 -f lavfi -i color=c=black:s=64x64:d=1                 -f lavfi -i anullsrc=r=8000:cl=mono                 -t 1 -c:v libx264 -pix_fmt yuv420p -c:a aac -shortest                 "$out"
             '';
-        computeGuest = pkgs.callPackage (inputs.self + "/pkgs/by-name/compute-runtime/package.nix") { };
+        computeGuest = pkgs.local.compute-runtime;
         selected = builtins.fromJSON (
           builtins.readFile (inputs.self + /assets/helper-release/verified.json)
         );

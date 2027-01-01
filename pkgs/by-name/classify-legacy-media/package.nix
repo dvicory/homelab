@@ -1,6 +1,5 @@
 {
   lib,
-  callPackage,
   writeShellApplication,
   acl,
   coreutils,
@@ -10,7 +9,7 @@
   gnused,
   python3,
   util-linux,
-  prepare-luks-storage ? callPackage ../prepare-luks-storage/package.nix { },
+  prepare-luks-storage,
 }:
 writeShellApplication {
   name = "classify-legacy-media";
