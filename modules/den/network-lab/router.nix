@@ -15,6 +15,7 @@ _: {
         node
         wan
         trunk
+        wanVlan
         resolvers
         mac
         ;
@@ -113,16 +114,26 @@ _: {
           "--ipv4"
         ]
         ++ map (s: "--interface=${interface s}:routable") (lib.attrValues segments);
-        netdevs = lib.mapAttrs' (
-          _: s:
-          lib.nameValuePair "20-${interface s}" {
-            netdevConfig = {
-              Kind = "vlan";
-              Name = interface s;
+        netdevs =
+          lib.mapAttrs' (
+            _: s:
+            lib.nameValuePair "20-${interface s}" {
+              netdevConfig = {
+                Kind = "vlan";
+                Name = interface s;
+              };
+              vlanConfig.Id = s.vlan;
+            }
+          ) segments
+          // lib.optionalAttrs (wanVlan != null) {
+            "20-${wan}" = {
+              netdevConfig = {
+                Kind = "vlan";
+                Name = wan;
+              };
+              vlanConfig.Id = wanVlan;
             };
-            vlanConfig.Id = s.vlan;
-          }
-        ) segments;
+          };
         networks = {
           "10-wan" = {
             matchConfig.Name = wan;
@@ -135,7 +146,7 @@ _: {
           };
           "10-trunk" = {
             matchConfig.Name = trunk;
-            vlan = map interface (lib.attrValues segments);
+            vlan = map interface (lib.attrValues segments) ++ lib.optional (wanVlan != null) wan;
           };
         }
         // lib.mapAttrs' (

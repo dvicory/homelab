@@ -41,13 +41,38 @@
       runs = filter (r: r != null) (map (l: l.run) (attrValues links));
       distinct = xs: builtins.length xs == builtins.length (unique xs);
       require = condition: message: lib.optional (!condition) message;
+      aps = attrNames (filterAttrs (_: d: d.kind == "ap") devices);
+      apLinks = filter (l: lib.any (d: elem d aps) (nodes l)) (attrValues links);
+      access = network.access // {
+        inherit aps;
+        apLoadW = builtins.length aps * network.access.apMaxW;
+        # The planned high-speed inter-switch and router links use SFP+.
+        uplinks = attrNames (
+          filterAttrs (
+            _: l:
+            elem "omada" (nodes l)
+            && lib.any (
+              d:
+              elem d [
+                "icx"
+                "mikrotik"
+                "bridge"
+                primary
+              ]
+            ) (nodes l)
+          ) links
+        );
+      };
       shared = links ? office-trunk;
       bridged = links ? uplink;
-      primaryTag = name: shared && name == "primary-lan";
+      paired = shared && !(links ? backup-wan);
+      taggedWan = name: (shared && name == "primary-lan") || (paired && name == "backup-lan");
       isolated = {
         wan = [
           "frontier.ont"
           "mikrotik.ont"
+        ]
+        ++ lib.optionals (!paired) [
           "mikrotik.backup"
           "${standby}.quad1"
         ]
@@ -98,11 +123,19 @@
           let
             plane = special end;
           in
-          if primaryTag name then
-            elem end [
-              "mikrotik.primary"
-              "${primary}.trunk"
-            ]
+          if taggedWan name then
+            elem end (
+              if name == "backup-lan" then
+                [
+                  "mikrotik.backup"
+                  "${standby}.quad1"
+                ]
+              else
+                [
+                  "mikrotik.primary"
+                  "${primary}.trunk"
+                ]
+            )
             && link.native == null
             && elem "wan" link.tagged
           else if plane == null then
@@ -128,7 +161,11 @@
                 ) (nodes link)
               )
               || (bridged && name == "uplink" && elem "omada" (nodes link) && elem "bridge" (nodes link))
-              || (name == "backup-lan" && elem standby (nodes link) && elem "omada" (nodes link))
+              || (
+                name == "backup-lan"
+                && elem standby (nodes link)
+                && elem (if paired then "mikrotik" else "omada") (nodes link)
+              )
               || (shared && name == "office-trunk" && elem "mikrotik" (nodes link) && elem "omada" (nodes link))
             )
           )
@@ -149,7 +186,9 @@
           || (
             !(links ? primary-wan)
             && links.office-trunk.native == null
-            && lib.sort builtins.lessThan links.office-trunk.tagged == names
+            &&
+              lib.sort builtins.lessThan links.office-trunk.tagged
+              == (if paired then lib.remove "sync" names else names)
           )
         ) "invalid office trunk"
         ++ require (!(elem network.wanTransit (map (s: s.vlan) (attrValues segments)))) "WAN VLAN reused"
@@ -176,13 +215,22 @@
         ++ require (lib.all (
           d: d.host == null || (devices ? ${d.host} && devices.${d.host}.location == d.location)
         ) (attrValues devices)) "unknown or misplaced host"
-        ++ require (lib.all (s: segments.${s}.clients or false && elem s links.wireless.tagged) (
-          attrValues ssids
-        )) "SSID lacks a tagged client segment"
         ++ require (
-          lib.all (s: segments.${s}.clients or false) links.wireless.tagged
-          && links.wireless.native == "infra"
-        ) "unexpected AP membership"
+          aps != [ ]
+          && builtins.length apLinks == builtins.length aps
+          && lib.all (
+            l:
+            elem "omada" (nodes l)
+            && lib.all (s: segments.${s}.clients or false && elem s l.tagged) (attrValues ssids)
+          ) apLinks
+        ) "SSID lacks a tagged client segment"
+        ++ require (lib.all (
+          l: lib.all (s: segments.${s}.clients or false) l.tagged && l.native == "infra"
+        ) apLinks) "unexpected AP membership"
+        ++ require (builtins.length access.uplinks <= access.sfpPlus) "Omada SFP+ capacity exceeded"
+        ++ require (
+          builtins.length aps <= access.poePlusPlus && access.apLoadW <= access.poeBudgetW
+        ) "AP power reservation exceeded"
         ++ require (lib.all (p: elem p endpoints) (isolated.oob ++ isolated.wan)) "missing isolated port"
         ++ require (lib.all
           (
@@ -190,7 +238,7 @@
             links.${name}.native == null
             &&
               lib.sort builtins.lessThan links.${name}.tagged
-              == lib.sort builtins.lessThan (names ++ lib.optional (primaryTag name) "wan")
+              == lib.sort builtins.lessThan (names ++ lib.optional (taggedWan name) "wan")
           )
           [
             "primary-lan"
@@ -240,6 +288,34 @@
         ) links;
 
       graph = den.lib.networkLab.graph network;
+      fenceAt =
+        switch: peer:
+        let
+          cut = attrNames (
+            filterAttrs (
+              _: link: elem switch (nodes link) && elem peer (nodes link) && link.native != "oob"
+            ) links
+          );
+          remaining = if peer == primary then standby else primary;
+          data = removeAttrs network.terminals [
+            "sync"
+            "oob"
+          ];
+          reaches =
+            r: segment: dst:
+            graph.reachable cut segment r dst;
+          exposed = attrNames (
+            filterAttrs (segment: ids: lib.any (dst: dst != peer && reaches peer segment dst) ids) data
+          );
+          preserved = lib.all (
+            segment:
+            lib.all (dst: dst == peer || dst == remaining || reaches remaining segment dst) data.${segment}
+          ) (attrNames data);
+        in
+        {
+          inherit cut exposed preserved;
+          safe = cut != [ ] && exposed == [ ] && preserved;
+        };
       scenario =
         {
           down ? [ ],
@@ -274,23 +350,25 @@
             ) links
           );
           path = graph.reachable failedLinks;
+          apPaths = lib.genAttrs aps (ap: filter (r: path "home" ap r) routers);
+          fromWifi = r: lib.any (ap: elem r apPaths.${ap}) aps;
           sync = !syncLost && path "sync" primary standby;
           wanPeers = filter (r: path "wan" r "frontier") routers;
         in
         {
           officeInternetPaths = filter (
-            r: segments.home.internet && path "home" "wifi" r && path "wan" r "frontier"
+            r: segments.home.internet && fromWifi r && path "wan" r "frontier"
           ) routers;
-          inherit failedLinks stoppedHosts;
+          inherit failedLinks stoppedHosts apPaths;
           offline = filter (d: !(alive d)) (attrNames devices);
           inherit sync wanPeers;
           # A sufficient warning condition, never a decision to promote a peer.
           competingWan = !sync && wanPeers == routers;
-          clientPaths = filter (r: path "home" "wifi" r) routers;
+          clientPaths = filter (r: fromWifi r) routers;
           # Physical path to the proposed ingress only. Host OS and application
           # availability are separate from a powered iDRAC.
           servicePaths = filter (
-            r: !(elem "hvn-hyp1" stoppedHosts) && path "home" "wifi" r && path "services" r "hvn-hyp1"
+            r: !(elem "hvn-hyp1" stoppedHosts) && fromWifi r && path "services" r "hvn-hyp1"
           ) routers;
           garageRecovery = filter (d: path "oob" "rescue" d) [
             "hvn-hyp1"
@@ -310,7 +388,8 @@
           {
             schemaVersion = 2;
             inherit (network) handoff;
-            inherit shared;
+            inherit shared paired access;
+            inherit (network) wanTransit;
             status = "simulation";
             inherit
               devices
@@ -325,6 +404,7 @@
                 prefix = "10.77.${toString s.subnet}";
               }
             ) segments;
+            fencing = lib.genAttrs routers (fenceAt "mikrotik");
             switches = mapAttrs (d: _: ports d) (filterAttrs (_: d: d.kind == "switch") devices);
             wireless = mapAttrs (_: vlan) ssids;
             scenarios = mapAttrs (_: scenario) {
@@ -350,6 +430,7 @@
               oobDown.down = [ "netgear" ];
               hostDown.stoppedHosts = [ "hvn-hyp1" ];
               icxDown.down = [ "icx" ];
+              oneApDown.down = [ (builtins.head aps) ];
               omadaDown.down = [ "omada" ];
               wanSwitchDown.down = [ "mikrotik" ];
               ispDown.down = [ "frontier" ];

@@ -20,6 +20,12 @@ let
     "lab"
   ];
   router = lan ++ [ "sync" ];
+  aps = [
+    "wifi"
+    "wifi2"
+  ];
+  ap = office "ap" "Omada EAP787";
+  apLink = socket: id: (trunk "omada.${socket}" "${id}.uplink" clientVlans) // { native = "infra"; };
   peers = [
     "edge"
     "t730"
@@ -46,16 +52,21 @@ in
     primary = "edge";
     standby = "t730";
 
+    # Candidate US models. Placement here means the serving switch and UPS.
+    access = {
+      sfpPlus = 2;
+      poePlusPlus = 4;
+      poeBudgetW = 240;
+      apMaxW = 29;
+      copperMbps = 2500;
+    };
     terminals = {
-      home = peers ++ [ "wifi" ];
-      guest = peers ++ [ "wifi" ];
-      iot = peers ++ [ "wifi" ];
+      home = peers ++ aps;
+      guest = peers ++ aps;
+      iot = peers ++ aps;
       services = peers ++ [ "hvn-hyp1" ];
       lab = peers ++ [ "hvn-hyp1" ];
-      infra = peers ++ [
-        "hvn-hyp1"
-        "wifi"
-      ];
+      infra = peers ++ aps ++ [ "hvn-hyp1" ];
       sync = peers;
       wan = peers ++ [ "frontier" ];
       oob = [
@@ -89,8 +100,9 @@ in
           "garage-poe"
         ];
       };
-      omada = office "switch" "Omada access switch, SKU pending";
-      wifi = office "ap" "Omada AP";
+      omada = office "switch" "Omada SG3218XP-M2 V2";
+      wifi = ap;
+      wifi2 = ap;
       t730 = office "router" "HP T730, quad GbE + onboard";
       edge = (garage "router" "NixOS VM") // {
         host = "hvn-hyp1";
@@ -114,9 +126,8 @@ in
         run = "fiber3";
       };
       backup-lan = trunk "omada.backup" "t730.quad2" router;
-      wireless = (trunk "omada.ap" "wifi.uplink" clientVlans) // {
-        native = "infra";
-      };
+      wireless = apLink "ap" "wifi";
+      wireless2 = apLink "ap2" "wifi2";
       server = trunk "icx.server" "hvn-hyp1.trunk" [
         "infra"
         "services"

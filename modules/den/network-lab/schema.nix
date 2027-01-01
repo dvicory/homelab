@@ -22,6 +22,13 @@ in
           # Endpoint policy is independent of physical switch and port choices.
           # Each pair in a domain must communicate. Other terminals stay out.
           terminals = field (types.attrsOf (types.nonEmptyListOf id));
+          access = field (
+            types.submodule {
+              options = lib.genAttrs [ "sfpPlus" "poePlusPlus" "poeBudgetW" "apMaxW" "copperMbps" ] (
+                _: field types.ints.positive
+              );
+            }
+          );
           handoff = field (
             types.submodule {
               options = {

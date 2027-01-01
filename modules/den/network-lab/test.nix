@@ -1,9 +1,14 @@
 { den, ... }: {
   den.lib.networkLab.vmTest =
-    { pkgs, plan }:
+    {
+      pkgs,
+      plan,
+      fenced ? false,
+    }:
     let
       inherit (pkgs) lib;
       inherit (plan) handoff;
+      fence = den.lib.networkLab.fence { inherit pkgs plan; };
       inherit (plan.segments) home services;
       clientSegments = lib.filterAttrs (_: s: s.clients) plan.segments;
       clientName = s: "client${toString s.vlan}";
@@ -30,24 +35,34 @@
         networking.enableIPv6 = false;
         system.stateVersion = "26.05";
       };
-      router = node: {
-        imports = [
-          common
-          den.aspects.home-router.nixos
-        ];
-        _module.args.homeRouter = {
-          inherit node plan;
-          inherit (handoff) mac;
-          wan = "eth1";
-          trunk = "eth2";
-          resolvers = [ "192.0.2.1" ];
+      router =
+        node:
+        let
+          port = if node == plan.primary then fence.cables.primary else fence.cables.standby;
+        in
+        {
+          imports = [
+            common
+            den.aspects.home-router.nixos
+          ];
+          _module.args.homeRouter = {
+            inherit node plan;
+            inherit (handoff) mac;
+            wan = if fenced then "wan0" else "eth1";
+            trunk = if fenced then "eth1" else "eth2";
+            wanVlan = if fenced then plan.wanTransit else null;
+            resolvers = [ "192.0.2.1" ];
+          };
+          environment.systemPackages = [ pkgs.curl ];
+          virtualisation.interfaces =
+            if fenced then
+              { eth1.vlan = port; }
+            else
+              {
+                eth1.vlan = 1;
+                eth2.vlan = 2;
+              };
         };
-        environment.systemPackages = [ pkgs.curl ];
-        virtualisation.interfaces = {
-          eth1.vlan = 1; # Simulated ISP
-          eth2.vlan = 2; # 802.1Q trunk
-        };
-      };
       client = s: {
         imports = [ common ];
         virtualisation.interfaces.eth1.vlan = 2;
@@ -65,98 +80,107 @@
       };
     in
     pkgs.testers.runNixOSTest {
-      name = "home-network-failover";
+      name = if fenced then "home-network-fencing" else "home-network-failover";
       globalTimeout = 420;
-      nodes = lib.mapAttrs' (_: s: lib.nameValuePair (clientName s) (client s)) clientSegments // {
-        primary = router plan.primary;
-        standby = router plan.standby;
-        fresh = client home;
-        application = {
-          imports = [ common ];
-          virtualisation.interfaces.eth1.vlan = 2;
-          networking.vlans.service = {
-            id = services.vlan;
-            interface = "eth1";
-          };
-          networking.interfaces.service.ipv4.addresses = [
+      nodes =
+        lib.mapAttrs' (_: s: lib.nameValuePair (clientName s) (client s)) (
+          if fenced then { inherit home; } else clientSegments
+        )
+        // (
+          if fenced then
             {
-              address = "${services.prefix}.10";
-              prefixLength = 24;
+              arbiter.imports = [
+                common
+                fence.switch
+              ];
             }
-          ];
-          networking.defaultGateway = {
-            address = "${services.prefix}.1";
-            interface = "service";
-          };
-          networking.firewall.allowedTCPPorts = [ 80 ];
-          services.nginx = {
-            enable = true;
-            virtualHosts.default.locations."/".return = "200 'internal'";
-          };
-        };
-        isp = {
-          imports = [ common ];
-          virtualisation.interfaces.eth1.vlan = 1;
-          networking.interfaces.eth1.ipv4.addresses = [
+          else
             {
-              address = "192.0.2.1";
-              prefixLength = 24;
+              fresh = client home;
+              application = {
+                imports = [ common ];
+                virtualisation.interfaces.eth1.vlan = 2;
+                networking.vlans.service = {
+                  id = services.vlan;
+                  interface = "eth1";
+                };
+                networking.interfaces.service.ipv4.addresses = [
+                  {
+                    address = "${services.prefix}.10";
+                    prefixLength = 24;
+                  }
+                ];
+                networking.defaultGateway = {
+                  address = "${services.prefix}.1";
+                  interface = "service";
+                };
+                networking.firewall.allowedTCPPorts = [ 80 ];
+                services.nginx = {
+                  enable = true;
+                  virtualHosts.default.locations."/".return = "200 'internal'";
+                };
+              };
             }
-            {
-              address = "198.51.100.20";
-              prefixLength = 32;
-            }
-          ];
-          networking.firewall = {
-            allowedUDPPorts = [
-              53
-              67
+        )
+        // {
+          primary = router plan.primary;
+          standby = router plan.standby;
+          isp = {
+            imports = [ common ];
+            virtualisation.interfaces.eth1.vlan = 1;
+            networking.interfaces.eth1.ipv4.addresses = [
+              {
+                address = "192.0.2.1";
+                prefixLength = 24;
+              }
+              {
+                address = "198.51.100.20";
+                prefixLength = 32;
+              }
             ];
-            allowedTCPPorts = [
-              53
-              80
-            ];
-          };
-          services.dnsmasq = {
-            enable = true;
-            resolveLocalQueries = false;
-            settings = {
-              interface = "eth1";
-              no-resolv = true;
-              dhcp-range = "${handoff.address},${handoff.address},255.255.255.0,${toString handoff.leaseSeconds}s";
-              log-dhcp = true;
-              dhcp-option = "option:router,192.0.2.1";
-              address = "/probe.test/198.51.100.20";
+            networking.firewall = {
+              allowedUDPPorts = [
+                53
+                67
+              ];
+              allowedTCPPorts = [
+                53
+                80
+              ];
+            };
+            services.dnsmasq = {
+              enable = true;
+              resolveLocalQueries = false;
+              settings = {
+                interface = "eth1";
+                no-resolv = true;
+                dhcp-range = "${handoff.address},${handoff.address},255.255.255.0,${toString handoff.leaseSeconds}s";
+                log-dhcp = true;
+                dhcp-option = "option:router,192.0.2.1";
+                address = "/probe.test/198.51.100.20";
+              };
+            };
+            services.nginx = {
+              enable = true;
+              virtualHosts.default.locations = {
+                "/".return = "200 '$remote_addr'";
+                "/stream".return = "200 '$remote_addr $remote_port $connection $connection_requests'";
+              };
             };
           };
-          services.nginx = {
-            enable = true;
-            virtualHosts.default.locations = {
-              "/".return = "200 '$remote_addr'";
-              "/stream".return = "200 '$remote_addr $remote_port $connection $connection_requests'";
-            };
-          };
         };
-      };
 
       testScript = ''
         vip = "ip -4 addr show dev v${toString home.vlan} | grep -F '${home.prefix}.1/24'"
-        wan = "ip -4 -o addr show dev eth1 scope global | awk '{print $4}' | cut -d/ -f1"
+        wan = "ip -4 -o addr show dev ${
+          if fenced then "wan0" else "eth1"
+        } scope global | awk '{print $4}' | cut -d/ -f1"
         probe = "curl --fail --max-time 3 -s http://198.51.100.20/"
 
         import datetime
         timeout = datetime.timedelta(seconds=55)
         internal = "curl --fail --connect-timeout 2 --max-time 3 -s http://${services.prefix}.10/"
         address = "ip -4 -o addr show dev client | awk '{print $4}' | cut -d/ -f1"
-        clients = [
-          ${lib.concatStringsSep "\n  " (
-            lib.mapAttrsToList (
-              _: s: "(${clientName s}, '${s.prefix}', ${if s.internet then "True" else "False"}),"
-            ) clientSegments
-          )}
-        ]
-        assert len(clients) >= 2
-
         def check_client(machine, prefix, internet, outside):
             machine.wait_until_succeeds(f"ip route | grep -F 'default via {prefix}.1 '", timeout=timeout)
             machine.wait_until_succeeds(f"grep -F 'nameserver {prefix}.1' /etc/resolv.conf", timeout=timeout)
@@ -169,29 +193,20 @@
             assert lease.startswith(prefix + ".")
             return lease
 
-        def check_forwarding(router, outside):
-            # Positive controls first. An unavailable target cannot prove isolation.
-            router.wait_until_succeeds(internal, timeout=timeout)
-            targets = [
-                (machine, check_client(machine, prefix, internet, outside))
-                for machine, prefix, internet in clients
-            ]
-            for machine, target in targets:
-                router.succeed(f"ping -c1 -W2 {target}")
-                machine.succeed("ip route get ${services.prefix}.10")
-                code, output = machine.execute(internal)
-                assert code == 28, (code, output)  # TCP timeout, not an HTTP error
-                for other, other_ip in targets:
-                    if other != machine:
-                        other.succeed(f"ip route get {target} | grep -F 'src {other_ip}'")
-                        code, output = other.execute(f"ping -c1 -W1 {target}")
-                        assert code == 1, (code, output)  # no reply, not a local error
-
         lease_file = "cat /var/lib/dnsmasq/dnsmasq.leases"
         ct = "conntrackd -C /etc/conntrackd/conntrackd.conf"
         stream_host = ${clientName home}
         outside = "${handoff.address}"
         identity = "${handoff.mac}"
+
+        def partition():
+            sync = "v${toString plan.segments.sync.vlan}"
+            standby.succeed("nft add table inet cut")
+            for hook, direction in [("input", "iifname"), ("output", "oifname")]:
+                standby.succeed(f"nft 'add chain inet cut {hook} {{ type filter hook {hook} priority -100; }}'")
+                standby.succeed(f"nft add rule inet cut {hook} {direction} {sync} counter drop")
+            standby.succeed("sleep 5")
+            standby.succeed("nft list chain inet cut input | grep -E 'counter packets [1-9]'")
 
         def passive(router):
             router.wait_for_unit("conntrackd.service")
@@ -220,40 +235,120 @@
 
         isp.wait_for_unit("dnsmasq")
         isp.wait_for_unit("nginx")
-        passive(primary)
-        first = grant(primary)
-        for machine, _, _ in clients:
-            machine.start()
-        application.wait_for_unit("nginx")
-        with subtest("Every client VLAN has the intended reachability on the primary"):
-            check_forwarding(primary, outside)
-        passive(standby)
+      ''
+      + (
+        if fenced then
+          ''
+            import json
 
-        with subtest("A different DHCP identity cannot get a second lease"):
-            other = standby.succeed("cat /sys/class/net/eth1/address").strip()
-            assert other != identity
-            standby.succeed("ip link set eth1 up")
-            isp.wait_until_succeeds(f"journalctl -u dnsmasq -o cat | grep -F '{other}' | grep -F 'no address available'", timeout=timeout)
-            standby.succeed("ip link set eth1 down")
+            def switch(command):
+                return json.loads(arbiter.succeed("lab-switch " + command))
+
+            def verified(owner):
+                result = switch("status")
+                assert result["verified"] and result["owner"] == owner, result
+                return result["revision"]
+
+            def deny(command, reason):
+                code, message = arbiter.execute("lab-switch " + command + " 2>&1")
+                assert code == 1 and reason in message, (code, message)
+
+            arbiter.wait_for_unit("lab-switch.service")
+            with subtest("Cold start blocked, switch readback and stale requests"):
+                cold = verified("none")
+                # Simulate an out-of-band change between isolation and admission.
+                arbiter.succeed("bridge vlan add dev ${
+                  "eth" + toString fence.cables.primary
+                } vid ${toString plan.wanTransit}")
+                deny("standby " + cold, "isolation readback failed")
+                assert not switch("status")["verified"]
+                switch("isolate " + cold)
+                isolated = verified("none")
+                deny("primary " + cold, "stale revision")
+                # Two writers racing from the same observation cannot both win.
+                arbiter.succeed(f"lab-switch primary {isolated} >/tmp/a 2>&1 & "
+                                f"lab-switch standby {isolated} >/tmp/b 2>&1 & wait; "
+                                "test $(cat /tmp/a /tmp/b | grep -xc 'stale revision') = 1")
+                winner = switch("status")
+                assert winner["verified"] and winner["owner"] in ("primary", "standby")
+                switch("isolate " + winner["revision"])
+                isolated = verified("none")
+                switch("primary " + isolated)
+                owner = verified("primary")
+                deny("standby " + isolated, "stale revision")
+                deny("standby " + owner, "isolation required")
+
+            passive(primary)
+            first = grant(primary)
             passive(standby)
-            assert binding() == first
+            switch("pair " + owner)
+            owner = verified("primary")
+            lan_ip = check_client(stream_host, "${home.prefix}", True, outside)
+            lan_probe = f"ping -c1 -W1 {lan_ip}"
+            primary.succeed(lan_probe)
+            primary.succeed(probe)
 
-        with subtest("Sync partition does not grant ownership"):
-            # Blackhole the peer VLAN while both NICs and the active gateway stay up.
-            sync = "v${toString plan.segments.sync.vlan}"
-            standby.succeed("nft add table inet cut")
-            for hook, direction in [("input", "iifname"), ("output", "oifname")]:
-                standby.succeed(f"nft 'add chain inet cut {hook} {{ type filter hook {hook} priority -100; }}'")
-                standby.succeed(f"nft add rule inet cut {hook} {direction} {sync} counter drop")
-            standby.succeed("sleep 5")
-            standby.succeed("nft list chain inet cut input | grep -E 'counter packets [1-9]'")
-            standby.fail("systemctl start keepalived")
+          ''
+        else
+          ''
+            clients = [
+              ${lib.concatStringsSep "\n  " (
+                lib.mapAttrsToList (
+                  _: s: "(${clientName s}, '${s.prefix}', ${if s.internet then "True" else "False"}),"
+                ) clientSegments
+              )}
+            ]
+            assert len(clients) >= 2
+
+            def check_forwarding(router, outside):
+                # Positive controls first. An unavailable target cannot prove isolation.
+                router.wait_until_succeeds(internal, timeout=timeout)
+                targets = [
+                    (machine, check_client(machine, prefix, internet, outside))
+                    for machine, prefix, internet in clients
+                ]
+                for machine, target in targets:
+                    router.succeed(f"ping -c1 -W2 {target}")
+                    machine.succeed("ip route get ${services.prefix}.10")
+                    code, output = machine.execute(internal)
+                    assert code == 28, (code, output)  # TCP timeout, not an HTTP error
+                    for other, other_ip in targets:
+                        if other != machine:
+                            other.succeed(f"ip route get {target} | grep -F 'src {other_ip}'")
+                            code, output = other.execute(f"ping -c1 -W1 {target}")
+                            assert code == 1, (code, output)  # no reply, not a local error
+
+            passive(primary)
+            first = grant(primary)
+            for machine, _, _ in clients:
+                machine.start()
+            application.wait_for_unit("nginx")
+            with subtest("Every client VLAN has the intended reachability on the primary"):
+                check_forwarding(primary, outside)
             passive(standby)
-            primary.succeed(vip)
-            standby.succeed("nft delete table inet cut")
-            check_client(stream_host, "${home.prefix}", True, outside)
 
-        with subtest("Replicate an established NAT flow before the crash"):
+            with subtest("A different DHCP identity cannot get a second lease"):
+                other = standby.succeed("cat /sys/class/net/eth1/address").strip()
+                assert other != identity
+                standby.succeed("ip link set eth1 up")
+                isp.wait_until_succeeds(f"journalctl -u dnsmasq -o cat | grep -F '{other}' | grep -F 'no address available'", timeout=timeout)
+                standby.succeed("ip link set eth1 down")
+                passive(standby)
+                assert binding() == first
+
+            with subtest("Sync partition does not grant ownership"):
+                # Blackhole the peer VLAN while both NICs and the active gateway stay up.
+                partition()
+                standby.fail("systemctl start keepalived")
+                passive(standby)
+                primary.succeed(vip)
+                standby.succeed("nft delete table inet cut")
+                check_client(stream_host, "${home.prefix}", True, outside)
+
+          ''
+      )
+      + ''
+        with subtest("Replicate an established NAT flow before takeover"):
             stream_host.succeed("systemd-run --unit=stream -p StandardOutput=file:/tmp/replies ${pkgs.python3}/bin/python ${stream}")
             progress(0)
             _, _, nat_port, _, lan_ip, lan_port = stream_host.succeed("head -1 /tmp/replies").split()
@@ -269,31 +364,78 @@
             standby.fail(f"conntrack -L -p tcp | {flow}")
             progress(3)
 
-        with subtest("Confirmed crash, same lease and TCP connection, fresh LAN client"):
-            primary.crash()
-            # The test driver is the external arbiter. It has observed QEMU exit.
-            acquired = grant(standby)
-            assert acquired > first
-            standby.succeed(mapped)
-            after = progress(int(stream_host.succeed("wc -l < /tmp/replies").strip()))
-            check_forwarding(standby, outside)
-            lease = check_client(fresh, "${home.prefix}", True, outside)
-            assert 150 <= int(lease.split(".")[-1]) <= 199
+      ''
+      + (
+        if fenced then
+          ''
+            with subtest("Partition both live peers and fence the old owner externally"):
+                # Leave the old router running with its WAN lease and all LAN VIPs.
+                partition()
+                assert verified("primary") == owner
+                passive(standby)
+                progress(progress(3))
+                switch("isolate " + owner)
+                blocked = verified("none")
+                deny("primary " + owner, "stale revision")
+                switch("standby " + blocked)
+                current = verified("standby")
+                deny("primary " + blocked, "stale revision")
+                assert grant(standby) > first
+                standby.succeed(mapped)
+                # Restoring the failed path must not reconnect the stale VRRP master.
+                standby.succeed("nft delete table inet cut")
+                standby.succeed(lan_probe)
+                standby.succeed(probe)
+                # Both believe they own the gateway. Only one has a working path.
+                primary.succeed(vip)
+                assert primary.succeed(wan).strip() == outside
+                primary.succeed(f"ip route get {lan_ip} && ip route get 198.51.100.20")
+                for command, failure in [(lan_probe, 1), (probe, 28)]:
+                    code, message = primary.execute(command)
+                    assert code == failure, (code, message)
+                check_client(stream_host, "${home.prefix}", True, outside)
+                assert verified("standby") == current
+                standby.succeed(vip)
+                progress(progress(3))
+                stream_host.succeed("systemctl is-active stream")
+                primary.succeed("systemctl stop home-wan")
+                primary.wait_until_succeeds(f'test -z "$({wan})"', timeout=timeout)
+                passive(primary)
+                switch("pair " + current)
+                verified("standby")
+                standby.succeed(vip)
+                progress(progress(3))
+          ''
+        else
+          ''
+            with subtest("Confirmed crash, same lease and TCP connection, fresh LAN client"):
+                primary.crash()
+                # The test driver is the external arbiter. It has observed QEMU exit.
+                acquired = grant(standby)
+                assert acquired > first
+                standby.succeed(mapped)
+                after = progress(int(stream_host.succeed("wc -l < /tmp/replies").strip()))
+                check_forwarding(standby, outside)
+                lease = check_client(fresh, "${home.prefix}", True, outside)
+                assert 150 <= int(lease.split(".")[-1]) <= 199
 
-        with subtest("A restarted primary cannot reclaim the identity"):
-            primary.start()
-            passive(primary)
-            primary.succeed("sleep 5")
-            passive(primary)
-            standby.succeed(vip)
-            check_client(fresh, "${home.prefix}", True, outside)
-            standby.succeed("networkctl renew eth1")
-            isp.wait_until_succeeds(f"test $(cut -d ' ' -f1 /var/lib/dnsmasq/dnsmasq.leases) -gt {acquired}", timeout=timeout)
-            assert binding() > acquired
-            progress(progress(after))
-            rows = stream_host.succeed("cat /tmp/replies").splitlines()
-            stamps = [float(row.split()[1]) for row in rows]
-            print("Same connection:", len(rows), "replies, max gap", max(b-a for a,b in zip(stamps, stamps[1:])))
+            with subtest("A restarted primary cannot reclaim the identity"):
+                primary.start()
+                passive(primary)
+                primary.succeed("sleep 5")
+                passive(primary)
+                standby.succeed(vip)
+                check_client(fresh, "${home.prefix}", True, outside)
+                standby.succeed("networkctl renew eth1")
+                isp.wait_until_succeeds(f"test $(cut -d ' ' -f1 /var/lib/dnsmasq/dnsmasq.leases) -gt {acquired}", timeout=timeout)
+                assert binding() > acquired
+                progress(progress(after))
+          ''
+      )
+      + ''
+        rows = stream_host.succeed("cat /tmp/replies").splitlines()
+        stamps = [float(row.split()[1]) for row in rows]
+        print("Same connection:", len(rows), "replies, max gap", max(b-a for a,b in zip(stamps, stamps[1:])))
       '';
     };
 }

@@ -27,8 +27,9 @@ let
   };
   inherit (verification) checks coverage;
   guests = builtins.attrNames test.nodes;
+  fenceGuests = builtins.attrNames fencing.nodes;
   guide = lab.guide {
-    inherit guests;
+    inherit guests fenceGuests;
     inherit
       lib
       network
@@ -47,8 +48,14 @@ let
               ports
               coverage
               guests
+              fenceGuests
               ;
-            inherit (guide) stages devices layoutNames;
+            inherit (guide)
+              stages
+              devices
+              layoutNames
+              transfer
+              ;
             inherit (network) ups;
           }
         ))
@@ -56,6 +63,11 @@ let
       (builtins.readFile ./atlas.html);
   test = lab.vmTest {
     inherit plan;
+    pkgs = inputs.nixpkgs.legacyPackages.x86_64-linux;
+  };
+  fencing = lab.vmTest {
+    plan = layouts.paired;
+    fenced = true;
     pkgs = inputs.nixpkgs.legacyPackages.x86_64-linux;
   };
   inspect = node: {
@@ -95,6 +107,7 @@ in
       }
       // lib.optionalAttrs (system == "x86_64-linux") {
         home-network-failover = test;
+        home-network-fencing = fencing;
       };
       files.file."docs/home-network.html".text = atlas;
       files.file."docs/home-network.md".text = guide.markdown;
@@ -108,7 +121,12 @@ in
         layouts
         ports
         ;
-      inherit atlas guests;
+      inherit
+        atlas
+        guests
+        fencing
+        fenceGuests
+        ;
       reference = guide.markdown;
       inherit checks coverage;
     };

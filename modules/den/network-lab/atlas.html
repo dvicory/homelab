@@ -380,8 +380,54 @@
         <button data-page="migration">Migration</button>
         <button data-page="household">Household</button>
         <button data-page="wiring">Wiring &amp; failures</button>
+        <button data-page="fencing">Fencing</button>
         <button data-page="verification">Graph tests</button>
       </nav>
+      <section id="fencing" hidden>
+        <div class="statusline">
+          <span class="badge">Paired trunks</span> Simulated switch permissions · select a step
+        </div>
+        <div class="controls" id="phases"></div>
+        <div class="scroll">
+          <svg viewBox="0 0 692 208" role="img" aria-label="Switch admission for each router">
+            <path class="wire" stroke="var(--warn)" d="M346 45 V86" />
+            <path class="wire" stroke="var(--sea)" d="M346 130 V164" />
+            <path id="vmWire" class="wire" d="M171 107 H260" />
+            <path id="backupWire" class="wire" d="M432 107 H521" />
+            <g fill="var(--tile)" stroke="var(--line)">
+              <rect x="257" y="4" width="178" height="42" rx="9" />
+              <rect x="260" y="80" width="172" height="54" rx="9" />
+              <rect x="257" y="162" width="178" height="42" rx="9" />
+              <rect x="4" y="76" width="167" height="62" rx="9" />
+              <rect x="521" y="76" width="167" height="62" rx="9" />
+            </g>
+            <text x="346" y="29">Frontier · DHCP</text>
+            <text x="346" y="102">MikroTik</text>
+            <text class="detail" x="346" y="120">VLAN membership</text>
+            <text x="346" y="188">Omada · LAN only</text>
+            <text x="87" y="101">Router VM · 10 Gb</text>
+            <text x="604" y="101">HP T730 · 1 Gb</text>
+            <text class="detail" id="vmPermit" x="87" y="122"></text>
+            <text class="detail" id="backupPermit" x="604" y="122"></text>
+            <text class="detail" x="117" y="61">Garage · Fiber 1</text>
+            <text class="detail" x="575" y="61">Office · copper SFP</text>
+          </svg>
+        </div>
+        <article class="phase" aria-live="polite" id="permission"></article>
+        <div class="row"><b>Can the MikroTik alone cut both WAN and LAN?</b></div>
+        <table>
+          <thead>
+            <tr>
+              <th>Wiring</th>
+              <th>VM port cut</th>
+              <th>T730 port cut</th>
+            </tr>
+          </thead>
+          <tbody id="fenceRows"></tbody>
+        </table>
+        <p class="note" id="fenceLimit"></p>
+        <p class="note" id="powerBudget"></p>
+      </section>
       <section id="verification" hidden>
         <div class="statusline">
           <span class="badge">Nix evaluation</span> One failure at a time, across all layouts
@@ -419,8 +465,8 @@
         </article>
         <p class="note">
           These counts cover the model. The separate NixOS test runs up to <b id="guests"></b> on a simulated
-          ISP with one DHCP address. One TCP socket must survive a crash and the primary’s return.
-          The driver confirms shutdown before takeover. Physical fencing and Frontier lease behavior remain untested.
+          ISP with one DHCP address. One TCP socket must survive a crash and the primary’s return. The driver
+          confirms shutdown before takeover. Physical fencing and Frontier lease behavior remain untested.
         </p>
       </section>
       <section id="migration">
@@ -543,7 +589,8 @@
     </script>
     <script>
       const $ = (id) => document.getElementById(id),
-        { layouts, ports, stages, devices, ups, coverage, layoutNames, guests } = JSON.parse($("data").textContent);
+        { layouts, ports, stages, devices, ups, coverage, layoutNames, guests, fenceGuests, transfer } =
+          JSON.parse($("data").textContent);
       const esc = (s) =>
         String(s)
           .replaceAll("&", "&amp;")
@@ -634,9 +681,83 @@
       $("power").textContent = "UPS assumed in " + ups.join(" and ") + ". No runtime estimate.";
       for (const button of pages) button.onclick = () => page(button.dataset.page);
       const initial = location.hash.slice(1);
-      page(pages.some((b) => b.dataset.page === initial) ? initial : "migration");
+      page(pages.some((b) => b.dataset.page === initial) ? initial : "fencing");
       showStage(0);
       const options = layoutNames;
+      const paired = layouts.paired;
+      function showTransfer(index) {
+        const phase = transfer[index];
+        $("phases").innerHTML = transfer
+          .map(
+            (s, i) =>
+              '<button data-index="' +
+              i +
+              '" aria-pressed="' +
+              (i === index) +
+              '">' +
+              (i + 1) +
+              " · " +
+              esc(s.label) +
+              "</button>",
+          )
+          .join("");
+        for (const [name, id] of [
+          ["vm", paired.primary],
+          ["backup", paired.standby],
+        ]) {
+          const active = id === phase.owner;
+          const color = active ? "var(--sea)" : phase.paired ? "var(--sky)" : "var(--fail)";
+          $(name + "Wire").setAttribute("stroke", color);
+          $(name + "Wire").setAttribute("stroke-dasharray", active ? "none" : "6 5");
+          $(name + "Permit").style.fill = color;
+          $(name + "Permit").textContent = active ? "WAN + LAN" : phase.paired ? "Sync only" : "Blocked";
+        }
+        $("permission").innerHTML = "<b>" + esc(phase.label) + "</b><p>" + esc(phase.explanation) + "</p>";
+      }
+      $("phases").onclick = (e) => {
+        if (e.target.dataset.index) showTransfer(Number(e.target.dataset.index));
+      };
+      showTransfer(2);
+      const result = (f) =>
+        f.safe ? "Isolated" : f.exposed.length ? "LAN still reachable" : "Other paths lost";
+      $("fenceRows").innerHTML = Object.entries(options)
+        .map(([id, name]) => {
+          const l = layouts[id];
+          return (
+            '<tr class="' +
+            (l.paired ? "selected" : "") +
+            '"><td>' +
+            name +
+            "</td><td>" +
+            result(l.fencing[l.primary]) +
+            "</td><td>" +
+            result(l.fencing[l.standby]) +
+            "</td></tr>"
+          );
+        })
+        .join("");
+      $("fenceLimit").textContent =
+        "The " +
+        fenceGuests.length +
+        "-VM test uses a Linux bridge. A real switch must start closed and reject stale requests. The switch and its Omada uplink remain shared points of failure.";
+      const access = paired.access;
+      $("powerBudget").textContent =
+        paired.devices.omada.model +
+        " · " +
+        access.uplinks.length +
+        " of " +
+        access.sfpPlus +
+        " SFP+ uplinks used · " +
+        access.aps.length +
+        " × " +
+        paired.devices.wifi.model +
+        " at " +
+        access.copperMbps / 1000 +
+        " Gb each · " +
+        access.apLoadW +
+        " W maximum AP draw against " +
+        access.poeBudgetW +
+        " W total PoE budget.";
       $("guests").textContent = guests.length + " VMs";
       const reports = Object.values(coverage);
       const sum = (field) => reports.reduce((n, r) => n + r[field], 0);
@@ -689,7 +810,7 @@
       $("results").onclick = $("sweep").onclick = (e) => {
         if (e.target.dataset.kind) findings(e.target.dataset.kind);
       };
-      findings("split");
+      findings("paired");
       const faults = {
         intact: "All links up",
         utilityDown: "Utility power · on UPS",
@@ -698,10 +819,11 @@
         garageDark: "Garage UPS exhausted",
         bundleCut: "All five runs",
         syncPartition: "Sync VLAN only",
-        lanBreak: "Primary LAN uplink",
+        lanBreak: "LAN uplink",
         primaryLink: "Fiber 1",
         icxDown: "ICX 7250",
         wanSwitchDown: "MikroTik",
+        oneApDown: "One AP offline",
         omadaDown: "Omada switch",
         ispDown: "Frontier",
         standbyDown: "T730",
@@ -710,13 +832,14 @@
         oobDown: "Netgear",
         routersDown: "Both routers",
       };
-      let mode = "split",
+      let mode = "paired",
         recovery = false;
       const names = {
         frontier: "Frontier",
         mikrotik: "MikroTik",
         omada: "Omada",
-        wifi: "Wi-Fi AP",
+        wifi: "EAP787 · 1",
+        wifi2: "EAP787 · 2",
         edge: "Router VM",
         t730: "HP T730",
         icx: "ICX 7250",
@@ -730,6 +853,7 @@
         mikrotik: [230, 63],
         t730: [76, 150],
         wifi: [76, 237],
+        wifi2: [230, 310],
         omada: [230, 237],
         edge: [464, 63],
         bridge: [464, 150],
@@ -762,12 +886,15 @@
           key = $("fault").value,
           s = p.scenarios[key],
           pos = recovery ? oobPos : dataPos;
+        faults.lanBreak = p.shared ? "MikroTik ↔ Omada" : "Primary LAN uplink";
+        $("fault").querySelector('[value="lanBreak"]').textContent = "Outage · " + faults.lanBreak;
         const hostPort = (link) => Object.keys(p.hostPorts).find((n) => p.hostPorts[n] === link);
         const cap = (link) => ports[hostPort(link)]?.gbps;
         const desc = {
           frontier: "2 Gb · DHCP",
           mikrotik: "ONT switch",
-          omada: "Access switch",
+          omada: "SG3218XP-M2 V2",
+          wifi2: "Home · IoT · guest",
           wifi: "Home · IoT · guest",
           edge: "Primary on host",
           t730: "1 Gb standby",
@@ -798,11 +925,13 @@
         $("view").textContent = recovery ? "Show data wiring" : "Show recovery wiring";
         const route = {
           ...bends,
+          "backup-lan": p.paired ? bends["backup-wan"] : bends["backup-lan"],
           server: mode === "split" ? "" : "H612",
           "primary-lan": mode === "dedicated" ? "H250 V150 H464" : "",
         };
+        $("map").setAttribute("viewBox", recovery ? "0 0 692 285" : "0 0 692 344");
         let svg =
-          '<path d="M342 6V277" stroke="var(--line)" stroke-dasharray="4 5"/><text class="region" x="155" y="18">OFFICE</text><text class="region" x="535" y="18">GARAGE</text>';
+          '<path d="M342 6V342" stroke="var(--line)" stroke-dasharray="4 5"/><text class="region" x="155" y="18">OFFICE</text><text class="region" x="535" y="18">GARAGE</text>';
         let schedule = "";
         for (const [k, l] of Object.entries(p.links)) {
           const lost = s.failedLinks.includes(k),
@@ -931,23 +1060,27 @@
                     "."
                   : "No modeled management target is reachable from the garage laptop.") +
                 (s.mikrotikPowered && s.offline.includes("omada") && key === "officeDark"
-                  ? " The alternate feed keeps the MikroTik powered, but the AP and standby have lost local power."
+                  ? " The alternate feed keeps the MikroTik powered, but both APs and the standby have lost local power."
                   : "")
               : risk
                 ? "Both routers can still reach the handoff. Require proof the previous owner is fenced before granting the other router WAN ownership."
                 : !s.officeInternetPaths.length
-                  ? "No complete path from the office AP to Frontier. Router failover alone cannot restore it."
+                  ? "No complete path from either AP to Frontier. Router failover alone cannot restore it."
                   : s.officeInternetPaths.length === 1
                     ? "Only the " +
                       pathsText(s.officeInternetPaths) +
                       " has a complete path. A surviving path still needs a valid lease and one active gateway."
-                    : mode === "split"
-                      ? "The WAN stays on its own port. Applications and the router share the LAN bridge. Fiber 3 bypasses the ICX."
-                      : mode === "stick"
-                        ? "Fiber 1 carries tagged WAN and LAN. Fiber 3 is spare. Only the router trunk carries the WAN VLAN."
-                        : "The router gets both 10 Gb ports. The application uplink to the ICX is limited to " +
-                          cap("server") +
-                          " Gb.";
+                    : key === "oneApDown"
+                      ? "The second AP still has a wired path. Verify radio coverage and roaming on site."
+                      : p.paired
+                        ? "Two independent router trunks terminate at the MikroTik. The ICX serves the app host. Fiber 3 stays spare."
+                        : mode === "split"
+                          ? "The WAN stays on its own port. Applications and the router share the LAN bridge. Fiber 3 bypasses the ICX."
+                          : mode === "stick"
+                            ? "Fiber 1 carries tagged WAN and LAN. Fiber 3 is spare. Only the router trunk carries the WAN VLAN."
+                            : "The router gets both 10 Gb ports. The application uplink to the ICX is limited to " +
+                              cap("server") +
+                              " Gb.";
         $("message").style.color =
           "var(--" + (risk ? "warn" : !s.officeInternetPaths.length ? "fail" : "sea") + ")";
         $("message").innerHTML =

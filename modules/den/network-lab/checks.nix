@@ -126,6 +126,11 @@ let
           && length allowed < length queries;
         reachability = assertAll "${layout} endpoint pairs" pairTests;
         singleFailures = assertAll "${layout} single failures" (builtins.mapAttrs verifyCut cuts);
+        apLoss = all (
+          id:
+          outcomes."device/${id}".officeInternetPaths == compiled.plan.scenarios.intact.officeInternetPaths
+          && outcomes."device/${id}".apPaths.${id} == [ ]
+        ) compiled.plan.access.aps;
         # Rehearsal goals are independent of which route the graph discovers.
         continuity =
           all (s: s.officeInternetPaths == [ network.standby ]) (
@@ -213,6 +218,8 @@ in
         vlan = reject { segments.home.vlan = network.segments.iot.vlan; } "duplicate VLAN";
         oob = reject { links.console.native = "infra"; } "console: WAN or OOB boundary";
         wan = reject { links.handoff.tagged = [ "home" ]; } "handoff: WAN or OOB boundary";
+        capacity = reject { access.sfpPlus = 1; } "Omada SFP+ capacity exceeded";
+        power = reject { access.poeBudgetW = network.access.apMaxW; } "AP power reservation exceeded";
         ap = reject {
           links.wireless.tagged = network.links.wireless.tagged ++ [ "services" ];
         } "unexpected AP membership";
@@ -258,6 +265,11 @@ in
       checks =
         concatMapAttrs (id: r: lib.mapAttrs' (name: lib.nameValuePair "${id}-${name}") r.checks) results
         // {
+          # A single-switch grant is only viable when either port cut spares
+          # all the other router's services. A WAN-only cut must fail this test.
+          singleSwitchFence =
+            all (r: r.safe) (attrValues layouts.paired.fencing)
+            && all (r: !r.safe && elem "home" r.exposed) (attrValues layouts.split.fencing);
           hostPorts = assertAll "host ports" bindings;
           malformed = assertAll "invalid declarations" invalid;
           gateways =

@@ -23,6 +23,20 @@
           };
         };
       };
+      # Each peer has one independently controllable trunk at the same
+      # office switch. The AP switch sees neither the WAN nor peer sync.
+      paired = shared // {
+        links = (removeAttrs shared.links [ "backup-wan" ]) // {
+          backup-lan = links.backup-lan // {
+            a = links.backup-wan.a;
+            b = links.backup-wan.b;
+            tagged = links.backup-lan.tagged ++ [ "wan" ];
+          };
+          office-trunk = shared.links.office-trunk // {
+            tagged = lib.remove "sync" shared.links.office-trunk.tagged;
+          };
+        };
+      };
       # The host takes only its own VLANs from this in-host virtual switch.
       lanBridge = network // {
         devices = network.devices // {
@@ -63,11 +77,13 @@
         ) physical
       );
       variants = {
+        inherit paired;
         split = lanBridge;
         stick = shared;
         dedicated = network;
       };
       bindings = {
+        paired = bindings.stick;
         split = {
           eno1 = "uplink";
           eno2 = "primary-wan";
