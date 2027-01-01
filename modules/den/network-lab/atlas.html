@@ -206,6 +206,7 @@
       }
 
       nav {
+        flex-wrap: wrap;
         display: flex;
         gap: 6px;
         border-bottom: 1px solid var(--line);
@@ -379,7 +380,49 @@
         <button data-page="migration">Migration</button>
         <button data-page="household">Household</button>
         <button data-page="wiring">Wiring &amp; failures</button>
+        <button data-page="verification">Graph tests</button>
       </nav>
+      <section id="verification" hidden>
+        <div class="statusline">
+          <span class="badge">Nix evaluation</span> One failure at a time, across all layouts
+        </div>
+        <div id="counts" class="stats"></div>
+        <p class="note">
+          The graph checks every endpoint pair on each broadcast domain. It removes each device and link in
+          turn, then tests whether expected paths survive in both directions.
+        </p>
+        <table>
+          <thead>
+            <tr>
+              <th>Layout</th>
+              <th>Connected</th>
+              <th>Isolated</th>
+              <th>Failures</th>
+              <th>Path checks</th>
+            </tr>
+          </thead>
+          <tbody id="sweep"></tbody>
+        </table>
+        <div class="controls" id="results"></div>
+        <article class="phase">
+          <b>Both Internet paths from office Wi-Fi are lost</b>
+          <p class="note">
+            Any single loss below cuts both paths. Router redundancy cannot cover these failures.
+          </p>
+          <div class="controls" id="cuts"></div>
+          <b>Both WAN paths survive without a peer link</b>
+          <p class="note">
+            These failures require explicit ownership protection. Missing heartbeats alone cannot authorize
+            promotion.
+          </p>
+          <div class="controls" id="partitions"></div>
+        </article>
+        <p class="note">
+          These counts describe the model. The separate NixOS test uses two simulated leases, tests client
+          traffic and crashes the primary. Frontier lease transfer and existing TCP sessions remain outside
+          its scope.
+        </p>
+      </section>
       <section id="migration">
         <div class="statusline">
           <span class="badge">Today · VyOS on T730</span> Proposed handoff to the NixOS router VM on hvn-hyp1
@@ -500,7 +543,7 @@
     </script>
     <script>
       const $ = (id) => document.getElementById(id),
-        { layouts, ports, stages, devices, ups } = JSON.parse($("data").textContent);
+        { layouts, ports, stages, devices, ups, coverage, layoutNames } = JSON.parse($("data").textContent);
       const esc = (s) =>
         String(s)
           .replaceAll("&", "&amp;")
@@ -593,7 +636,59 @@
       const initial = location.hash.slice(1);
       page(pages.some((b) => b.dataset.page === initial) ? initial : "migration");
       showStage(0);
-      const options = { split: "Separate WAN", stick: "Router on a stick", dedicated: "1 Gb app uplink" };
+      const options = layoutNames;
+      const reports = Object.values(coverage);
+      const sum = (field) => reports.reduce((n, r) => n + r[field], 0);
+      $("counts").innerHTML = [
+        [reports.length, "Layouts"],
+        [sum("connected") + sum("isolated"), "Endpoint pairs"],
+        [sum("failures"), "Failures"],
+        [sum("pathChecks"), "Path checks"],
+      ]
+        .map(
+          ([number, caption]) =>
+            "<div><small>" + caption + "</small><b>" + number.toLocaleString("en-US") + "</b></div>",
+        )
+        .join("");
+      function findings(id) {
+        $("sweep").innerHTML = Object.entries(options)
+          .map(([k, name]) => {
+            const r = coverage[k];
+            return (
+              '<tr class="' +
+              (id === k ? "selected" : "") +
+              '"><td><button data-kind="' +
+              k +
+              '">' +
+              name +
+              "</button></td><td>" +
+              r.connected +
+              "</td><td>" +
+              r.isolated +
+              "</td><td>" +
+              r.failures +
+              "</td><td>" +
+              r.pathChecks +
+              "</td></tr>"
+            );
+          })
+          .join("");
+        $("results").innerHTML = Object.entries(options)
+          .map(
+            ([k, name]) =>
+              '<button data-kind="' + k + '" aria-pressed="' + (id === k) + '">' + name + "</button>",
+          )
+          .join("");
+        const summarize = (list) =>
+          list.map((entry) => '<span class="badge">' + esc(entry.replace("/", " · ")) + "</span>").join("") ||
+          "None";
+        $("cuts").innerHTML = summarize(coverage[id].lost);
+        $("partitions").innerHTML = summarize(coverage[id].warnings);
+      }
+      $("results").onclick = $("sweep").onclick = (e) => {
+        if (e.target.dataset.kind) findings(e.target.dataset.kind);
+      };
+      findings("split");
       const faults = {
         intact: "All links up",
         utilityDown: "Utility power · on UPS",

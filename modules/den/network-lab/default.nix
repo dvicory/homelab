@@ -2,27 +2,52 @@
   lib,
   config,
   inputs,
+  den,
   ...
 }:
 let
   network = config.den.networkLabs.home;
-  inherit (import ./_plan.nix { inherit lib network; }) plan;
-  inherit (import ./_layouts.nix { inherit lib network plan; }) layouts ports shared;
-  guide = import ./_guide.nix { inherit lib network layouts; };
+  lab = den.lib.networkLab;
+  inherit (lab.layouts { inherit lib network; })
+    layouts
+    ports
+    compiled
+    variants
+    ;
+  inherit (compiled.dedicated) plan;
+  verification = lab.verify {
+    inherit
+      network
+      layouts
+      compiled
+      variants
+      ports
+      routers
+      ;
+  };
+  inherit (verification) checks coverage;
+  guide = lab.guide {
+    inherit
+      lib
+      network
+      layouts
+      coverage
+      ;
+  };
   atlas =
     builtins.replaceStrings
       [ "@MODEL@" ]
       [
         (builtins.replaceStrings [ "<" ] [ "\\u003c" ] (
           builtins.toJSON {
-            inherit layouts ports;
-            inherit (guide) stages devices;
+            inherit layouts ports coverage;
+            inherit (guide) stages devices layoutNames;
             inherit (network) ups;
           }
         ))
       ]
       (builtins.readFile ./atlas.html);
-  test = import ./_test.nix {
+  test = lab.vmTest {
     inherit plan;
     pkgs = inputs.nixpkgs.legacyPackages.x86_64-linux;
   };
@@ -47,16 +72,20 @@ let
 in
 {
   # Opt-in data only. No deployment target, host default or scope edge.
-  options.den.networkLabs = lib.mkOption {
-    type = lib.types.attrsOf (lib.types.submodule ./_schema.nix);
-    default = { };
-  };
   config = {
-    perSystem = { ... }: {
+    perSystem = { pkgs, system, ... }: {
+      checks = {
+        home-network-graph = pkgs.writeText "home-network-graph.json" (
+          builtins.toJSON { inherit checks coverage; }
+        );
+      }
+      // lib.optionalAttrs (system == "x86_64-linux") {
+        home-network-failover = test;
+      };
       files.file."docs/home-network.html".text = atlas;
       files.file."docs/home-network.md".text = guide.markdown;
     };
-    den.networkLabs.home = import ./_candidate.nix;
+
     flake.homeNetworkLab = {
       inherit
         plan
@@ -67,17 +96,7 @@ in
         ;
       inherit atlas;
       reference = guide.markdown;
-      checks = import ./_checks.nix {
-        inherit
-          lib
-          network
-          plan
-          routers
-          layouts
-          ports
-          shared
-          ;
-      };
+      inherit checks coverage;
     };
   };
 }

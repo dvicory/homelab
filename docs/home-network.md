@@ -1,4 +1,4 @@
-<!-- Generated from den.networkLabs.home by _guide.nix. Regenerate with nix run .#write-files. -->
+<!-- Generated from den.networkLabs.home by guide.nix. Regenerate with nix run .#write-files. -->
 # Home network
 
 **Current gateway — HP T730 running VyOS.** The diagram shows the proposed end state.
@@ -33,9 +33,71 @@ flowchart LR
     omada ---|wireless| wifi
 ```
 
-The router VM (edge) and VLAN bridge run on hvn-hyp1. Keep WAN on eno2 and share
-eno1 between the VM’s LAN and host applications. Both rooms assume UPS power.
+The diagram shows **Separate WAN**. The router VM (edge) and VLAN
+bridge run on hvn-hyp1. The bridge shares the LAN between the
+router and host applications. Assumed UPS coverage includes office and garage.
 A utility outage and an exhausted UPS are separate scenarios. Runtime is unknown.
+
+### Proposed host connections
+
+| Layout | NIC | Link | Logical endpoints | Inter-room run |
+| --- | --- | --- | --- | --- |
+| 1 Gb app uplink | eno1 | primary-lan | omada.primary ↔ edge.lan | fiber3 |
+| 1 Gb app uplink | eno2 | primary-wan | mikrotik.primary ↔ edge.wan | fiber1 |
+| 1 Gb app uplink | eno3 | server | icx.server ↔ hvn-hyp1.trunk | — |
+| Separate WAN | eno1 | uplink | omada.primary ↔ bridge.uplink | fiber3 |
+| Separate WAN | eno2 | primary-wan | mikrotik.primary ↔ edge.wan | fiber1 |
+| Router on a stick | eno1 | server | icx.server ↔ hvn-hyp1.trunk | — |
+| Router on a stick | eno2 | primary-lan | mikrotik.primary ↔ edge.trunk | fiber1 |
+
+### Switch ports for Separate WAN
+
+These are logical names. Verify the socket labels and management interfaces on each device.
+A dash means the model assigns no value. On a tagged-only trunk, drop untagged traffic.
+Keep the WAN and out-of-band networks isolated even where the plan has no numeric PVID.
+
+| Port | Peer | Inter-room run | Untagged network | PVID | Tagged VLANs |
+| --- | --- | --- | --- | ---: | --- |
+| bridge.host | hvn-hyp1.trunk | — | — | — | 10, 30, 60 |
+| bridge.router | edge.lan | — | — | — | 20, 40, 50, 10, 30, 60, 90 |
+| bridge.uplink | omada.primary | fiber3 | — | — | 20, 40, 50, 10, 30, 60, 90 |
+| icx.mgmt | netgear.icx | — | oob | — |  |
+| icx.office | omada.garage | fiber2 | — | — | 20, 40, 50, 10, 30, 60 |
+| mikrotik.backup | t730.quad1 | — | wan | — |  |
+| mikrotik.ether1 | netgear.office | copper | oob | — |  |
+| mikrotik.ont | frontier.ont | — | wan | — |  |
+| mikrotik.primary | edge.wan | fiber1 | wan | — |  |
+| netgear.backup | t730.onboard | fiber4 | oob | — |  |
+| netgear.icx | icx.mgmt | — | oob | — |  |
+| netgear.office | mikrotik.ether1 | copper | oob | — |  |
+| netgear.rescue | rescue.nic | — | oob | — |  |
+| netgear.server | hvn-hyp1.idrac | — | oob | — |  |
+| omada.ap | wifi.uplink | — | infra | 10 | 20, 40, 50 |
+| omada.backup | t730.quad2 | — | — | — | 20, 40, 50, 10, 30, 60, 90 |
+| omada.garage | icx.office | fiber2 | — | — | 20, 40, 50, 10, 30, 60 |
+| omada.primary | bridge.uplink | fiber3 | — | — | 20, 40, 50, 10, 30, 60, 90 |
+
+## Graph verification
+
+Every layout is checked against declared endpoint groups. The sweep removes each
+modeled link and device individually. For each permitted pair it compares reachability
+in both directions with the paths left after that failure.
+
+| Layout | Connected pairs | Isolated pairs | Single failures | Directional checks after cuts |
+| --- | ---: | ---: | ---: | ---: |
+| 1 Gb app uplink | 35 | 113 | 23 | 1610 |
+| Separate WAN | 35 | 113 | 25 | 1750 |
+| Router on a stick | 35 | 113 | 23 | 1610 |
+
+| Layout | Single failures that cut both Internet paths from Wi-Fi | Single failures that leave two WAN paths without peer contact |
+| --- | --- | --- |
+| 1 Gb app uplink | device/frontier, device/mikrotik, device/omada, device/wifi, link/handoff, link/wireless | device/omada, link/backup-lan, link/primary-lan |
+| Separate WAN | device/frontier, device/mikrotik, device/omada, device/wifi, link/handoff, link/wireless | device/bridge, device/omada, link/backup-lan, link/primary-lan, link/uplink |
+| Router on a stick | device/frontier, device/mikrotik, device/omada, device/wifi, link/handoff, link/wireless | device/omada, link/backup-lan, link/office-trunk |
+
+These are layer-2 model checks. The [isolated NixOS test](../modules/den/network-lab/test.nix)
+separately exercises DHCP, DNS, NAT, client isolation, primary loss and return with a fake ISP.
+It uses two WAN leases and cannot prove Frontier lease takeover or TCP continuity.
 
 ## Migration
 
@@ -101,4 +163,4 @@ These are proposed placements and acceptance tests. The current router lab block
 | Brother printer | home · VLAN 20 | Start on the trusted household LAN. Test discovery and a print job from a phone and a laptop. Confirm the exact model’s AirPrint support. |
 | IoT devices | iot · VLAN 40 | Allow Internet access. Add selected discovery and control flows only after identifying a device that needs them. |
 
-[Lab commands and limitations](../modules/den/network-lab/README.md) · [Network inventory](../modules/den/network-lab/_candidate.nix) · [Household and migration inputs](../modules/den/network-lab/_household.nix)
+[Lab commands and limitations](../modules/den/network-lab/README.md) · [Network inventory](../modules/den/network-lab/candidate.nix) · [Household and migration inputs](../modules/den/network-lab/household.nix)
