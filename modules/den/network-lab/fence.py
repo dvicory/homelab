@@ -40,30 +40,39 @@ def snapshot():
         if port in actual:
             for entry in item["vlans"]:
                 actual[port][entry["vlan"]] = sorted(entry.get("flags", []))
-    return actual
+    enabled = {port for port in ports.values() if "UP" in links[port]["flags"]}
+    return actual, enabled
 
 
-def expected(owner, paired=False):
-    return {
+def expected(owner, paired=False, prepared=None):
+    vlans = {
         port: {vid: (["Egress Untagged", "PVID"] if port == "eth1" else []) for vid in vids}
-        for port, vids in policy(owner, paired).items()
+        for port, vids in policy(prepared or owner, paired).items()
     }
+    enabled = {port for peer, port in ports.items() if paired or owner == peer}
+    return vlans, enabled
 
 
-def record(owner, paired=False):
-    ticket = {"owner": owner, "paired": paired, "revision": str(uuid.uuid4())}
+def record(owner, paired=False, prepared=None):
+    ticket = {"owner": owner, "prepared": prepared, "paired": paired, "revision": str(uuid.uuid4())}
     tmp = state.with_suffix(".tmp")
     tmp.write_text(json.dumps(ticket))
     tmp.replace(state)
     return ticket
 
 
-def apply(owner, paired=False):
+def apply(owner, paired=False, prepared=None):
     # Consume the old revision before the first write. Interrupted changes
     # require another isolation and readback, even if the last write succeeded.
     record("unknown")
-    current = snapshot()
-    target = expected(owner, paired)
+    # Keep the active path up only when restoring sync to a checked passive peer.
+    keep = {ports[owner]} if paired else set()
+    for port in set(ports.values()) - keep:
+        run("ip", "link", "set", port, "down")
+    current, enabled = snapshot()
+    if enabled != keep:
+        sys.exit("port isolation failed")
+    target, allowed = expected(owner, paired, prepared)
     for port, vids in current.items():
         for vid, flags in vids.items():
             if target[port].get(vid) != flags:
@@ -73,9 +82,13 @@ def apply(owner, paired=False):
             if current[port].get(vid) != flags:
                 mode = ["pvid", "untagged"] if port == "eth1" else []
                 run("bridge", "vlan", "add", "dev", port, "vid", vid, *mode)
-    if snapshot() != target:
+    if snapshot() != (target, keep):
+        sys.exit("VLAN readback failed")
+    for port in allowed - keep:
+        run("ip", "link", "set", port, "up")
+    if snapshot() != (target, allowed):
         sys.exit("switch readback failed")
-    return record(owner, paired)
+    return record(owner, paired, prepared)
 
 
 def control(command, revision=None):
@@ -84,13 +97,17 @@ def control(command, revision=None):
             "vlan_filtering", "1", "vlan_default_pvid", "0")
         run("ip", "link", "set", "fabric", "up")
         for port in policy("none"):
+            run("ip", "link", "set", port, "down")
             run("ip", "link", "set", port, "master", "fabric")
-            run("ip", "link", "set", port, "up")
+            if port not in ports.values():
+                run("ip", "link", "set", port, "up")
         return apply("none")
     saved = json.loads(state.read_text())
     if command == "status":
-        return dict(saved, verified=saved["owner"] != "unknown" and
-                    snapshot() == expected(saved["owner"], saved["paired"]))
+        observed = snapshot()
+        desired = expected(saved["owner"], saved["paired"], saved["prepared"])
+        return dict(saved, enabled=sorted(observed[1]),
+                    verified=saved["owner"] != "unknown" and observed == desired)
     if revision != saved["revision"]:
         sys.exit("stale revision")
     if command == "isolate":
@@ -101,11 +118,16 @@ def control(command, revision=None):
         if saved["owner"] not in ports or snapshot() != expected(saved["owner"]):
             sys.exit("verified sole owner required")
         return apply(saved["owner"], paired=True)
-    if command not in ports or saved["owner"] != "none":
+    if command == "admit":
+        peer = saved["prepared"]
+        if peer not in ports or snapshot() != expected("none", prepared=peer):
+            sys.exit("preparation readback failed")
+        return apply(peer)
+    if command not in ports or saved["owner"] != "none" or saved["prepared"]:
         sys.exit("isolation required")
     if snapshot() != expected("none"):
         sys.exit("isolation readback failed")
-    return apply(command)
+    return apply("none", prepared=command)
 
 
 with open("/run/lab-switch.lock", "a") as lock:

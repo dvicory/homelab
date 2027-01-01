@@ -29,7 +29,10 @@ _: {
           "Both routers are alive. Missing heartbeats alone leave the VM in charge. An independent decision is required."
         )
         (phase "Isolate" null false
-          "Remove both routers from the WAN, LAN and sync VLANs. Read back the switch table. If it differs, stop here. Traffic pauses."
+          "Disable both router ports. Remove WAN, LAN and sync membership. Read back the port state and VLAN table. If it differs, stop here. Traffic pauses."
+        )
+        (phase "Prepare" null false
+          "Stage the T730 VLANs with both ports still down. Check the revision and read back membership before opening a port. If the reply is lost, read the current state before deciding what to do."
         )
         (phase "Take over" standby false
           "Admit only the T730. Acquire the same DHCP identity, restore TCP state, then start the LAN gateways. The old VM may still think it owns them."
@@ -178,6 +181,17 @@ _: {
         router may carry WAN and LAN. Both ports must start closed after a cold switch boot.
 
         ${lines (step: "- **${step.label}** — ${step.explanation}") transfer}
+
+        ### Should the MikroTik run scripts?
+
+        Start with monitoring only. A lost probe can mean a broken management path while
+        the primary still forwards traffic. One independent office controller should decide
+        when to transfer. It needs a local path to the switch even if the garage goes dark.
+
+        Before allowing a switch script to apply a grant, prove that forwarding stays blocked
+        through a power cycle until a fresh decision. Test both router ports with traffic
+        already present at boot. Inspect effective VLANs, including dynamic entries and the
+        switch CPU. Keep takeover manual if those checks fail.
 
         ### Proposed host connections
 

@@ -249,6 +249,12 @@
                 assert result["verified"] and result["owner"] == owner, result
                 return result["revision"]
 
+            def admit(peer, revision):
+                prepared = switch(peer + " " + revision)
+                assert prepared["prepared"] == peer and prepared["owner"] == "none"
+                switch("admit " + prepared["revision"])
+                return verified(peer)
+
             def deny(command, reason):
                 code, message = arbiter.execute("lab-switch " + command + " 2>&1")
                 assert code == 1 and reason in message, (code, message)
@@ -270,11 +276,23 @@
                                 f"lab-switch standby {isolated} >/tmp/b 2>&1 & wait; "
                                 "test $(cat /tmp/a /tmp/b | grep -xc 'stale revision') = 1")
                 winner = switch("status")
-                assert winner["verified"] and winner["owner"] in ("primary", "standby")
+                assert winner["verified"] and winner["prepared"] in ("primary", "standby")
+                assert winner["owner"] == "none" and winner["enabled"] == []
                 switch("isolate " + winner["revision"])
                 isolated = verified("none")
-                switch("primary " + isolated)
-                owner = verified("primary")
+            with subtest("Lost reply and incomplete VLAN programming leave both ports down"):
+                arbiter.succeed("lab-switch primary " + isolated + " >/dev/null")
+                deny("standby " + isolated, "stale revision")
+                staged = switch("status")
+                assert staged["verified"] and staged["prepared"] == "primary"
+                assert staged["enabled"] == []
+                arbiter.succeed("bridge vlan del dev eth${toString fence.cables.primary} vid ${toString plan.wanTransit}")
+                deny("admit " + staged["revision"], "preparation readback failed")
+                broken = switch("status")
+                assert not broken["verified"] and broken["enabled"] == []
+                switch("isolate " + broken["revision"])
+                isolated = verified("none")
+                owner = admit("primary", isolated)
                 deny("standby " + isolated, "stale revision")
                 deny("standby " + owner, "isolation required")
 
@@ -377,8 +395,7 @@
                 switch("isolate " + owner)
                 blocked = verified("none")
                 deny("primary " + owner, "stale revision")
-                switch("standby " + blocked)
-                current = verified("standby")
+                current = admit("standby", blocked)
                 deny("primary " + blocked, "stale revision")
                 assert grant(standby) > first
                 standby.succeed(mapped)
@@ -402,9 +419,22 @@
                 primary.wait_until_succeeds(f'test -z "$({wan})"', timeout=timeout)
                 passive(primary)
                 switch("pair " + current)
-                verified("standby")
+                before_boot = verified("standby")
                 standby.succeed(vip)
                 progress(progress(3))
+
+            with subtest("Switch restart blocks the live gateway and invalidates old requests"):
+                standby.succeed(probe)
+                arbiter.crash()
+                arbiter.start()
+                arbiter.wait_for_unit("lab-switch.service")
+                assert verified("none") != before_boot
+                assert switch("status")["enabled"] == []
+                deny("standby " + before_boot, "stale revision")
+                standby.succeed(vip)
+                standby.succeed("ip route get 198.51.100.20")
+                code, message = standby.execute(probe)
+                assert code == 28, (code, message)
           ''
         else
           ''
