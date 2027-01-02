@@ -11,7 +11,7 @@
     let
       manifests = rootPath + "/generated/manifests/prod-home";
       # Match the API fixture's selected Linux guest package, even on Darwin.
-      configurations = import ./_compute-configurations.nix {
+      configurations = import ../_compute-configurations.nix {
         inherit self lib;
         system = "x86_64-linux";
         hostName = config.den.clusters.prod-home.hostName;

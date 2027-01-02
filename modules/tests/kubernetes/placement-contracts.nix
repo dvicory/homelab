@@ -9,9 +9,7 @@
 let
   cluster = config.den.clusters.prod-home;
   environment = config.den.environments.${cluster.environment};
-  retainedStorageRenderer =
-    (import ../den/aspects/kubernetes/services/retained-storage.nix { inherit config inputs; })
-    .den.aspects.kubernetes.services.retained-storage.k8s-manifests;
+  retainedStorageRenderer = den.aspects.kubernetes.services.retained-storage.k8s-manifests;
   rendererFixture = {
     instance = "compute-1";
     retainedPaths.kubernetes-volumes = {
@@ -95,7 +93,7 @@ let
     && (directoriesJob base).spec == (directoriesJob extended).spec;
   policiesFor =
     declared:
-    (import ../den/policies/clusters.nix {
+    (import ../../den/policies/clusters.nix {
       inherit
         den
         inputs

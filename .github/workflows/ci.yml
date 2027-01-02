@@ -947,7 +947,7 @@ jobs:
         env:
           RUN_ID: ${{ github.run_id }}
           TOPOLOGY: ${{ needs.plan.outputs.topology }}
-          PYTHONPATH: modules/tests/_kubernetes-api
+          PYTHONPATH: modules/tests/kubernetes/_kubernetes-api
           ROLES: ${{ steps.roles.outcome }}
         run: |
           if [[ "$ROLES" == failure ]]; then

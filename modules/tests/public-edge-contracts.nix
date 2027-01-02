@@ -31,8 +31,7 @@ let
       inherit lib;
     };
   edge = sourceFor testCluster;
-  gateway =
-    (import ../den/aspects/kubernetes/services/gateway.nix { }).den.aspects.kubernetes.services.gateway;
+  inherit (config.den.aspects.kubernetes.services) gateway;
   remoteAspect = edge.den.aspects.services.remote-edge;
   homeAspect = edge.den.aspects.services.home-edge;
   tls = {
