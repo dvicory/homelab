@@ -136,7 +136,9 @@ let
     let
       access = if entry.readOnly then "read-only" else "writable";
     in
-    "| `${name}` | `${entry.path}` | `${entry.guestPath}` | `${toString entry.uid}:${toString entry.gid}` | `${entry.mode}` | ${access} |"
+    "| `${name}` | `${
+      if compute.vmState == null then entry.path else compute.vmState.volume
+    }` | `${entry.guestPath}` | `${toString entry.uid}:${toString entry.gid}` | `${entry.mode}` | ${access} |"
   ) retainedPaths;
   runbooks = lib.attrNames (
     lib.filterAttrs (name: type: type == "regular" && lib.hasSuffix ".md" name) (
@@ -287,19 +289,123 @@ in
 
         ## Retained state
 
-        | Retained key | Host path | Guest path | Guest UID:GID | Mode | Access |
+        | Retained key | ${
+          if compute.vmState == null then "Host path" else "Incus volume"
+        } | Guest path | Guest UID:GID | Mode | Access |
         | --- | --- | --- | --- | --- | --- |
         ${lib.concatStringsSep "\n" stateRows}
 
-        A retained path is not a backup. Incus propagates host mounts one way;
-        after restoring a source, recreate affected pods to refresh child
-        mounts.
+        Retained state is not a backup. Stop writers before restoring a source.
+        Recreate affected Pods only after verification so they mount the restored data.
 
-        Wait for `retained-storage` to become Healthy before syncing stateful
-        applications. Its `retained-directories` hook creates the declared
-        directories and refuses, rather than creating substitute data, when the
-        persistent state root is missing. The hook survives pruning and
-        Application deletion.
+        ${
+          if compute.vmState == null then
+            ''
+              After storage loss or claim deletion, keep writers stopped until
+              you verify the host mount and the application entitled to use the
+              data. This container accepts a copied marker and does not require
+              approval for a recreated claim. A successful Job proves neither.
+
+              Verify the restored directories against the table before syncing.
+              If a directory is missing or its ownership or mode differs, keep
+              writers stopped. Do not create empty substitutes or change ownership
+              recursively. Sync `retained-storage` at the intended revision and
+              verify a new `retained-directories` Job succeeded. A previous
+              Healthy status does not cover files restored outside Argo.
+            ''
+          else
+            ''
+              Check the filesystem visible at `/srv/state` against the declared
+              UUID `${compute.vmState.filesystemUUID}`. If it differs, keep
+              writers stopped and correct the attachment. Never copy a marker
+              or change a disk's UUID to bypass a refusal.
+
+              **Start with an empty cluster.** Fence the old writers. For a
+              fresh disk, verify the backup and prepare the marker as described
+              below before allocating anything. Run the host bootstrap once.
+              On a VM it installs Argo and its projects, not the root Application.
+              This does not pause a running cluster. With `KUBECONFIG` pointing
+              at the replacement, check
+              `kubectl get applications.argoproj.io,applicationsets.argoproj.io -A`.
+              Stop if either list has entries.
+
+              From a clean checkout of the reviewed recovery commit, apply only
+              the network enforcer if Argo manages it, then `retained-storage`,
+              then each required storage Application in sync-wave order. Check
+              each source directory for writers before applying it. Set `name`
+              to one reviewed Application at a time:
+
+              ```sh
+              set -eo pipefail
+              REV=$(git rev-parse HEAD)
+              export REV
+              yq -e '.spec.source.targetRevision = strenv(REV)' \
+                "generated/manifests/${cluster.name}/apps/Application-$name.yaml" |
+                kubectl apply --server-side --field-manager=argocd-controller -f -
+              ```
+
+              Verify the network agent is ready before allocating storage.
+              Check each sync revision and allocation Job. Do not apply `apps`
+              or any writer during recovery.
+
+              **Reattach an intact disk.** A recreated claim or a changed
+              cluster CA needs approval, even if the names match. Keep all
+              writers stopped. If the volume is still `Released` against
+              the old claim UID, stop. Verify the retained path and old owner
+              before clearing that reservation. Never delete the data.
+
+              1. Verify the application data and check that the claim is `Bound`
+                 to the intended volume. Record its `metadata.uid`. Compare the
+                 directory's `.homelab-receipt.json` with the protected record
+                 `/srv/state/.homelab-history/<directory>`. If they differ, stop
+                 unless you are resuming an interrupted approval. In that case,
+                 the record must match `.approving-<directory>` in the same
+                 history directory, name the current `claimUID` and differ from
+                 the old receipt only in `claimUID` or `caSha256` (or both).
+                 If all three checks pass, repeat step 2 using the **old receipt
+                 from the application directory**. Never edit the records.
+              2. Create a one-time Pod in the allocation Job's namespace using
+                 its **reviewed** `spec.template.spec`. Change the first argument
+                 from `guard` to `approve`. Append the verified old receipt as
+                 one JSON argument, then the current claim UID. Do not commit
+                 the Pod or change the Job in Git.
+              3. Require `Succeeded`, remove the Pod and sync the storage
+                 Application again. Require a new successful allocation before
+                 recreating the writers. Restarting a container in the same Pod
+                 does not repeat its startup check.
+
+              **Recover onto a fresh disk.** Keep application reconciliation
+              and writers stopped. Verify the backup and the list of affected
+              applications. Declare the new exclusive volume and its actual
+              ext4 UUID in `vmState`. Use the matching guest bundle and manifests.
+              After checking the mounted volume, create only the empty marker
+              `/srv/state/${compute.stateMarker}` on that filesystem.
+
+              Let the storage Applications allocate directories. Restore application
+              data into them without replacing the directories or their new
+              receipts. Do not import the old disk's history. Check ownership,
+              database consistency and expected records before releasing writers.
+              Check current access grants before reopening sign-in.
+
+              **Release applications.** Require the intended claims to be Bound
+              and the allocation Jobs to have succeeded. Verify any restored data
+              first. Confirm `${cluster.branch}` still points at `REV`. Apply the
+              matching bundle's root, not the host bootstrap a second time:
+
+              ```sh
+              kubectl apply --server-side --force-conflicts --field-manager=argocd-controller \
+                -f ./bootstrap-bundle/manifests/root.yaml
+              ```
+
+              Check the child Applications and verify fresh writes before
+              reopening access.
+
+              **Return to the previous runtime.** Once the restored application
+              has accepted writes, its old copy is stale. Stop writers again,
+              transfer the latest consistent state and verify the new records
+              on the destination. Do not start both copies.
+            ''
+        }
 
         ## Runtime-secret references
 
@@ -363,29 +469,12 @@ in
         The lifecycle checks that type before importing or deleting an instance;
         neither a mismatched bundle nor a backend change in place is a migration.
 
-        The guest entity selects `den.aspects.virtualization.incus-guest.provides.container`
-        alongside its node-role aspect in `den.hosts.<system>.<instance>.aspect.includes`.
-        Keep the container selected. The restricted Incus project rejects the
-        guest root mapping needed for VM filesystem shares. A storage group
-        grant cannot replace it. Host activation therefore rejects the VM.
-
-        To evaluate the VM image separately, select
-        `incus-guest.provides.virtual-machine` there instead; do not set the host's
-        read-only `settings.virtualization.compute.backend` or override `boot.isContainer`.
-        The hosting descriptor resolves its declared instance to that guest entity,
-        so the same platform choice drives both the envelope and `computeBundle`.
-        The VM uses NixOS's native Incus EFI image and agent,
-        the same K3s/bootstrap/identity flow, and virtiofs for the host-owned
-        shared filesystem. Its unsigned EFI image requires VM-only
-        `security.secureboot=false`; no host firmware setting changes. Accelerator
-        delivery is not qualified for this backend, so its grant must be absent.
-
-        Before using a VM, verify that the selected Incus/virtiofsd build
-        preserves shifted ownership, named/default POSIX ACLs, setgid and
-        read-only identity/secret exports. Do not work around mapping failures
-        by changing existing ownership, dropping ACLs or disabling confinement.
-        Changing backend or filesystem cache policy requires a separately
-        approved, fenced retained-data handoff; it is not an in-place replace.
+        Keep the guest backend and its retained state together. Containers
+        use the host paths above; VMs require an exclusive Incus volume and
+        the ext4 UUID declared in `vmState`. The Incus agent delivers VM
+        credentials into memory. A backend change requires a separate data
+        handoff with the old guest stopped. Do not use `replace` to switch
+        backends or assume a VM inherits the host media or GPU grants.
 
         Run guest lifecycle commands as root.
 
@@ -396,19 +485,20 @@ in
         compute-guest inspect
         ```
 
-        Create a new guest:
+        If the instance is absent, create it:
 
         ```sh
         compute-guest create --bundle ./guest-bundle
         ```
 
-        If creation or replacement initialized the guest but inspection failed
-        before first start, retry `create` with the same bundle. It verifies the
-        image and pending ID map without deleting or recreating the guest.
+        Retry `create` with the same bundle only if initialization stopped
+        before first start. For a previously used, stopped guest, verify its
+        mounts and start it through Incus instead.
 
         Neither host activation nor a restart updates the guest OS or K3s.
-        Replace the guest, then bootstrap against retained data and identity.
-        Do not restore the old K3s datastore.
+        Before deleting a guest, verify the recovery bundles independently.
+        `inspect` checks the instance, not whether its recorded bundle can
+        be imported. Bundles without a `backend` file are not accepted.
 
         Replace an existing guest (**destructive**):
 
@@ -416,7 +506,12 @@ in
         compute-guest replace --bundle ./guest-bundle --confirm ${computeInstance}
         ```
 
-        Once the new or replacement guest is Running, bootstrap it as root:
+        ${
+          if compute.vmState == null then
+            "Container bootstrap starts application sync. Before recovering an existing service, [verify retained state](#retained-state). Once the guest is Running, bootstrap it as root:"
+          else
+            "As root, seed the running VM. This stops before application sync. Follow the storage recovery steps above before applying the root Application:"
+        }
 
         ```sh
         ./bootstrap-bundle/bin/household-bootstrap-host /etc/homelab/compute.json --confirm ${computeInstance}
@@ -451,15 +546,10 @@ in
 
         ## Compute-loss recovery
 
-        ```text
-        replace guest (attach retained state) -> verify retained mounts ->
-        stage runtime Secrets -> seed Argo -> apply root Application ->
-        Argo reconciles Git
-        ```
-
-        Replace the disposable guest root, K3s datastore, cache, and object
-        identities from declared inputs; never restore the old K3s datastore
-        over the replacement.
+        If the guest is gone, use `create`. Use `replace` only to discard an
+        existing root. Verify the retained mounts and identity before seeding
+        Argo with the matching bootstrap bundle. Let Argo reconcile Git into
+        the new cluster; never restore the old K3s datastore over it.
 
         ## Service runbooks
 

@@ -184,11 +184,9 @@ in
         database merely to clear an alert. Investigate the writer and backing
         filesystem first.
 
-        Incus mount propagation is one-way. After restoring a host source, verify
-        host and guest mounts, wait for `retained-storage` to be Healthy, and
-        recreate affected Pods to refresh child mounts. See the generated
-        [retained-state guidance](../operations.md#retained-state). A directory's
-        existence alone does not prove that its intended filesystem is mounted.
+        Follow the [retained-state recovery procedure](../operations.md#retained-state)
+        before restarting VictoriaMetrics. Verify the mounted filesystem, not
+        just the presence of its directory.
 
         ## Credentials and rotation
 
