@@ -1,3 +1,6 @@
+Subject: Distinguish OpenCL C 3.0 language support from optional collectives
+Local patch against: https://github.com/openvinotoolkit/openvino/commit/759c5a6ab8c066af5f4bc5ebd04643706012a37d
+
 --- a/src/plugins/intel_gpu/include/intel_gpu/runtime/device_info.hpp
 +++ b/src/plugins/intel_gpu/include/intel_gpu/runtime/device_info.hpp
 @@ -111,6 +111,7 @@

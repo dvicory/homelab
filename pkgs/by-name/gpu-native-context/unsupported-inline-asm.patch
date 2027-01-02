@@ -1,3 +1,6 @@
+Subject: Report unsupported inline assembly to callers instead of dereferencing null
+Local patch against: https://github.com/KhronosGroup/SPIRV-LLVM-Translator/commit/acb023b63a4bafd53d0ba6a1a452b1f0e5671458
+
 --- a/lib/SPIRV/SPIRVWriter.cpp
 +++ b/lib/SPIRV/SPIRVWriter.cpp
 @@ -2692,7 +2692,8 @@

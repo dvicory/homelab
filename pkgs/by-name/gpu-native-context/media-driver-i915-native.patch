@@ -1,3 +1,10 @@
+Subject: Detect virtio i915 in iHD and submit through Mesa's native client
+Local patch against: https://github.com/intel/media-driver/commit/911fe6cfab59ea7f2ec17b4e667c5312c9eba0b2
+Inspired-by: https://github.com/cmspam/xe-native-context-enablement/blob/a7b12b1080d188d6ee28680cf9d037e01b92945c/intel-media-driver-xe-native-context.patch
+
+The Xe probe informed device selection. This backend uses i915 requests,
+not Xe VM bindings or execution queues.
+
 --- a/media_softlet/linux/common/os/i915/include/mos_bufmgr_api.h
 +++ b/media_softlet/linux/common/os/i915/include/mos_bufmgr_api.h
 @@ -417,16 +417,21 @@

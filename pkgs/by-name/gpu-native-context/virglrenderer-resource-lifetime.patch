@@ -1,3 +1,6 @@
+Subject: Release imported i915 objects on blob creation failures
+Local patch against: https://gitlab.freedesktop.org/virgl/virglrenderer/-/commit/07a5bc398dfffdc36ad20a3476348753aa10a322
+
 --- a/src/drm/i915/i915_resource.c
 +++ b/src/drm/i915/i915_resource.c
 @@ -48,13 +48,13 @@

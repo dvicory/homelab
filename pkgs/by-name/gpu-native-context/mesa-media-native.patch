@@ -1,3 +1,10 @@
+Subject: Expose Mesa's i915 client to media drivers and track per-engine completion
+Local patch against: https://gitlab.freedesktop.org/mesa/mesa/-/commit/4b0f64ceac6a86af38c1e69cd38cf29f84ba611d
+Inspired-by: https://github.com/cmspam/xe-native-context-enablement/blob/a7b12b1080d188d6ee28680cf9d037e01b92945c/intel-media-driver-xe-native-context.patch
+
+Pair this guest protocol with virglrenderer-i915-v3.patch. The version
+number alone does not identify a compatible command layout.
+
 --- a/src/intel/dev/meson.build
 +++ b/src/intel/dev/meson.build
 @@ -76,6 +76,17 @@

@@ -1,3 +1,6 @@
+Subject: Validate i915 object sizes and return synchronous GEM errors to the guest
+Local patch against: https://gitlab.freedesktop.org/virgl/virglrenderer/-/commit/07a5bc398dfffdc36ad20a3476348753aa10a322
+
 --- a/src/drm/i915/i915_ccmd.c
 +++ b/src/drm/i915/i915_ccmd.c
 @@ -54,6 +54,8 @@

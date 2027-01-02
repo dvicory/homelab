@@ -1,3 +1,6 @@
+Subject: Use the VA display's PCI identity for the GPU behind virtio
+Local patch against: https://github.com/intel/vpl-gpu-rt/commit/6582f25d9d800da00a662a53ea4178a82ab69f00
+
 --- a/_studio/mfx_lib/shared/src/libmfxsw.cpp
 +++ b/_studio/mfx_lib/shared/src/libmfxsw.cpp
 @@ -38,6 +38,7 @@

@@ -1,3 +1,6 @@
+Subject: Run Intel OpenCL over Mesa's i915 native-context client
+Local patch against: https://github.com/intel/compute-runtime/commit/dfa6faf3d866ea6a22b70df5a7bd2a507aa457bd
+
 diff -r before/opencl/source/api/api.cpp reviewed/opencl/source/api/api.cpp
 --- before/opencl/source/api/api.cpp	2026-09-14 02:28:44.000000000 -0700
 +++ reviewed/opencl/source/api/api.cpp	2026-12-30 11:57:30.184657398 -0800

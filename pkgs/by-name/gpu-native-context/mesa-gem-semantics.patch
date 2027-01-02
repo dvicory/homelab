@@ -1,3 +1,6 @@
+Subject: Preserve i915 memory placement, mapping and synchronous status across virtio
+Local patch against: https://gitlab.freedesktop.org/mesa/mesa/-/commit/4b0f64ceac6a86af38c1e69cd38cf29f84ba611d
+
 --- a/src/intel/dev/virtio/i915_virtio_ccmd.c
 +++ b/src/intel/dev/virtio/i915_virtio_ccmd.c
 @@ -10,9 +10,12 @@

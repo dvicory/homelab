@@ -1,3 +1,6 @@
+Subject: Allow explicit Iris selection without changing Rusticl's automatic defaults
+Local patch against: https://gitlab.freedesktop.org/mesa/mesa/-/commit/4b0f64ceac6a86af38c1e69cd38cf29f84ba611d
+
 --- a/meson.options
 +++ b/meson.options
 @@ -140,7 +140,7 @@

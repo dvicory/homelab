@@ -1,3 +1,8 @@
+Subject: Separate i915 completion rings from guest context IDs
+Local patch against: https://gitlab.freedesktop.org/virgl/virglrenderer/-/commit/07a5bc398dfffdc36ad20a3476348753aa10a322
+
+Pair with mesa-media-native.patch, not an arbitrary version 3 client.
+
 --- a/src/drm/i915/i915_proto.h
 +++ b/src/drm/i915/i915_proto.h
 @@ -5,6 +5,8 @@
