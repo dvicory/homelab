@@ -14,6 +14,9 @@ let
   route = config.flake.clusterRoutes.prod-home.routes.grafana;
   namespace = route.namespace;
   metrics = compute.retainedPaths.monitoring-metrics;
+  mediaDashboard = builtins.fromJSON (
+    builtins.readFile (self + "/assets/monitoring/dashboards/media.json")
+  );
   quote = value: "`${value}`";
   list = values: lib.concatMapStringsSep ", " quote values;
 in
@@ -22,7 +25,7 @@ in
     { ... }:
     {
       files.file."docs/operations/monitoring.md".text = ''
-        <!-- provenance: generated from evaluated Den/Nix declarations by modules/flake/docs/monitoring.nix; edit that source, not this copy. -->
+        <!-- provenance: generated from evaluated Den/Nix declarations by modules/den/aspects/kubernetes/services/monitoring/operations.nix; edit that source, not this copy. -->
         # Monitoring operations
 
         Monitoring runs in `${namespace}` on `${compute.instance}`, hosted by
@@ -434,7 +437,7 @@ in
 
         ## Media acquisition
 
-        Open [Media acquisition](https://${builtins.head route.hostnames}/d/homelab-media)
+        Open [${mediaDashboard.title}](https://${builtins.head route.hostnames}/d/${mediaDashboard.uid})
         as an administrator. Gaps mean unknown, not zero. Each Exportarr
         Pod can reach one application endpoint and cluster DNS. The keys
         allow writes. `sonarr` and `sonarr-4k` have separate exporters and
