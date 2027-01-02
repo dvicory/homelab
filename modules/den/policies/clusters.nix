@@ -151,6 +151,9 @@ in
           stateRoot = {
             guestPath = hostCompute.stateGuestPath;
             marker = hostCompute.stateMarker;
+          }
+          // lib.optionalAttrs (hostCompute.vmState != null) {
+            inherit (hostCompute.vmState) filesystemUUID;
           };
           storageCapabilities = hostCompute.storageCapabilities;
           inherit (resources) mediaPaths networkPolicyEnforcer runtimeSecrets;
