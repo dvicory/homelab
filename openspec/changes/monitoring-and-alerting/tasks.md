@@ -38,7 +38,7 @@ windows or weaken refusal assertions; it is not a policy-controller repair.
 
 ## 1. Contract checks and integration
 
-- [ ] 1.1 Retain meaningful native rendered-contract checks in `modules/tests/monitoring-contracts.nix`: fail-closed retained storage, required telemetry coverage, bounded resources, dashboard parsing and declared sign-in restrictions. Reuse native GitOps policies for route/wave publication instead of duplicate monitoring predicates. Remove derivation-name/hash-shape, exact current mount/dashboard inventories and editorial wording pins; keep actual source/hash enforcement and manifest freshness.
+- [ ] 1.1 Retain meaningful native rendered-contract checks in `modules/tests/monitoring/contracts.nix`: fail-closed retained storage, required telemetry coverage, bounded resources, dashboard parsing and declared sign-in restrictions. Reuse native GitOps policies for route/wave publication instead of duplicate monitoring predicates. Remove derivation-name/hash-shape, exact current mount/dashboard inventories and editorial wording pins; keep actual source/hash enforcement and manifest freshness.
 
   Verify the integrated `monitoring-contracts` check and its native policy owners once source is stable. Historical `monitoring-contracts` proof covered the former representation; it does not establish the simplified check's coverage.
 
@@ -203,7 +203,7 @@ windows or weaken refusal assertions; it is not a policy-controller repair.
 
   Evidence: `monitoring-secret-scan` passes. A one-off run on 2026-10-11 caught a planted `hc-ping.com` URL in `docs/operations.md` and a planted inline Grafana `client_secret`; inline Alertmanager credential fields are checked in `monitoring-alertmanager`.
 
-- [x] 4.5 **Heartbeat VM checks with fake receivers.** `modules/tests/monitoring-heartbeat.nix` exports three independent, ordinary NixOS checks: `monitoring-heartbeat-ingestion-stop`, `monitoring-heartbeat-storage-read-only` and `monitoring-heartbeat-single-source-down`. The existing `hostedCiPlan` inventory dispatches each through the existing runtime matrix and VM driver; there is no aggregate check or workflow-specific name list. Each runs the pinned VictoriaMetrics single, vmalert and Alertmanager with the rendered Watchdog rule and heartbeat route. Two parts are faked:
+- [x] 4.5 **Heartbeat VM checks with fake receivers.** `modules/tests/monitoring/heartbeat.nix` exports three independent, ordinary NixOS checks: `monitoring-heartbeat-ingestion-stop`, `monitoring-heartbeat-storage-read-only` and `monitoring-heartbeat-single-source-down`. The existing `hostedCiPlan` inventory dispatches each through the existing runtime matrix and VM driver; there is no aggregate check or workflow-specific name list. Each runs the pinned VictoriaMetrics single, vmalert and Alertmanager with the rendered Watchdog rule and heartbeat route. Two parts are faked:
   - small HTTP servers that serve fixed metrics under the four core-source job names;
   - a fake heartbeat receiver that records every request and its body.
 
@@ -220,7 +220,7 @@ windows or weaken refusal assertions; it is not a policy-controller repair.
 
 - [x] 5.1 Give the `grafana` route's Kanidm client Grafana's native sign-in: the callback `/login/generic_oauth`, Grafana's landing page, the scopes, the Secret target `monitoring/grafana-oidc`, and a Kanidm NetworkPolicy allow for Grafana's pods.
   - Start with a Grafana case beside Argo CD's existing case in `identity.nix`.
-  - Replace both with a shared per-route helper only if Argo CD's generated Kanidm client, Secret targets and NetworkPolicy stay byte-for-byte unchanged, and `modules/tests/identity-contracts.nix` passes with no edit to its Argo CD assertions. Otherwise keep the sibling case; the generalization is a deferred cleanup (design.md, Deferred follow-ups).
+  - Replace both with a shared per-route helper only if Argo CD's generated Kanidm client, Secret targets and NetworkPolicy stay byte-for-byte unchanged, and `modules/tests/identity/contracts.nix` passes with no edit to its Argo CD assertions. Otherwise keep the sibling case; the generalization is a deferred cleanup (design.md, Deferred follow-ups).
 
   Verify that identity contracts pass and that Argo CD's generated identity objects are unchanged.
 

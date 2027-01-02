@@ -20,7 +20,7 @@
     { pkgs, system, ... }:
     let
       # Native rendering remains covered by prod-home-manifests-fresh.
-      rendered = ../../generated/manifests/prod-home;
+      rendered = ../../../generated/manifests/prod-home;
       routeCases = [
         {
           receiver = "critical";

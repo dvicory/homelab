@@ -61,7 +61,7 @@ in
               pkgs.curl
               pkgs.iproute2
             ];
-            environment.etc."host-telemetry.py".source = ../../pkgs/by-name/host-telemetry/host_telemetry.py;
+            environment.etc."host-telemetry.py".source = ../../../pkgs/by-name/host-telemetry/host_telemetry.py;
             environment.etc."telemetry-publication.py".text = ''
               import importlib.util
               import os

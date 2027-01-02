@@ -14,7 +14,7 @@ let
     config = { };
     overlays = [ ];
   };
-  heartbeat = import ./monitoring-heartbeat.nix { inherit (pkgs) lib; };
+  heartbeat = import ./monitoring/heartbeat.nix { inherit (pkgs) lib; };
   # Replace only the runner. Fixtures, workload packages and scripts stay on Homelab's pin.
   tests =
     (heartbeat.perSystem {

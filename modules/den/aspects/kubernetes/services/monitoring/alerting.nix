@@ -2,8 +2,8 @@
 #
 # vmalert evaluates the rules below every 30 s against VictoriaMetrics, and
 # Alertmanager sends what fires to Pushover and Telegram and pings the
-# external dead man's switch. modules/tests/monitoring-rules.nix pins each
-# rule's time bound; modules/tests/monitoring-alertmanager.nix checks the
+# external dead man's switch. modules/tests/monitoring/rules.nix pins each
+# rule's time bound; modules/tests/monitoring/alertmanager.nix checks the
 # routing against the fleet-monitoring delivery requirement.
 {
   config,

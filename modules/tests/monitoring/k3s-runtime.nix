@@ -104,7 +104,7 @@ in
               "drill/pods.json".text = manifests;
               "drill/deny-egress.json".text = denyEgress;
               "drill/enforcer.json".text = enforcer;
-              "drill/monitoring".source = ../../generated/manifests/prod-home/monitoring;
+              "drill/monitoring".source = ../../../generated/manifests/prod-home/monitoring;
             };
             services.k3s = {
               enable = true;
