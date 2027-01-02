@@ -1,4 +1,5 @@
 {
+  den,
   lib,
   ...
 }:
@@ -6,6 +7,7 @@
   perSystem =
     { pkgs, system, ... }:
     let
+      inherit (den.aspects.services) mergerfs media-namespace storage-roots;
       mergerfsLib = import ../../den/aspects/services/_mergerfs.nix { inherit lib; };
       poolUnit = mergerfsLib.unitNameFor "/srv/media/data";
       mediaRoot = {
@@ -57,49 +59,18 @@
           };
         };
       };
-      aspectArgs = {
-        den = { };
-        inherit lib pkgs;
-      };
-      mergerfs =
-        (import ../../den/aspects/services/mergerfs.nix aspectArgs).den.aspects.services.mergerfs;
-      mediaNamespace =
-        (import ../../den/aspects/services/media-namespace.nix aspectArgs)
-        .den.aspects.services.media-namespace;
-      storageRoots =
-        (import ../../den/aspects/services/storage-roots.nix aspectArgs).den.aspects.services.storage-roots;
       test = pkgs.testers.runNixOSTest {
         name = "mergerfs-capability";
         requiredFeatures.kvm = true;
 
         nodes.machine =
+          { pkgs, ... }:
           {
-            config,
-            lib,
-            pkgs,
-            utils,
-            ...
-          }:
-          {
+            _module.args.host = host;
             imports = [
-              (mergerfs.nixos {
-                inherit
-                  config
-                  host
-                  lib
-                  pkgs
-                  utils
-                  ;
-              })
-              (mediaNamespace.nixos { inherit host lib pkgs; })
-              (storageRoots.nixos {
-                inherit
-                  config
-                  host
-                  lib
-                  pkgs
-                  ;
-              })
+              mergerfs.nixos
+              media-namespace.nixos
+              storage-roots.nixos
             ];
 
             system.stateVersion = "26.05";

@@ -279,22 +279,17 @@
         };
         zfs.swap.enable = false;
       };
-      poolModule =
-        (import ../../den/aspects/disk/zfs/pool.nix {
-          inherit lib self;
-        }).den.aspects.disk.zfs.provides.pool.nixos;
-      impermanenceModule =
-        (import ../../den/aspects/disk/impermanence.nix {
-          inherit den lib inputs;
-        }).den.aspects.disk.impermanence.nixos;
+      inherit (den.aspects) disk;
       fixture = import "${pkgs.path}/nixos/lib/eval-config.nix" {
         inherit system;
+        specialArgs = { inherit host; };
         modules = [
-          ((import ../../den/aspects/disk/default.nix { inherit lib inputs; }).den.aspects.disk.nixos { })
+          (disk.nixos { })
           inputs.disko-zfs.nixosModules.default
-          ({ config, pkgs, ... }: poolModule { inherit host config pkgs; })
-          (import ../../den/aspects/core/hoopsnake.nix { inherit inputs; }).den.aspects.core.hoopsnake.nixos
-          ({ config, ... }: impermanenceModule { inherit config pkgs host; })
+          disk.zfs.provides.pool.nixos
+          den.aspects.core.hoopsnake.nixos
+          # The rollback helper comes from the flake's package scope.
+          ({ config, ... }: disk.impermanence.nixos { inherit config pkgs host; })
           ({ config, pkgs, ... }: {
             system.stateVersion = "26.05";
             networking.hostName = "root-esp-fixture";
