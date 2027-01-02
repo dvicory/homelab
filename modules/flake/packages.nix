@@ -13,9 +13,10 @@
   ];
 
   perSystem =
-    { pkgs, ... }:
+    { pkgs, system, ... }:
     let
       linux = pkgs.stdenv.hostPlatform.isLinux;
+      gpu = pkgs.local.gpu-native-context;
     in
     {
       # These outputs and their runtime dependencies may be published to the public cache.
@@ -50,6 +51,11 @@
           kanidm-provision-image
           retained-directories-image
           ;
+      }
+      // lib.optionalAttrs (system == "x86_64-linux") {
+        i915-native-qemu = gpu.qemu;
+        i915-native-drivers = gpu.driverEnvironment;
+        i915-native-test-tools = gpu.testTools;
       };
     };
 }

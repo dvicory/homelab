@@ -1,0 +1,14 @@
+Subject: Search the NixOS driver directory in low-latency discovery too
+Local patch against: https://github.com/intel/libvpl/commit/778a66d6c6537f08eabb91955dbbf1bce3812894
+Inspired-by: https://github.com/NixOS/nixpkgs/commit/e320f9245df0eace86c8f0e1c14dcb6b68e5f879
+
+--- a/libvpl/src/mfx_dispatcher_vpl_lowlatency.cpp
++++ b/libvpl/src/mfx_dispatcher_vpl_lowlatency.cpp
+@@ -201,6 +201,7 @@
+         "/usr/lib",
+         "/lib64",
+         "/usr/lib64",
++        "@driverLink@/lib",
+     };
+ 
+     // clang-format on

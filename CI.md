@@ -173,6 +173,21 @@ To use the hosted executor for a reviewed ref instead:
 gh workflow run ci.yml --ref "$REF" -f system=x86_64-linux -f check=media-live-acceptance-recovery
 ```
 
+### `i915-neo-image` on `x86_64-linux`
+
+Executor requirements: `docker`.
+
+
+```sh
+nix run .#i915-neo-image --
+```
+
+To use the hosted executor for a reviewed ref instead:
+
+```sh
+gh workflow run ci.yml --ref "$REF" -f system=x86_64-linux -f check=i915-neo-image
+```
+
 ### `verify-kubernetes-api-argo` on `x86_64-linux`
 
 Executor requirements: `docker`.
