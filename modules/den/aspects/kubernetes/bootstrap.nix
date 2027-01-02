@@ -79,6 +79,10 @@ in
           exit 1
         fi
         cmp "$1" ${environment}/bootstrap.yaml
+        # VM recovery needs both restricted projects, but no application sync.
+        cat "$seed_project" > "$out/projects.yaml"
+        printf '\n---\n' >> "$out/projects.yaml"
+        cat "$managed_project" >> "$out/projects.yaml"
         ${lib.optionalString deliverRoot ''
           cat "$seed_project" > "$out/root.yaml"
           printf '\n---\n' >> "$out/root.yaml"

@@ -124,7 +124,7 @@ func FreshCluster(ctx context.Context, tools *Tools, manifests Manifests) error 
 		err := tools.ApplyFile(apply, manifests.file("controllers.yaml"), fieldManager)
 		cancel()
 		if err == nil {
-			fmt.Fprintln(tools.Out, "Argo seed applied, not yet ready. Run household-bootstrap --check-ready, then apply the canonical root Application.")
+			fmt.Fprintln(tools.Out, "Argo seed applied, not yet ready. Run household-bootstrap --check-ready.")
 			return nil
 		}
 		if attempt == 60 {
@@ -299,7 +299,7 @@ func CheckReady(ctx context.Context, tools *Tools, manifests Manifests) error {
 			return err
 		}
 	}
-	fmt.Fprintln(tools.Out, "Replacement node and Argo seed are ready. Apply the canonical root Application next.")
+	fmt.Fprintln(tools.Out, "Replacement node and Argo seed are ready.")
 	return nil
 }
 
