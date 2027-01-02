@@ -22,7 +22,7 @@ in
     let
       # Generate the production units with native executables on each Linux builder.
       hvnConfig =
-        (import ./_compute-configurations.nix {
+        (import ../_compute-configurations.nix {
           inherit self lib system;
           hostName = "hvn-hyp1";
         }).hostConfig;
