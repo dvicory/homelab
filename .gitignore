@@ -40,3 +40,11 @@ __pycache__/
 !/opentofu/github/.terraform.lock.hcl
 /opentofu/github/override.tf
 /opentofu/github/*_override.tf
+
+# Keep provider state, plans and local deployment inputs out of Git.
+/opentofu/nimbus/*
+!/opentofu/nimbus/*.tf
+!/opentofu/nimbus/.terraform.lock.hcl
+!/opentofu/nimbus/render.mjs
+/opentofu/nimbus/override.tf
+/opentofu/nimbus/*_override.tf
