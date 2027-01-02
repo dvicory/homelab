@@ -1,6 +1,3 @@
-Subject: Run Intel OpenCL over Mesa's i915 native-context client
-Local patch against: https://github.com/intel/compute-runtime/commit/dfa6faf3d866ea6a22b70df5a7bd2a507aa457bd
-
 diff -r before/opencl/source/api/api.cpp reviewed/opencl/source/api/api.cpp
 --- before/opencl/source/api/api.cpp	2026-09-14 02:28:44.000000000 -0700
 +++ reviewed/opencl/source/api/api.cpp	2026-12-30 11:57:30.184657398 -0800
@@ -171,7 +168,7 @@ diff -ruN before/opencl/source/command_queue/command_queue_staging.cpp reviewed/
 +            static_cast<Event *>(marker)->release();
 +        }
 +    } else if (event) {
-+        static_cast<Event *>(marker)->setCmdType(gpu->getCommandType());
++        static_cast<Event *>(marker)->setReadbackTransfer(*gpu);
 +        *event = marker;
 +    }
 +
@@ -373,7 +370,32 @@ diff -ruN before/opencl/source/command_queue/host_readback.h reviewed/opencl/sou
 diff -ruN before/opencl/source/event/event.cpp reviewed/opencl/source/event/event.cpp
 --- before/opencl/source/event/event.cpp
 +++ reviewed/opencl/source/event/event.cpp
-@@ -495,8 +495,10 @@
+@@ -117,6 +117,9 @@
+         // clean-up submitted command if needed
+         std::unique_ptr<Command> submittedCommand(submittedCmd.exchange(nullptr));
+     }
++    if (readbackTransfer) {
++        readbackTransfer->decRefInternal();
++    }
+ 
+     if (cmdQueue != nullptr) {
+         {
+@@ -160,6 +163,14 @@
+         return CL_PROFILING_INFO_NOT_AVAILABLE;
+     }
+ 
++    // The marker gates host visibility, but only the transfer measured the read.
++    if (readbackTransfer) {
++        if (peekExecutionStatus() != CL_COMPLETE) {
++            return CL_PROFILING_INFO_NOT_AVAILABLE;
++        }
++        return readbackTransfer->getEventProfilingInfo(paramName, paramValueSize, paramValue, paramValueSizeRet);
++    }
++
+     uint64_t timestamp = 0u;
+ 
+     // if paramValue is NULL, it is ignored
+@@ -495,8 +506,10 @@
      if (debugManager.flags.TrackParentEvents.get()) {
          childEvent.parentEvents.push_back(this);
      }
@@ -386,6 +408,32 @@ diff -ruN before/opencl/source/event/event.cpp reviewed/opencl/source/event/even
      }
  }
  
+diff -ruN before/opencl/source/event/event.h reviewed/opencl/source/event/event.h
+--- before/opencl/source/event/event.h
++++ reviewed/opencl/source/event/event.h
+@@ -297,6 +297,14 @@
+         this->cmdType = cmdType;
+     }
+ 
++    void setReadbackTransfer(Event &transfer) {
++        setCmdType(transfer.getCommandType());
++        if (profilingEnabled) {
++            transfer.incRefInternal();
++            readbackTransfer = &transfer;
++        }
++    }
++
+     std::vector<Event *> &getParentEvents() { return this->parentEvents; }
+ 
+     virtual bool isExternallySynchronized() const {
+@@ -384,6 +392,7 @@
+     // e.g. CL_COMPLETE -> CL_SUBMITTED or CL_SUBMITTED -> CL_QUEUED becomes forbidden
+     mutable std::atomic<int32_t> executionStatus{CL_QUEUED};
+     // Timestamps
++    Event *readbackTransfer = nullptr;
+     bool profilingEnabled = false;
+     bool profilingCpuPath = false;
+     bool dataCalculated = false;
 diff -ruN before/opencl/test/unit_test/command_queue/enqueue_read_buffer_event_tests.cpp reviewed/opencl/test/unit_test/command_queue/enqueue_read_buffer_event_tests.cpp
 --- before/opencl/test/unit_test/command_queue/enqueue_read_buffer_event_tests.cpp
 +++ reviewed/opencl/test/unit_test/command_queue/enqueue_read_buffer_event_tests.cpp
@@ -402,7 +450,7 @@ diff -ruN before/opencl/test/unit_test/command_queue/enqueue_read_buffer_event_t
  #include "opencl/test/unit_test/fixtures/buffer_fixture.h"
  #include "opencl/test/unit_test/fixtures/hello_world_fixture.h"
  
-@@ -22,6 +25,70 @@
+@@ -22,6 +25,99 @@
  
  typedef HelloWorldTest<HelloWorldFixtureFactory> EnqueueReadBuffer;
  
@@ -467,6 +515,35 @@ diff -ruN before/opencl/test/unit_test/command_queue/enqueue_read_buffer_event_t
 +        const unsigned char expected[32] = {0, 0, 0, 'a', 'b', 0, 0, 'c', 'd', 0, 0, 0, 0, 0, 0, 0,
 +                                            0, 0, 0, 'e', 'f', 0, 0, 'g', 'h'};
 +        EXPECT_EQ(0, std::memcmp(dst, expected, sizeof(dst)));
++    }
++}
++
++TEST_F(EnqueueReadBuffer, givenProfiledReadbackWhenHostCopyFinishesThenReportTransferTimesNotMarkerTimes) {
++    struct Transfer : Event {
++        Transfer(CommandQueue *queue) : Event(queue, CL_COMMAND_READ_BUFFER_RECT, 0, 0) {
++            setProfilingEnabled(true);
++            dataCalculated = true;
++            queueTimeStamp = {11, 11, 11};
++            submitTimeStamp = {22, 22, 22};
++            startTimeStamp = {33, 33, 33};
++            endTimeStamp = {44, 44, 44};
++            completeTimeStamp = {55, 55, 55};
++        }
++    };
++    auto transfer = new Transfer(pCmdQ);
++    transfer->setStatus(CL_COMPLETE);
++    Event marker(pCmdQ, CL_COMMAND_MARKER, CompletionStamp::notReady, CompletionStamp::notReady);
++    marker.setProfilingEnabled(true);
++    marker.setReadbackTransfer(*transfer);
++    transfer->release();
++    cl_ulong value = 0;
++    EXPECT_EQ(CL_PROFILING_INFO_NOT_AVAILABLE, marker.getEventProfilingInfo(CL_PROFILING_COMMAND_START, sizeof(value), &value, nullptr));
++    marker.setStatus(CL_COMPLETE);
++    cl_ulong expected = 0;
++    for (auto field : {CL_PROFILING_COMMAND_QUEUED, CL_PROFILING_COMMAND_SUBMIT, CL_PROFILING_COMMAND_START, CL_PROFILING_COMMAND_END, CL_PROFILING_COMMAND_COMPLETE}) {
++        ASSERT_EQ(CL_SUCCESS, marker.getEventProfilingInfo(field, sizeof(value), &value, nullptr));
++        expected += 11;
++        EXPECT_EQ(expected, value);
 +    }
 +}
 +
