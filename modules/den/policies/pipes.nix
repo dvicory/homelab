@@ -24,14 +24,6 @@ in
       ])
     ];
 
-  den.policies.collect-ollama-endpoints =
-    { host, ... }:
-    [
-      (pipe.from "ollama-endpoints" [
-        (pipe.collect ({ host, ... }: true))
-      ])
-    ];
-
   # Bottom-up: resolved-users emitted per user at user scope,
   # exposed to host scope so host aspects can enumerate resolved users.
   den.policies.expose-resolved-users =
@@ -45,7 +37,6 @@ in
   den.schema.host.includes = [
     den.policies.collect-host-addrs
     den.policies.collect-prometheus-targets
-    den.policies.collect-ollama-endpoints
   ];
 
   den.schema.user.includes = [
