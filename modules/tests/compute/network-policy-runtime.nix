@@ -69,7 +69,13 @@ in
                       den.aspects.services.cilium
                     ];
                   };
-                  ${cluster.hostName}.settings.virtualization.compute.accelerator = lib.mkForce null;
+                  ${cluster.hostName}.settings.virtualization.compute = {
+                    accelerator = lib.mkForce null;
+                    vmState = {
+                      volume = "compute-data";
+                      filesystemUUID = "12345678-1234-1234-1234-123456789abc";
+                    };
+                  };
                 };
               })
             ];
