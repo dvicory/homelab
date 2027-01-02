@@ -232,6 +232,25 @@
           testScript = ''
             start_all()
             fixture_host.wait_for_unit("incus.service", timeout=600)
+            with subtest("Only the declared ext4 filesystem may initialize retained storage"):
+                fixture_host.succeed(r"""
+                  set -eu
+                  cd "$(mktemp -d)"
+                  truncate -s 32M state.img
+                  uuid=12345678-1234-1234-1234-123456789abc
+                  ${pkgs.e2fsprogs}/bin/mkfs.ext4 -q -U "$uuid" state.img
+                  mkdir state
+                  mount -o loop state.img state
+                  trap 'umount state' EXIT
+                  touch state/marker
+                  entries='{"kubernetes-volumes":{"uid":0,"gid":0,"mode":"0700"}}'
+                  if retained-directories guard 12345678-1234-1234-1234-123456789abd state marker "$entries"; then exit 1; fi
+                  test ! -e state/kubernetes-volumes
+                  test ! -e state/.homelab-history
+                  retained-directories guard "$uuid" state marker "$entries"
+                  test -d state/kubernetes-volumes
+                  test -f state/.homelab-history/kubernetes-volumes
+                """)
             fixture_host.succeed("modprobe zfs")
             fixture_host.succeed("mkdir -p ${poolPath}")
             fixture_host.succeed("truncate -s 28G /var/lib/incus-storage-pools.vdev")
