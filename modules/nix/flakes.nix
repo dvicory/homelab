@@ -7,11 +7,7 @@ let
   };
 in
 {
-  flake-file = { inherit nixConfig; };
-
-  flake.modules.generic.nix-common = {
-    nix = {
-      settings = nixConfig;
-    };
-  };
+  flake-file.nixConfig = nixConfig;
+  den.aspects.core.nix.os.nix.settings = nixConfig;
+  flake.modules.generic.nix-common.nix.settings = nixConfig;
 }

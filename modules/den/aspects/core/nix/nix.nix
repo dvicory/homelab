@@ -9,28 +9,13 @@
       };
     };
 
-    os =
-      { host, ... }:
-      {
-        imports = [ (import ../../../../nix/caches.nix).flake.modules.generic.nix-common ];
-
-        nix.settings = {
-          experimental-features = [
-            "nix-command"
-            "flakes"
-          ];
-          connect-timeout = 5;
-          log-lines = 50;
-          min-free = 128000000;
-          max-free = 1000000000;
-          download-buffer-size = 524288000;
-          auto-optimise-store = true;
-          builders-use-substitutes = true;
-          fallback = true;
-          keep-outputs = true;
-          keep-derivations = true;
-        };
-      };
+    os.nix.settings = {
+      auto-optimise-store = true;
+      builders-use-substitutes = true;
+      fallback = true;
+      keep-outputs = true;
+      keep-derivations = true;
+    };
 
     nixos =
       { host, lib, ... }:
