@@ -1,4 +1,4 @@
-<!-- provenance: generated from evaluated Den/Nix declarations by modules/flake/docs/monitoring.nix; edit that source, not this copy. -->
+<!-- provenance: generated from evaluated Den/Nix declarations by modules/den/aspects/kubernetes/services/monitoring/operations.nix; edit that source, not this copy. -->
 # Monitoring operations
 
 Monitoring runs in `monitoring` on `compute-1`, hosted by
