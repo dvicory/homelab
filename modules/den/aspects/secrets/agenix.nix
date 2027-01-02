@@ -1,7 +1,7 @@
 { den, lib, inputs, ... }: {
   den.aspects.secrets.agenix.verification = {
     all.generator-failure-closed = "fast";
-    all.alnum-no-newline = "fast";
+    all.secret-generators = "fast";
     linux.agenix-restart-guard = "container";
   };
 
