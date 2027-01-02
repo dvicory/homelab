@@ -131,7 +131,6 @@
             mode = "0400";
             # No restartUnits: a changed keyfile applies on the next unlock, and
             # restarting systemd-cryptsetup would close the mounted volume.
-            # Generator defined in modules/den/aspects/secrets/_generators.nix
             generator.script = "luks-key";
           };
         }) cfg;
