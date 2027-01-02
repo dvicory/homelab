@@ -453,40 +453,88 @@ nix build --no-link -L ".#checks.$system.\"files/CI.md\""
 nix build --no-link -L ".#checks.$system.\"files/README.md\""
 ```
 
-## Configure the optional R2 binary cache
+## Operate the Nimbus binary cache
 
-Leave `R2_CACHE` unset to retain the current cache. To switch publication:
+[Nimbus](https://github.com/kclejeune/nimbus) signs Nix outputs in a
+Cloudflare Worker. The cache is public; the R2 bucket, D1 database
+(including the signing key) and dashboard are not. Protect access to
+all three. A publisher can supply binaries to every trusting machine.
+Losing this cache should mean rebuilding, not losing application data.
 
-1. Create a dedicated Cloudflare R2 Standard bucket with a public HTTPS
-   custom domain. Allow anonymous reads only. Upload `nix-cache-info`
-   containing `StoreDir: /nix/store` and a newline. Check it with
-   `curl -fsS https://HOST/nix-cache-info`. Avoid caching 404s. Do not
-   expire archives independently of their metadata. Monitor storage
-   and requests; this cache has no automatic garbage collector.
-2. Restrict the GitHub environment `r2-publish` to the protected `main`
-   branch only, not tags. Set its secrets `R2_ACCESS_KEY_ID` and
-   `R2_SECRET_ACCESS_KEY` to the S3 credentials of an Object Read & Write
-   token scoped to this bucket only.
-3. In a private directory outside the checkout on a trusted machine:
+On protected `main`, GitHub builds common Linux dependencies once
+before starting the VM jobs. Each platform can publish its selected
+packages as soon as its own batch succeeds. Only separate publishing
+jobs get the token. A cache hit means the build is available, not that
+the revision is safe to deploy. Test outputs and helper releases still
+require `Required CI`. Check that status on the exact deployment revision.
 
-   ```sh
-   umask 077
-   nix key generate-secret --key-name homelab-r2-1 > r2.key
-   nix key convert-secret-to-public < r2.key
-   ```
+Declare a public package through `perSystem.hostedPublicPackages`
+instead of `packages` only when all its runtime dependencies are also
+suitable for public distribution. Keep machine configurations, release
+images and test results out of this set.
 
-   Set only the environment secret `R2_SIGNING_KEY` to the contents of
-   `r2.key`. Never put private keys in Nix settings or repository variables.
-4. Unset the repository Actions variable `CACHIX_CACHE`. Set `R2_CACHE`
-   to one JSON object with public values:
-   `{"host":"cache.example.org","key":"homelab-r2-1:BASE64","account":"ACCOUNT_ID","bucket":"BUCKET_NAME"}`.
-   Use the printed public key and the account's 32-character hex ID.
+### Provision or update
 
-Only protected main pushes publish: small runtime results, explicitly
-declared `hostedCacheRoots`, realized Darwin evaluation inputs and
-qualified Rewind dependencies. These closures are public. Verify a clean
-runner can substitute signed results before relying on the cache.
-To roll back, unset `R2_CACHE`, revoke the token and restore `CACHIX_CACHE`.
+Use Workers Paid and configure a Zero Trust login method independent
+of the lab. In `opentofu/nimbus`, use OpenTofu 1.12 or newer with the
+private `homelab-tofu-state` R2 backend (`AWS_ENDPOINT_URL_S3`,
+`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`). Keep a random passphrase
+in `~/.config/homelab/opentofu/nimbus.passphrase` (0600) and a separate
+recovery copy. Never put credentials in the checkout or a Nix build.
+
+Set `TF_VAR_account_id`, `TF_VAR_operator_email` and
+`TF_VAR_access_team_domain` (`https://TEAM.cloudflareaccess.com`).
+Use a scoped `CLOUDFLARE_API_TOKEN` for R2, D1 and Access. Run
+`tofu init -lockfile=readonly`, `tofu plan -out=nimbus.plan` and
+`tofu show nimbus.plan`. Review before `tofu apply nimbus.plan`.
+Expect a dedicated bucket with public access disabled, a database
+and an Access application allowing only the operator.
+
+**The first login owns Nimbus.** Verify Access protects
+`nix-cache-admin.bzfx.net` before deploying. Keep `nix-cache.bzfx.net`
+outside Access so Nix can read it. Set `SESSION_SECRET` and
+`JWT_HS256_SECRET_BASE64` as [Worker secrets](https://github.com/kclejeune/nimbus/blob/v0.10.2/docs/deploy.md#secrets)
+on `nimbus`, not in OpenTofu or GitHub. From the checkout root:
+
+```sh
+tofu -chdir=opentofu/nimbus output -json nimbus | nix run .#nimbus-deploy -- --check
+```
+
+Without arguments the tool prints the deployment configuration.
+`--check` builds locally and rehearses migrations on an empty database.
+Before upgrades, review upstream migrations and confirm D1 recovery.
+Only after approval, use a Worker deployment token with D1 and custom
+domain permissions and replace `--check` with `--deploy`.
+
+### Enable publishing and fleet reads
+
+Sign in as the intended owner. Register `https://cache.nixos.org`
+with its official key as an upstream. On first setup only:
+
+```sh
+nix run .#nimbus -- login prod https://nix-cache.bzfx.net
+nix run .#nimbus -- cache create prod:homelab --public --compression zstd --retention-max-bytes 100000000000
+```
+
+The 100 GB retention target is not a billing cap. Monitor Cloudflare
+usage and Nimbus cleanup. Verify `main` requires review and `Required CI`.
+Limit the GitHub environment `nimbus-publish` to the `main` branch,
+no tags. Give it only `NIMBUS_AUTH_TOKEN` with pull and push access to
+`homelab`. Unset the repository variable `CACHIX_CACHE` and set
+`NIMBUS_PUBLIC_KEY` to the cache's public `homelab:` key.
+
+After a protected main push, verify a newly uploaded path's signature
+with that key. Fetch it on a clean runner from
+`https://nix-cache.bzfx.net/homelab` without builders. Only then set
+`nimbusKey` in `modules/nix/caches.nix`, run `nix run .#write-flake`
+and review the public trust change before activating each machine.
+To roll back, revoke the push token, unset `NIMBUS_PUBLIC_KEY`,
+restore `CACHIX_CACHE`, revert the fleet pin and reactivate affected
+machines. Do not delete the database or bucket to roll back.
+
+If publication fails, the next protected main push can refill missing
+paths. To recover immediately, rerun **all jobs** on the original push.
+A publisher cannot reuse an earlier attempt's approvals.
 
 ## Deliver helper images
 
