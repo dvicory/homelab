@@ -115,9 +115,9 @@ in
                 native + "init",
             )
             assert points() == []
-            machine.fail(cli + "status")
+            assert json.loads(machine.fail(cli + "status"))["copies"][0]["status"] == "empty"
             machine.succeed("mv /run/key /run/hidden")
-            machine.fail(cli + "points private/files")
+            assert json.loads(machine.fail(cli + "points private/files"))["copies"][0]["status"] == "unavailable"
             machine.succeed("mv /run/hidden /run/key")
 
             # Exercise old data delivered now and a clock-skewed capture using
@@ -126,11 +126,13 @@ in
             for year in (2001, 2099):
                 machine.succeed(native + f"backup --time '{year}-01-01 00:00:00' --tag {labels},complete,scope=${(lib.head moved.jobs).recoveryScope},completedAt=$(date +%s) /moved/selected >/dev/null")
                 report = json.loads(machine.fail(cli + "status 2>/dev/null"))["copies"][0]
-                assert report["status"] != "ok"
                 if year == 2001:
                     assert report["status"] == "stale"
                     delayed, = report["points"]
                     assert delayed["completedAt"] - delayed["capturedAt"] > 86400
+                else:
+                    assert report["status"] == "unknown" and report["age"] is None
+                    assert any(p["capturedAt"] > p["completedAt"] for p in report["points"])
             machine.succeed("rmdir /moved/selected; mv /repository /clock-fixture", native + "init")
 
             # A failed run may have left an ordinary snapshot without the success tag.

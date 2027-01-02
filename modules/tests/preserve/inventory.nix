@@ -127,6 +127,8 @@ in
       ) retained;
       assert real."identity/kanidm".source.path == compute.retainedPaths.identity-kanidm.path;
       assert !(builtins.elem compute.devices.media.source paths);
+      assert builtins.elem owner.settings.services.storage-roots.roots.media.path
+        household.inventory.protectedPaths;
       assert newBoundary.jobs == [ ];
       assert (index newBoundary)."retained/new-data".mode == "unresolved";
       assert before.states."notes/production".id_hash == after.states."notes/production".id_hash;
@@ -135,6 +137,7 @@ in
         (builtins.head (index (compile (example false)))."notes/production".copies).backend == "restic";
       assert (index newBoundary)."retained/new-data".source.path == "${compute.stateRoot}/new-data";
       assert production.source.path == "/new" && (builtins.head production.copies).backend == "zrepl";
+      assert demo.jobs == [ ];
       assert (index demo)."notes/test".mode == "disposable";
       assert (index demo)."notes/child".mode == "unresolved";
       assert (index demo)."notes/incomplete".mode == "unresolved";
@@ -149,16 +152,21 @@ in
             pkgs.jq
           ];
           household = config.packages.preserve-inventory;
+          householdStates = builtins.toJSON (builtins.attrNames real);
           example = pkgs.writeText "example.json" (builtins.toJSON demo.inventory);
         }
         ''
           set -euo pipefail
+          jq -e --argjson expected "$householdStates" '(.states | map(.state) | sort) == $expected' "$household"
           for file in "$household" "$example"; do
             preserve --inventory "$file" plan > plan.txt
             preserve --inventory "$file" --json plan > plan.json
             preserve --inventory "$file" --json status > status.json
+            jq -e --slurpfile plan plan.json '
+              ([.copies[] | [.state, .status]] | sort) == ([$plan[0].states[] | [.state, .mode]] | sort)
+            ' status.json
             jq -r '.states[] | "\(.state): \(.mode)"' plan.json | while read -r row; do
-              grep -F -- "$row" plan.txt
+              grep -Fx -- "$row" plan.txt
             done
           done
           jq -e '.states[] | select(.state == "notes/production") | .copies |
