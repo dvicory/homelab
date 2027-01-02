@@ -28,7 +28,7 @@ bundle. Consumer resilience tests accelerator, provision failure and live media
 loss. Media boot tests restart without media, restoration and Argo self-healing.
 Detailed Argo resource retirement is required through the native API suite.
 
-  sudo modules/tests/prod-home-replacement.py \
+  sudo modules/tests/compute/prod-home-replacement.py \
     --scenario replacement \
     --bundle /nix/store/...-compute-1-bundle \
     --baseline-bundle /nix/store/...-frozen-compute-1-bundle \

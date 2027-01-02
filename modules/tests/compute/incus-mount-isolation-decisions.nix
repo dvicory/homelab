@@ -12,7 +12,7 @@
           pkgs.runCommand "incus-mount-isolation-decisions" { nativeBuildInputs = [ pkgs.python3 ]; }
             ''
               python3 ${./incus-mount-isolation-decisions.py} \
-                ${../den/aspects/virtualization/incus-mount-isolation.py}
+                ${../../den/aspects/virtualization/incus-mount-isolation.py}
               touch $out
             '';
       };

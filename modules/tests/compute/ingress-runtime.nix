@@ -14,7 +14,7 @@
     lib.optionalAttrs (system == "x86_64-linux") (
       let
         inherit
-          (import ./_compute-configurations.nix {
+          (import ../_compute-configurations.nix {
             inherit self lib system;
             hostName = config.den.clusters.prod-home.hostName;
           })

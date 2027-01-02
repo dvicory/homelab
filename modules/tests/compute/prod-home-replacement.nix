@@ -13,7 +13,7 @@
     lib.optionalAttrs (system == "x86_64-linux") (
       let
         inherit
-          (import ./_compute-configurations.nix {
+          (import ../_compute-configurations.nix {
             inherit self lib system;
             hostName = config.den.clusters.prod-home.hostName;
           })
@@ -42,8 +42,8 @@
           assert lib.assertMsg (lib.hasInfix rule hostConfig.services.udev.extraRules)
             "hvn-hyp1 no longer carries the render-node rule the fixture reproduces";
           rule;
-        accelerationCheck = ../../docs/operations/jellyfin-acceleration-check.sh;
-        mergerfs = import ../den/aspects/services/_mergerfs.nix { inherit lib; };
+        accelerationCheck = ../../../docs/operations/jellyfin-acceleration-check.sh;
+        mergerfs = import ../../den/aspects/services/_mergerfs.nix { inherit lib; };
         cluster = config.den.clusters.prod-home;
         mediaPoolPath = "${descriptor.devices.media.source}/data";
         mediaPoolUnit = hostConfig.systemd.services.${mergerfs.serviceNameFor mediaPoolPath};
@@ -207,18 +207,18 @@
           }
         );
         canonical = lib.fileset.toSource {
-          root = ../../generated/manifests/prod-home;
+          root = ../../../generated/manifests/prod-home;
           fileset = lib.fileset.unions [
-            ../../generated/manifests/prod-home/apps/Application-retained-storage.yaml
-            ../../generated/manifests/prod-home/apps/Application-jellyfin.yaml
-            ../../generated/manifests/prod-home/apps/Application-jellyfin-retained.yaml
-            ../../generated/manifests/prod-home/apps/Application-jellyfin-configuration.yaml
-            ../../generated/manifests/prod-home/apps/AppProject-prod-home.yaml
-            ../../generated/manifests/prod-home/retained-storage
-            ../../generated/manifests/prod-home/jellyfin
-            ../../generated/manifests/prod-home/jellyfin-retained
-            ../../generated/manifests/prod-home/jellyfin-configuration
-            ../../generated/manifests/prod-home/bootstrap.yaml
+            ../../../generated/manifests/prod-home/apps/Application-retained-storage.yaml
+            ../../../generated/manifests/prod-home/apps/Application-jellyfin.yaml
+            ../../../generated/manifests/prod-home/apps/Application-jellyfin-retained.yaml
+            ../../../generated/manifests/prod-home/apps/Application-jellyfin-configuration.yaml
+            ../../../generated/manifests/prod-home/apps/AppProject-prod-home.yaml
+            ../../../generated/manifests/prod-home/retained-storage
+            ../../../generated/manifests/prod-home/jellyfin
+            ../../../generated/manifests/prod-home/jellyfin-retained
+            ../../../generated/manifests/prod-home/jellyfin-configuration
+            ../../../generated/manifests/prod-home/bootstrap.yaml
           ];
         };
         seedManifests = self.packages.${system}.household-bootstrap-manifests;

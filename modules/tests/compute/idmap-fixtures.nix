@@ -7,7 +7,7 @@
 # These are pure: they assert the rows the planner emits for a given declared
 # capability set, so a coordinate mistake fails here rather than on a host.
 let
-  idmap = import ../den/aspects/virtualization/_idmap.nix { inherit lib; };
+  idmap = import ../../den/aspects/virtualization/_idmap.nix { inherit lib; };
   base = 1000000;
   size = 65536;
   planFor =

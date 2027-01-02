@@ -16,7 +16,7 @@
     lib.optionalAttrs (system == "x86_64-linux") (
       let
         inherit
-          (import ./_compute-configurations.nix {
+          (import ../_compute-configurations.nix {
             inherit self lib system;
             hostName = config.den.clusters.prod-home.hostName;
           })
@@ -50,9 +50,9 @@
             };
           };
         };
-        # Evaluate the same aspect code the host uses, with the earlier entity.
+        # Read the base module's descriptor before Den merges compute-accelerator.
         computeAspect =
-          (import ../den/aspects/virtualization/compute.nix {
+          (import ../../den/aspects/virtualization/compute.nix {
             inherit
               den
               lib
@@ -60,10 +60,7 @@
               config
               ;
           }).den.aspects.virtualization.compute.nixos;
-        secretsAspect =
-          (import ../den/aspects/services/kubernetes-runtime-secrets.nix {
-            inherit den inputs lib;
-          }).den.aspects.services."kubernetes-runtime-secrets".nixos;
+        secretsAspect = den.aspects.services.kubernetes-runtime-secrets.nixos;
         computeGuest = pkgs.local.compute-runtime;
         # The permission oracle needs the actual open errno inside the actor.
         guestBundle = (guest.extendModules {
