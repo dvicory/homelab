@@ -12,6 +12,17 @@ let
   # aspect can resolve a declared capability name to its stable GID.
   fleetGroups = config.den.groups or { };
   fleetHosts = config.den.hosts;
+  guestFor =
+    instance:
+    let
+      guests = lib.filter (guest: guest.name == instance) (
+        lib.concatMap lib.attrValues (lib.attrValues fleetHosts)
+      );
+    in
+    assert lib.assertMsg (
+      builtins.length guests == 1
+    ) "Compute instance ${instance} must name exactly one declared Den guest entity.";
+    builtins.head guests;
   prodHomeIngress = config.den.clusters.prod-home.ingress;
   idmap = import ./_idmap.nix { inherit lib; };
   planFor =
@@ -50,6 +61,8 @@ let
   };
 in
 {
+  den.lib.homelab.computeGuest = guestFor;
+
   den.aspects.virtualization.compute.verification = {
     all.compute-contracts = "fast";
     all.compute-runtime = "fast";
@@ -68,14 +81,7 @@ in
         (
           { config, ... }:
           let
-            guests = lib.filter (guest: guest.name == config.instance) (
-              lib.concatMap lib.attrValues (lib.attrValues fleetHosts)
-            );
-            guest =
-              assert lib.assertMsg (
-                builtins.length guests == 1
-              ) "Compute instance ${config.instance} must name exactly one declared Den guest entity.";
-              builtins.head guests;
+            guest = guestFor config.instance;
             platforms = den.aspects.virtualization.incus-guest.provides;
             selected = lib.filter (name: guest.hasAspect platforms.${name}) [
               "container"
