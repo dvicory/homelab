@@ -73,7 +73,9 @@ in
             default = { };
           };
           routes = mkOption {
-            type = types.attrsOf routeType;
+            type = types.attrsOf (
+              types.addCheck routeType (route: !(route ? publicationReady || route ? probePath))
+            );
             default = { };
             description = "Explicit site routes and overrides. Selected service aspects supply backend defaults; route-metadata validates the complete records.";
           };

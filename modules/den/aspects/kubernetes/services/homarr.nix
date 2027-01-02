@@ -26,7 +26,7 @@ in
     default = "initial";
     description = "Publish Home only after private onboarding, admin-group assignment and board permissions are complete.";
   };
-  den.aspects.kubernetes.services.homarr.route-metadata = {
+  den.aspects.kubernetes.services.homarr.route-metadata = { cluster, ... }: {
     routes.home =
       lib.mapAttrs (_: lib.mkDefault) {
         inherit namespace service port;
@@ -34,6 +34,10 @@ in
         backendPodSelector = labels;
       }
       // {
+        publicationReady =
+          cluster.settings.kubernetes.services.homarr.phase == "ready"
+          && cluster.settings.kubernetes.services.identity.phase == "normal";
+        probePath = "/api/health/live";
         timeouts = {
           request = lib.mkDefault "0s";
           backendRequest = lib.mkDefault "0s";

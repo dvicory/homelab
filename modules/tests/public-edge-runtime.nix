@@ -63,11 +63,13 @@
               };
               flake.clusterRoutes.prod-home = {
                 routes.idm = {
+                  publicationReady = true;
                   hostnames = [ "id.bzfx.net" ];
                   exposure = "public";
                   pathPrefix = "/";
                 };
                 routes.service = {
+                  publicationReady = true;
                   hostnames = [
                     "service.primary.test"
                     "service.backup.test"

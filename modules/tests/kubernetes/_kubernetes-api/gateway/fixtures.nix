@@ -25,6 +25,7 @@ let
         service = "origin";
         port = 8080;
         auth = "app-managed";
+        publicationReady = true;
         exposure = "public";
         backendPodSelector.app = "origin";
         backendPodPort = null;

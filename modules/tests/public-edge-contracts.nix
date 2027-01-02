@@ -1,23 +1,44 @@
-{ config, lib, ... }:
+{
+  config,
+  extendModules,
+  lib,
+  ...
+}:
 let
-  cluster = config.den.clusters."prod-home" // {
-    routes = config.flake.clusterRoutes.prod-home.routes;
-  };
-  environment = config.den.environments.${cluster.environment};
-  routes = cluster.routes;
+  clusterFor =
+    {
+      identity ? "normal",
+      seerr ? "ready",
+      homarr ? "ready",
+    }:
+    let
+      fixture = extendModules {
+        modules = [
+          {
+            den.clusters.prod-home.settings.kubernetes.services = {
+              identity.phase = lib.mkForce identity;
+              seerr.phase = lib.mkForce seerr;
+              homarr.phase = lib.mkForce homarr;
+            };
+          }
+        ];
+      };
+    in
+    fixture.config.den.clusters.prod-home
+    // {
+      routes = fixture.config.flake.clusterRoutes.prod-home.routes;
+      ingress = fixture.config.den.clusters.prod-home.ingress // {
+        mode = "trustedEdges";
+        trustedProxyCIDRs = peerCIDRs;
+      };
+    };
+  environment = config.den.environments.${testCluster.environment};
+  inherit (testCluster) routes;
   peerCIDRs = [
     "10.0.0.11/32"
     "10.0.0.12/32"
   ];
-  testCluster = lib.recursiveUpdate cluster {
-    ingress = {
-      mode = "trustedEdges";
-      trustedProxyCIDRs = peerCIDRs;
-    };
-    settings.kubernetes.services.identity.phase = "normal";
-    settings.kubernetes.services.seerr.phase = "ready";
-    settings.kubernetes.services.homarr.phase = "ready";
-  };
+  testCluster = clusterFor { };
   sourceFor =
     inventory:
     import ../den/aspects/services/public-edge.nix {
@@ -74,9 +95,9 @@ let
   roleModule = aspect: host: unwrap (aspect.nixos { inherit host; });
   remoteModule = roleModule remoteAspect (mkHost "remote-edge" remoteSettings);
   homeModule = roleModule homeAspect (mkHost "home-edge" homeSettings);
-  initialCluster = lib.recursiveUpdate testCluster {
-    settings.kubernetes.services.identity.phase = "initial";
-    settings.kubernetes.services.seerr.phase = "initial";
+  initialCluster = clusterFor {
+    identity = "initial";
+    seerr = "initial";
   };
   initialEdge = sourceFor initialCluster;
   initialRemoteModule = roleModule initialEdge.den.aspects.services.remote-edge (
@@ -85,9 +106,9 @@ let
   initialHomeModule = roleModule initialEdge.den.aspects.services.home-edge (
     mkHost "home-edge" homeSettings
   );
-  provisioningCluster = lib.recursiveUpdate testCluster {
-    settings.kubernetes.services.identity.phase = "provisioning";
-    settings.kubernetes.services.seerr.phase = "initial";
+  provisioningCluster = clusterFor {
+    identity = "provisioning";
+    seerr = "initial";
   };
   provisioningEdge = sourceFor provisioningCluster;
   provisioningRemoteModule = roleModule provisioningEdge.den.aspects.services.remote-edge (
@@ -123,9 +144,7 @@ let
     ) publicRoutes;
   sorted = values: lib.sort builtins.lessThan values;
   allAssertions = module: lib.all (assertion: assertion.assertion) module.assertions;
-  seerrInitialCluster = lib.recursiveUpdate testCluster {
-    settings.kubernetes.services.seerr.phase = "initial";
-  };
+  seerrInitialCluster = clusterFor { seerr = "initial"; };
   seerrInitialEdge = sourceFor seerrInitialCluster;
   seerrInitialRemote = roleModule seerrInitialEdge.den.aspects.services.remote-edge (
     mkHost "remote-edge" remoteSettings
@@ -146,13 +165,17 @@ let
       ]
     && builtins.hasAttr (builtins.head routes.requests.hostnames) remoteModule.services.nginx.virtualHosts
     && builtins.hasAttr (builtins.elemAt routes.requests.hostnames 1) homeModule.services.nginx.virtualHosts;
-  homarrInitialEdge = sourceFor (
-    lib.recursiveUpdate testCluster {
-      # Exercise the onboarding gate independently of private route filtering.
-      routes.home.exposure = "public";
-      settings.kubernetes.services.homarr.phase = "initial";
-    }
-  );
+  publicHome =
+    inventory:
+    sourceFor (
+      lib.recursiveUpdate inventory {
+        routes.home.exposure = "public";
+      }
+    );
+  homarrInitialEdge = publicHome (clusterFor {
+    homarr = "initial";
+  });
+  homarrReadyEdge = publicHome testCluster;
   homarrPhaseContract =
     lib.all
       (
@@ -168,7 +191,13 @@ let
           mkHost "remote-edge" remoteSettings
         ))
         (roleModule homarrInitialEdge.den.aspects.services.home-edge (mkHost "home-edge" homeSettings))
-      ];
+      ]
+    && builtins.hasAttr (builtins.head routes.home.hostnames) (roleModule homarrReadyEdge.den.aspects.services.remote-edge (
+      mkHost "remote-edge" remoteSettings
+    )).services.nginx.virtualHosts
+    && builtins.hasAttr (builtins.elemAt routes.home.hostnames 1) (roleModule homarrReadyEdge.den.aspects.services.home-edge (
+      mkHost "home-edge" homeSettings
+    )).services.nginx.virtualHosts;
   gatewayRenderSucceeds =
     inventory:
     (builtins.tryEval (

@@ -1,5 +1,6 @@
 {
   config,
+  extendModules,
   lib,
   ...
 }:
@@ -64,18 +65,22 @@
           (
             phase:
             let
-              inventory = lib.recursiveUpdate cluster {
-                settings.kubernetes.services = {
-                  identity.phase = phase.identity;
-                  homarr.phase = phase.homarr;
-                  # Policy renders pair these phases; exercise the opposite state here.
-                  seerr.phase = if phase.homarr == "ready" then "initial" else "ready";
-                };
+              fixture = extendModules {
+                modules = [
+                  {
+                    den.clusters.prod-home.settings.kubernetes.services = {
+                      identity.phase = lib.mkForce phase.identity;
+                      homarr.phase = lib.mkForce phase.homarr;
+                      # The policy matrix pairs these phases; test the opposite state here.
+                      seerr.phase = lib.mkForce (if phase.homarr == "ready" then "initial" else "ready");
+                    };
+                  }
+                ];
               };
               objects =
                 (gateway.k8s-manifests {
-                  cluster = inventory;
-                  routes = inventory.routes;
+                  cluster = fixture.config.den.clusters.prod-home;
+                  routes = fixture.config.flake.clusterRoutes.prod-home.routes;
                   computeResources = compute;
                   charts = { };
                   inherit lib;

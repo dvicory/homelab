@@ -55,6 +55,7 @@ in
         namespace = "identity";
         service = "kanidm";
         port = 443;
+        probePath = "/status";
         backendPodSelector."app.kubernetes.io/name" = "kanidm";
         backendTLS = true;
         backendHostname = builtins.head cluster.routes.idm.hostnames;

@@ -105,6 +105,7 @@ in
         backendPodSelector = labels;
       }
       // {
+        probePath = "/health";
         backendPodPort = integration.port;
         timeouts = {
           request = lib.mkDefault "0s";
