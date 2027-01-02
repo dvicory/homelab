@@ -18,6 +18,19 @@
         config.den.hosts.${cluster.hostSystem}.${cluster.hostName}.settings.virtualization.compute;
       resources = config.flake.clusterResources.prod-home;
       original = self.nixidyEnvs.${system}.prod-home;
+      directories =
+        (builtins.fromJSON (builtins.readFile (rootPath + "/assets/helper-release/verified.json")))
+        .artifacts.retained-directories-image;
+      verifierPayload =
+        child: claim:
+        builtins.toJSON {
+          ${child} = {
+            inherit (compute.retainedPaths.${child}) uid gid mode;
+            inherit claim;
+            namespace = "media";
+            pv = claim;
+          };
+        };
       python = pkgs.python3.withPackages (ps: [ ps.pyyaml ]);
       policySource = ./_kubernetes-policy;
       canonicalManifests = rootPath + "/generated/manifests/prod-home";
@@ -91,12 +104,54 @@
           bootstrap = rendered.config.build.bootstrapPackage;
         };
       renders = map mkVariant variants;
+      # Run the real VM transform, including the two-claim bootstrap and the
+      # tokenless periodic writer, without switching prod-home to a VM.
+      initial = lib.findFirst (v: v.name == "normal-initial-direct") null renders;
+      currentUUID = if compute.vmState == null then null else compute.vmState.filesystemUUID;
+      guardedUUID =
+        if compute.vmState == null then "12345678-1234-1234-1234-123456789abc" else currentUUID;
+      guardedRender =
+        if compute.vmState != null then
+          initial.rendered
+        else
+          initial.rendered.override (args: {
+            extraSpecialArgs = lib.recursiveUpdate args.extraSpecialArgs {
+              computeResources.stateRoot.filesystemUUID = guardedUUID;
+            };
+            modules = args.modules ++ [
+              config.den.aspects.kubernetes.retained-pods.k8s-manifests
+              { applications.retained-storage.annotations."argocd.argoproj.io/sync-wave" = lib.mkForce "-3"; }
+            ];
+          });
+      guarded = guardedRender.config.applications;
+      guardedSample = pkgs.writeText "guarded-policy-sample.json" (
+        builtins.toJSON {
+          apps = guarded.apps.objects;
+          acquisition = lib.filter (o: o.kind == "Deployment") (
+            guarded.sabnzbd.objects ++ guarded.sonarr-4k.objects
+          );
+          media = lib.filter (
+            o:
+            lib.elem o.kind [
+              "Job"
+              "CronJob"
+              "ServiceAccount"
+            ]
+          ) guarded.media-configuration.objects;
+        }
+      );
       expectedFor =
-        rendered: inventory:
+        rendered: inventory: filesystemUUID:
         pkgs.writeText "policy-expected.json" (
           builtins.toJSON {
             environment = { inherit (environment) domain backupDomain; };
             computeResources = {
+              inherit filesystemUUID;
+              guarded = filesystemUUID != null;
+              retainedHelper = "${directories.repository}@${directories.digest}";
+              historyRoot = "${compute.stateGuestPath}/.homelab-history";
+              coordinationPayload = verifierPayload "media-seerr-configuration" "media-seerr-configuration";
+              seerrPayload = verifierPayload "seerr" "media-seerr";
               inherit (compute) instance;
               mediaPaths = { inherit (resources.mediaPaths) data library; };
               retainedPaths.identity-kanidm = { inherit (compute.retainedPaths.identity-kanidm) guestPath; };
@@ -178,10 +233,10 @@
                 --variant "$name" --output "$out/$name"
             }
             pack canonical ${canonicalManifests} \
-              ${original.config.build.bootstrapPackage} ${expectedFor original cluster}
+              ${original.config.build.bootstrapPackage} ${expectedFor original cluster currentUUID}
             ${lib.concatMapStringsSep "\n" (variant: ''
               pack ${variant.name} ${variant.manifests} ${variant.bootstrap} \
-                ${expectedFor variant.rendered variant.cluster}
+                ${expectedFor variant.rendered variant.cluster currentUUID}
             '') renders}
             python ${policySource}/test_transport.py
             # Fixtures derive from the genuine variant renders above; expectations derive from the
@@ -286,6 +341,11 @@
               python ${helper} binding --inputs ${inputsPackage} ${schemaArgs} \
                 --tools ${lib.escapeShellArg policyTools} > "$out"
             '';
+        prod-home-guarded-policy = pkgs.runCommand "prod-home-guarded-policy" { } ''
+          ${lib.getExe python} ${policySource}/test_guarded.py ${lib.getExe kyverno} \
+            ${guardedSample} ${expectedFor guardedRender initial.cluster guardedUUID}
+          touch "$out"
+        '';
         prod-home-manifests-policy =
           pkgs.runCommand "prod-home-manifests-policy"
             {
