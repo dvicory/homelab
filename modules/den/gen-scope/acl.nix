@@ -7,7 +7,7 @@
 #
 # Evaluated attributes:
 #   effectiveGates — merged environment and host access capabilities
-#   resolveUser    — paramAttr (hostId) (userName) → access record
+#   resolveUser    — hostId → userName → access record
 #                    { enable, systemGroups, kanidmGroups, allGroups, ... }
 {
   inputs,
@@ -19,7 +19,8 @@
 let
   inherit (lib) mkOption types;
 
-  engine = inputs.gen-scope.lib;
+  engine = inputs.gen.lib.roster.scope;
+  inherit (engine) graph;
 
   flatHosts = lib.foldl' (acc: system: acc // (den.hosts.${system} or { })) { } (
     builtins.attrNames (den.hosts or { })
@@ -47,7 +48,7 @@ let
       "system";
 
   kinds = engine.mkKinds (
-    map (name: engine.mkKind { inherit name; }) [
+    map (engine.mkKind { }) [
       "root"
       "group"
       "environment"
@@ -55,20 +56,33 @@ let
     ]
   );
 
-  scope = engine.buildRoots {
-    parentGraph = engine.overlays (
-      [ (engine.star "root" (map (e: "env:${e}") envNames)) ]
-      ++ map (host: engine.edge "host:${host}" "env:${hosts.${host}.environment}") hostNames
+  scope = engine.mkRoots {
+    parentGraph = graph.overlays (
+      [ (graph.star "root" (map (e: "env:${e}") envNames)) ]
+      ++ map (
+        host:
+        graph.edge {
+          from = "host:${host}";
+          to = "env:${hosts.${host}.environment}";
+        }
+      ) hostNames
     );
 
     edgeGraphs = [
       {
         label = "M";
-        graph = engine.overlays (
+        graph = graph.overlays (
           (lib.concatMap (
-            gname: map (member: engine.edge "group:${member}" "group:${gname}") (groups.${gname}.members or [ ])
+            gname:
+            map (
+              member:
+              graph.edge {
+                from = "group:${member}";
+                to = "group:${gname}";
+              }
+            ) (groups.${gname}.members or [ ])
           ) groupNames)
-          ++ [ (engine.vertices (map (g: "group:${g}") groupNames)) ]
+          ++ [ (graph.nodes (map (g: "group:${g}") groupNames)) ]
         );
       }
     ];
@@ -105,7 +119,7 @@ let
     );
 
     inherit kinds;
-    types = lib.listToAttrs (
+    kindById = lib.listToAttrs (
       [
         {
           name = "root";
@@ -165,6 +179,7 @@ let
   attributes = {
     children = _self: id: lib.filterAttrs (_: n: n.parent == id) scope.nodes;
     imports = _self: _id: [ ];
+    marks = _: _: [ ];
     "edges-M" = _self: id: (_self.node id).decls.__edges.M or [ ];
 
     effectiveGates =
@@ -177,15 +192,10 @@ let
       in
       lib.unique (envGates ++ hostGates);
 
-    resolveGroups = engine.paramAttr (
-      self: hostId: directGroups:
-      resolveAccess self hostId null directGroups
-    );
-
-    resolveUser = engine.paramAttr (
+    resolveGroups = self: hostId: resolveAccess self hostId null;
+    resolveUser =
       self: hostId: userName:
-      resolveAccess self hostId userName (registry.${userName}.groups or [ ])
-    );
+      resolveAccess self hostId userName (registry.${userName}.groups or [ ]);
   };
 in
 {
@@ -195,5 +205,5 @@ in
     readOnly = true;
   };
 
-  config.fleet.acl = engine.eval { inherit scope attributes; };
+  config.fleet.acl = engine.eval { } attributes scope;
 }

@@ -288,7 +288,7 @@ in
   # A resolved registry user contributes the static host platform and its own
   # secret requests. The profile data still comes only from the registry entry.
   den.aspects.workloads.hermes-runner.account =
-    { user, ... }:
+    { host, user, ... }:
     let
       profile = profileFor user;
       secureTerminal = profile.cfg.secureTerminal or { };
@@ -298,18 +298,9 @@ in
       sandboxEngine = "${profile.serviceName}-sandbox-engine";
       sandboxUid = user.system.uid + 50;
       sandboxSubIdStart = 100000 + ((sandboxUid - 1000) * 65536);
-    in
-    {
-      name = "workloads/hermes-account/${user.userName}";
-      includes = [
-        den.aspects.virtualization.podman-user
-        # Self-gates on secureTerminal.backend == "gondolin"; the Podman
-        # service remains available only for profiles that select it.
-        den.aspects.workloads.hermes.secureTerminal
-      ];
 
-      nixos =
-        { host, pkgs, ... }:
+      module =
+        { pkgs, ... }:
         let
           inherit (profile) secretNames userName;
           envAgeFile = host.secretPath + "/${secretNames.env}.age";
@@ -445,6 +436,28 @@ in
             };
           })
         ];
+    in
+    {
+      name = "workloads/hermes-account/${user.userName}";
+      includes = [
+        den.policies.podman-user
+        # Self-gates on secureTerminal.backend == "gondolin"; the Podman
+        # service remains available only for profiles that select it.
+        den.aspects.workloads.hermes.secureTerminal
+        {
+          __isPolicy = true;
+          name = "hermes-account/${user.userName}";
+          fn =
+            { host, home ? null, ... }:
+            lib.optional (home == null && host ? class && host.class == "nixos") (
+              den.lib.policy.provide {
+                class = "nixos";
+                receiver = host;
+                inherit module;
+              }
+            );
+        }
+      ];
     };
 
   # The independently instantiated home receives its matching registry account

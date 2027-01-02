@@ -6,6 +6,7 @@
 }:
 let
   inherit (lib) mkOption types;
+  schemaLib = inputs.gen.lib.roster.schema;
   settingsType = import ./_settings-type.nix { inherit lib den; };
   routeType = types.submodule {
     freeformType = types.attrsOf types.anything;
@@ -13,9 +14,9 @@ let
   };
 in
 {
-  options.den.clusters = inputs.gen-schema.lib.mkInstanceRegistry den.schema.cluster {
+  options.den.clusters = schemaLib.mkInstanceRegistry {
     description = "Independently reconciled Kubernetes clusters";
-  };
+  } den.schema.cluster;
   config = {
     den.schema.cluster.isEntity = true;
     den.schema.cluster.imports = [

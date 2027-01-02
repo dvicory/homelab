@@ -4,12 +4,10 @@
   lib,
   ...
 }:
-{
-  flake-file.inputs.quadlet-nix.url = "github:SEIAROTg/quadlet-nix";
-
-  # Host runtime. This aspect deliberately knows nothing about workloads or
-  # user names; those arrive through parametric user aspects.
-  den.aspects.virtualization.podman.nixos = {
+let
+  # Multiple resolved accounts on one host share one runtime.
+  runtime = {
+    key = "homelab-podman-runtime";
     imports = [ inputs.quadlet-nix.nixosModules.quadlet ];
 
     virtualisation = {
@@ -21,21 +19,27 @@
       quadlet.enable = true;
     };
   };
+in
+{
+  flake-file.inputs.quadlet-nix.url = "github:SEIAROTg/quadlet-nix";
 
   # Host-side capability for an account that is allowed to build and activate
   # its standalone profile. This grants ordinary daemon access, never trust.
-  den.aspects.virtualization.podman-user =
-    { user, ... }:
-    {
-      name = "podman-user/${user.userName}";
-      includes = [ den.aspects.virtualization.podman ];
-      nixos =
-        { pkgs, ... }:
-        {
-          users.users.${user.userName}.packages = [ pkgs.home-manager ];
-          nix.settings.allowed-users = [ user.userName ];
-        };
-    };
+  den.policies.podman-user =
+    { host, user, home ? null, ... }:
+    lib.optional (home == null && host ? class && host.class == "nixos") (
+      den.lib.policy.provide {
+        class = "nixos";
+        receiver = host;
+        module =
+          { pkgs, ... }:
+          {
+            imports = [ runtime ];
+            users.users.${user.userName}.packages = [ pkgs.home-manager ];
+            nix.settings.allowed-users = [ user.userName ];
+          };
+      }
+    );
 
   # Standalone-home capability. Keeping it separate from podman-user prevents
   # workload Quadlets from being spliced into a host rebuild through P-edges.
