@@ -35,7 +35,6 @@ from urllib.parse import urlencode, urlsplit
 
 import yaml
 
-ROOT = Path(__file__).resolve().parents[2]
 SCENARIOS = ("configuration", "authentication", "playback", "recovery")
 DOCKER_HUB_PULL = Lock()
 
@@ -755,8 +754,9 @@ def main():
     media_gid, = identities["radarr"][2]
     for app in ("sonarr", "sonarr-4k"):
         require(identities[app][2] == [media_gid], "shared media group declarations differ")
-    policy_source = json.loads((ROOT / "assets/media-policy/source.json").read_text())
-    required_formats = json.loads((ROOT / "assets/media-policy/required-formats.json").read_text())
+    policy_dir = Path(__file__).resolve().parents[3] / "assets/media-policy"
+    policy_source = json.loads((policy_dir / "source.json").read_text())
+    required_formats = json.loads((policy_dir / "required-formats.json").read_text())
     cache_root = one(configarr["env"], "name", "CUSTOM_REPO_ROOT")["value"]
     # Immutable parent of the compatible template pin; that commit changes only
     # a CI action, so both revisions retain the native legacy includes layout.

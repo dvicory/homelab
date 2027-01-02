@@ -62,7 +62,7 @@ in
       name: cluster:
       lib.optionalAttrs (system == "x86_64-linux") (
         let
-          root = ../../generated/manifests + "/${name}";
+          root = ../../../generated/manifests + "/${name}";
           enforcer = root + "/network-policy";
           guest =
             config.den.hosts.${cluster.hostSystem}.${cluster.hostName}.settings.virtualization.compute.instance;
@@ -83,7 +83,7 @@ in
           };
           # Stand-in pods with the committed workload pod labels, and the
           # committed media NetworkPolicies, as kubectl Lists.
-          fixture = import ./_network-runtime-inputs.nix {
+          fixture = import ../_network-runtime-inputs.nix {
             inherit
               lib
               pkgs

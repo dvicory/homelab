@@ -49,7 +49,7 @@ let
               builtins.getFlake reference;
         };
       }
-      ../den/aspects/kubernetes/services/jellyfin.nix
+      ../../den/aspects/kubernetes/services/jellyfin.nix
       {
         inherit config lib;
         inputs = inputs // {
@@ -199,9 +199,7 @@ let
     );
   # Administrator names: evaluate the real option declaration on its own, so
   # a rejection can only come from its type check.
-  administratorOption =
-    (import ../den/aspects/kubernetes/services/jellyfin.nix { inherit config inputs lib; })
-    .den.aspects.kubernetes.services.jellyfin.settings.administrator;
+  administratorOption = config.den.aspects.kubernetes.services.jellyfin.settings.administrator;
   administratorAccepted =
     name:
     (builtins.tryEval
@@ -304,7 +302,7 @@ in
   perSystem =
     { pkgs, system, ... }:
     let
-      environment = ../../generated/manifests/prod-home;
+      environment = ../../../generated/manifests/prod-home;
       encodingVariants = pkgs.writeText "jellyfin-encoding-variants.json" (
         builtins.toJSON {
           hardware = jellarrConfigFor "hardware";

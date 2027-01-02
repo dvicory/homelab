@@ -66,7 +66,7 @@ in
           # Package the routed media workloads, not every application in the
           # cluster. The test independently requires its expected admin routes.
           mediaRoutes = lib.filterAttrs (_: route: route.namespace == "media") cluster.routes;
-          manifests = ../../generated/manifests + "/${clusterName}";
+          manifests = ../../../generated/manifests + "/${clusterName}";
           fixture = pkgs.writeText "media-native-fixture.json" (
             builtins.toJSON {
               manifests = "${source}/generated/manifests/${clusterName}";
@@ -102,14 +102,14 @@ in
             }
           );
           source = lib.fileset.toSource {
-            root = ../..;
+            root = ../../..;
             fileset = lib.fileset.unions (
               [
                 ./media-live-acceptance.py
                 ./media_request.py
                 ./media_catalog.py
-                ../../assets/media-policy/source.json
-                ../../assets/media-policy/required-formats.json
+                ../../../assets/media-policy/source.json
+                ../../../assets/media-policy/required-formats.json
                 (manifests + "/media-configuration")
                 (manifests + "/media-acquisition")
               ]
@@ -154,7 +154,7 @@ in
               pkgs.openssl
             ];
             text = ''
-              exec python ${source}/modules/tests/media-live-acceptance.py --fixture ${fixture} --seerr-baseline ${oldHomelab} "$@"
+              exec python ${source}/modules/tests/media/media-live-acceptance.py --fixture ${fixture} --seerr-baseline ${oldHomelab} "$@"
             '';
           };
         };

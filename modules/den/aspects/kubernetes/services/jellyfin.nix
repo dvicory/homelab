@@ -439,7 +439,7 @@ in
     # Validate the selected immutable release, independently of the current
     # producer. Its provisioner source and exact stock runtime stay coupled;
     # an unpublished producer update cannot change this selected runtime.
-    # modules/tests/jellyfin-contracts.nix proves selected-release drift fails.
+    # modules/tests/media/jellyfin-contracts.nix proves selected-release drift fails.
     assert lib.assertMsg (
       provisioner.passthru.provisioner.version == provisionerRelease.version
       && provisioner.passthru.provisioner.src.rev == provisionerRelease.sourceRev
