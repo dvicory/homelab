@@ -20,8 +20,8 @@
     { pkgs, system, ... }:
     let
       # Native rendering remains covered by prod-home-manifests-fresh.
-      rulesManifest = ../../generated/manifests/prod-home/monitoring/ConfigMap-vmalert-rules.yaml;
-      alertmanagerManifest = ../../generated/manifests/prod-home/monitoring/ConfigMap-alertmanager-config.yaml;
+      rulesManifest = ../../../generated/manifests/prod-home/monitoring/ConfigMap-vmalert-rules.yaml;
+      alertmanagerManifest = ../../../generated/manifests/prod-home/monitoring/ConfigMap-alertmanager-config.yaml;
       fixturePython = pkgs.python3.withPackages (ps: [ ps.pyyaml ]);
       fixtures =
         pkgs.runCommand "monitoring-heartbeat-fixtures"

@@ -39,7 +39,7 @@ in
   perSystem =
     { pkgs, ... }:
     let
-      rendered = ../../generated/manifests/prod-home;
+      rendered = ../../../generated/manifests/prod-home;
       python = pkgs.python3.withPackages (ps: [ ps.pyyaml ]);
       collector = pkgs.victoriametrics;
       contractInputs = pkgs.writeText "monitoring-contract-inputs.json" (

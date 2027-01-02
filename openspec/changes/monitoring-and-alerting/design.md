@@ -404,7 +404,7 @@ The check uses a 5-minute period and a 10-minute grace. If no ping arrives withi
   - one more Secret target, `monitoring/grafana-oidc:client-secret`;
   - and a Kanidm NetworkPolicy allow for Grafana's pods.
 - **Default: a Grafana case beside the Argo CD case.** Add a sibling of the Argo CD block for Grafana, with the same shape and its own assertion that the route exists and is served at `/`. This touches nothing Argo CD generates.
-- **Generalize only if it stays small.** A shared per-route helper, `{ callbackPaths, landingPath, scopes, secrets }`, is acceptable in this change only if two conditions hold. First, Argo CD's generated Kanidm client, Secret targets and NetworkPolicy must be byte-for-byte unchanged. Second, `modules/tests/identity-contracts.nix` must pass without any edit to its Argo CD assertions. If either fails, keep the sibling case and leave the generalization to the deferred cleanup ("Deferred follow-ups").
+- **Generalize only if it stays small.** A shared per-route helper, `{ callbackPaths, landingPath, scopes, secrets }`, is acceptable in this change only if two conditions hold. First, Argo CD's generated Kanidm client, Secret targets and NetworkPolicy must be byte-for-byte unchanged. Second, `modules/tests/identity/contracts.nix` must pass without any edit to its Argo CD assertions. If either fails, keep the sibling case and leave the generalization to the deferred cleanup ("Deferred follow-ups").
 - Either way, Kanidm lists Grafana once, although both the entrance and Grafana sign in through it. That satisfies the existing access-control requirement that each administrator application is offered once.
 - **Grafana settings.**
   - Sign-in: `auth.generic_oauth` with `client_id = grafana`, the client secret read from file, the Kanidm authorize, token and userinfo URLs on the canonical identity hostname, and `use_pkce = true`.
@@ -450,7 +450,7 @@ The check uses a 5-minute period and a 10-minute grace. If no ping arrives withi
 - **No CRDs** (Decision 2). No other Application can depend on a monitoring API type.
 - **Bootstrap and recovery are unaffected.**
   - `household-bootstrap` does not wait on root Application health (`pkgs/by-name/compute-runtime/internal/bootstrap/run.go`).
-  - The replacement test syncs only its fixture child Applications (`modules/tests/prod-home-replacement.py:597`).
+  - The replacement test syncs only its fixture child Applications (`modules/tests/compute/prod-home-replacement.py`).
   - A Degraded monitoring child makes the root Application show Degraded. That is visible, not gating.
 - **Retained path side effect.** Adding the retained path changes the `retained-directories` ConfigMap, so `retained-storage` reruns its Job once (PR #48). This is the same path every new retained application takes.
 - **Metrics storage does not gate anything.** Monitoring adds no device, mount or boot dependency. Only the VictoriaMetrics pod depends on its retained path, and that pod fails closed (Decision 12).

@@ -5,11 +5,11 @@
 { lib, ... }:
 let
   source = lib.fileset.toSource {
-    root = ../..;
+    root = ../../..;
     fileset = lib.fileset.unions [
-      ../../generated/manifests/prod-home
-      ../../docs/operations.md
-      ../../docs/operations
+      ../../../generated/manifests/prod-home
+      ../../../docs/operations.md
+      ../../../docs/operations
     ];
   };
 in

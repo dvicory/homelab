@@ -16,7 +16,7 @@ in
     { pkgs, system, ... }:
     let
       # Pass exactly the objects applied by this VM, in application order.
-      manifest = name: "${../../generated/manifests/prod-home/monitoring + "/${name}.yaml"}";
+      manifest = name: "${../../../generated/manifests/prod-home/monitoring + "/${name}.yaml"}";
       rendered = lib.escapeShellArgs (
         map manifest [
           "ServiceAccount-grafana"

@@ -78,7 +78,7 @@ let
   };
   container = name: pod name // { container = "jellyfin"; };
   # Exercise the queries Grafana actually runs, not copies of the rule names.
-  mediaPanels = (builtins.fromJSON (builtins.readFile ../../assets/monitoring/dashboards/media.json)).panels;
+  mediaPanels = (builtins.fromJSON (builtins.readFile ../../../assets/monitoring/dashboards/media.json)).panels;
   panelReading =
     time: title: ref: value:
     let
@@ -1756,8 +1756,8 @@ in
     { pkgs, system, ... }:
     let
       # Native rendering remains covered by prod-home-manifests-fresh.
-      rulesManifest = ../../generated/manifests/prod-home/monitoring/ConfigMap-vmalert-rules.yaml;
-      dashboardsManifest = ../../generated/manifests/prod-home/monitoring/ConfigMap-grafana-dashboards.yaml;
+      rulesManifest = ../../../generated/manifests/prod-home/monitoring/ConfigMap-vmalert-rules.yaml;
+      dashboardsManifest = ../../../generated/manifests/prod-home/monitoring/ConfigMap-grafana-dashboards.yaml;
       python = pkgs.python3.withPackages (ps: [ ps.pyyaml ]);
       data =
         objects: name:
@@ -1780,7 +1780,7 @@ in
             stage:
             let
               # Render the production aspect with each rollout's host expectations.
-              aspect = import ../den/aspects/kubernetes/services/monitoring/alerting.nix {
+              aspect = import ../../den/aspects/kubernetes/services/monitoring/alerting.nix {
                 inherit lib;
                 config = { };
                 inputs.self.nixosConfigurations.${hostName}.config.homelab.monitoring = hvn // {
