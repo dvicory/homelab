@@ -40,6 +40,16 @@ in
       type = types.strMatching "/.*";
       default = "/";
     };
+    publicationReady = mkOption {
+      type = types.bool;
+      default = true;
+      description = "Whether the backend is ready for publication, before shared authentication gates.";
+    };
+    probePath = mkOption {
+      type = types.nullOr (types.strMatching "/.*");
+      default = null;
+      description = "Health endpoint for a published app-managed route.";
+    };
     auth = mkOption {
       type = types.enum [
         "app-managed"

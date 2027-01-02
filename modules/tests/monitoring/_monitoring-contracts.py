@@ -53,7 +53,7 @@ containers = [c for spec in pod_specs for c in spec.get("initContainers", []) + 
 scrape_jobs = json.loads(data("victoriametrics-scrape")["scrape.json"])["scrape_configs"]
 job_names = {job["job_name"] for job in scrape_jobs}
 blackbox = next(job for job in scrape_jobs if job["job_name"] == "blackbox")
-probed_routes = [target["labels"]["route"] for target in blackbox["static_configs"]]
+probe_targets = [(target["labels"]["route"], target["targets"]) for target in blackbox["static_configs"]]
 rules = [rule for group in json.loads(data("vmalert-rules")["rules.json"])["groups"] for rule in group["rules"]]
 source_down_jobs = {rule["labels"]["job"] for rule in rules if rule.get("alert") == "TelemetrySourceDown"}
 vm_deployment = find(monitoring, "Deployment", "victoriametrics")["spec"]
@@ -130,7 +130,11 @@ checks.update({
             {"targets": [f"{name}.media.svc:9707"],
              "labels": {"app": exporter_app(deployment), "instance_name": name.removeprefix("exportarr-")}}
             for name, deployment in sorted(exporters.items())],
-    "endpoint probes do not match published HTTP routes": sorted(probed_routes) == sorted(published_routes),
+    "endpoint probes do not match published routes and their health paths":
+        sorted(probe_targets) == sorted(
+            (name, [inputs["probeOrigin"] + ("/" if routes[name]["auth"] == "admin-gateway" else routes[name]["probePath"])])
+            for name in published_routes
+        ),
     "a scrape job has no TelemetrySourceDown alert": job_names <= source_down_jobs,
     "a Watchdog core source is not scraped": {"kubelet", "cadvisor", "kube-state-metrics", "host-node"} <= job_names,
     "kubelet or cAdvisor bypasses direct authenticated, CA- and SAN-verified HTTPS":

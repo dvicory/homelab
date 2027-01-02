@@ -9,9 +9,9 @@
 }:
 let
   cluster = config.den.clusters.prod-home;
-  hvn = self.nixosConfigurations.hvn-hyp1.config;
+  hvn = self.nixosConfigurations.${cluster.hostName}.config;
   telemetry = hvn.homelab.monitoring;
-  compute = config.den.hosts.x86_64-linux.hvn-hyp1.settings.virtualization.compute;
+  compute = config.den.hosts.${cluster.hostSystem}.${cluster.hostName}.settings.virtualization.compute;
   bridgeAddress = builtins.head (
     lib.splitString "/"
       (lib.findFirst (
@@ -39,14 +39,15 @@ in
   perSystem =
     { pkgs, ... }:
     let
-      rendered = ../../../generated/manifests/prod-home;
+      rendered = ../../../generated/manifests + "/${cluster.name}";
       python = pkgs.python3.withPackages (ps: [ ps.pyyaml ]);
       collector = pkgs.victoriametrics;
       contractInputs = pkgs.writeText "monitoring-contract-inputs.json" (
         builtins.toJSON {
           inherit hostChecks;
           collectorVersion = collector.version;
-          routes = config.flake.clusterRoutes.prod-home.routes;
+          routes = config.flake.clusterRoutes.${cluster.name}.routes;
+          probeOrigin = "https://${compute.address}:${toString cluster.ingress.nodePort}";
           adminGroup = cluster.settings.kubernetes.services.identity.adminGroup;
           metricsPath = compute.retainedPaths.monitoring-metrics.guestPath;
           metricsOwner = {

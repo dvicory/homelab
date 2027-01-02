@@ -170,10 +170,7 @@ let
             name: route:
             route.exposure == "public"
             && (identityNormal || (route.auth != "admin-gateway" && name != "idm"))
-            && (name != "requests" || cluster.settings.kubernetes.services.seerr.phase == "ready")
-            && (
-              name != "home" || (identityNormal && cluster.settings.kubernetes.services.homarr.phase == "ready")
-            )
+            && route.publicationReady
           ) routeInventory;
           tlsConfig = cfg.tls;
           selectedTLS = if variant == 0 then tlsConfig.primary else tlsConfig.backup;

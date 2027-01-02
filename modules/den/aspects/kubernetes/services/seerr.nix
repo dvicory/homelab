@@ -41,6 +41,8 @@ in
     {
       routes.requests = lib.mapAttrs (_: lib.mkDefault) {
         inherit (endpoint) namespace service port;
+        publicationReady = cluster.settings.kubernetes.services.seerr.phase == "ready";
+        probePath = "/api/v1/status";
         backendPodSelector = {
           "app.kubernetes.io/controller" = "main";
           "app.kubernetes.io/instance" = endpoint.service;

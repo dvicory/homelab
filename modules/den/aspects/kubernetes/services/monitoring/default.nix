@@ -30,15 +30,6 @@ let
     digest = "sha256:ba4d76cc1259e3cd11333778b303a9ba3e0929c7d6331888596abb056b31e4af";
     pullPolicy = "IfNotPresent";
   };
-  # Native routes are probed on a health path; administrator routes at the
-  # root, where the entrance must answer with its redirect to sign-in. A
-  # native route missing here fails evaluation.
-  healthPaths = {
-    home = "/api/health/live";
-    idm = "/status";
-    jellyfin = "/health";
-    requests = "/api/v1/status";
-  };
   resources = cpuRequest: memoryRequest: cpuLimit: memoryLimit: {
     requests = {
       cpu = cpuRequest;
@@ -112,9 +103,7 @@ in
         nodeAddress = host.guestAddress;
         nodeSelector."kubernetes.io/hostname" = computeResources.instance;
 
-        # Derive visibility from the Gateway's effective HTTPRoutes, including
-        # its identity and Seerr publication boundaries, rather than probing
-        # intentionally unpublished entrances.
+        # Only probe entrances actually published by the Gateway.
         publishedRoutes = lib.getAttrs (map (route: route.metadata.name) (
           lib.filter (object: object.kind == "HTTPRoute") (
             config.applications.gateway.objects ++ (config.applications.identity-gateway.objects or [ ])
@@ -130,8 +119,10 @@ in
             path =
               if admin then
                 "/"
+              else if route.probePath != null then
+                route.probePath
               else
-                healthPaths.${name} or (throw "monitoring: native route ${name} has no endpoint probe health path");
+                throw "monitoring: native route ${name} has no endpoint probe health path";
           in
           {
             inherit hostname;

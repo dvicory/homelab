@@ -35,16 +35,10 @@
         request = "15s";
         backendRequest = "15s";
       };
-      publishedRoutes = lib.filterAttrs (
-        name: route:
-        route.auth != "admin-gateway"
-        && (name != "requests" || cluster.settings.kubernetes.services.seerr.phase == "ready")
-        && (
-          name != "home" || (identityNormal && cluster.settings.kubernetes.services.homarr.phase == "ready")
-        )
-      ) routes;
+      readyRoutes = lib.filterAttrs (_: route: route.publicationReady) routes;
+      publishedRoutes = lib.filterAttrs (_: route: route.auth != "admin-gateway") readyRoutes;
       adminPublishedRoutes =
-        if identityNormal then lib.filterAttrs (_: route: route.auth == "admin-gateway") routes else { };
+        if identityNormal then lib.filterAttrs (_: route: route.auth == "admin-gateway") readyRoutes else { };
       retained = {
         "argocd.argoproj.io/sync-options" = "Prune=false,Delete=false";
       };
