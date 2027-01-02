@@ -3,7 +3,6 @@
   linuxPkgs,
   lib,
   config,
-  inputs,
   self,
 }:
 let
@@ -13,12 +12,7 @@ let
   oidcClients =
     config.flake.nixidyEnvs.${pkgs.stdenv.hostPlatform.system}.prod-home.config.oidcClients;
   instance = "compute-1";
-  gateway =
-    (import ../../../den/aspects/kubernetes/services/gateway.nix { })
-    .den.aspects.kubernetes.services.gateway;
-  identity =
-    (import ../../../den/aspects/kubernetes/services/identity.nix { inherit config inputs lib; })
-    .den.aspects.kubernetes.services.identity;
+  inherit (config.den.aspects.kubernetes.services) gateway identity;
   fixtureCluster = cluster // {
     routes = lib.getAttrs [ "argocd" "grafana" "idm" ] cluster.routes // {
       # Keep the synthetic browser origin out of the real Argo controller's
@@ -367,9 +361,9 @@ in
       helper
       pkgs.coreutils
     ];
-    retained = ../../../../generated/manifests/prod-home/gateway-retained;
-    crds = ../../../../generated/manifests/prod-home/gateway-crds;
-    controller = ../../../../generated/manifests/prod-home/gateway-controller;
+    retained = ../../../../../generated/manifests/prod-home/gateway-retained;
+    crds = ../../../../../generated/manifests/prod-home/gateway-crds;
+    controller = ../../../../../generated/manifests/prod-home/gateway-controller;
     direct = toString (list "native-gateway-direct" (entranceObjects fixtureCluster));
     trusted = toString (list "native-gateway-trusted" (entranceObjects trustedCluster));
     identity = toString (list "native-gateway-identity" identityObjects);

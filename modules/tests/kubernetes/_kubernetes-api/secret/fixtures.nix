@@ -3,11 +3,10 @@
   linuxPkgs,
   lib,
   config,
-  inputs,
   self,
 }:
 let
-  configurations = import ../../_compute-configurations.nix {
+  configurations = import ../../../_compute-configurations.nix {
     inherit self lib;
     system = linuxPkgs.stdenv.hostPlatform.system;
     hostName = config.den.clusters.prod-home.hostName;

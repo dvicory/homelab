@@ -5,7 +5,7 @@
     lib.optionalAttrs (system == "x86_64-linux") (
       let
         selected = inputs.self.nixosConfigurations.compute-1.config.services.k3s;
-        previous = (import ./_security-baseline.nix { inherit system; }).k3s;
+        previous = (import ../_security-baseline.nix { inherit system; }).k3s;
         imageName = "k3s-upgrade-volume-probe";
         image = pkgs.dockerTools.buildLayeredImage {
           name = imageName;

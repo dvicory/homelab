@@ -13,11 +13,7 @@
       };
       compute =
         config.den.hosts.${cluster.hostSystem}.${cluster.hostName}.settings.virtualization.compute;
-      homarr =
-        (import ../den/aspects/kubernetes/services/homarr.nix { inherit lib; })
-        .den.aspects.kubernetes.services.homarr;
-      gateway =
-        (import ../den/aspects/kubernetes/services/gateway.nix { }).den.aspects.kubernetes.services.gateway;
+      inherit (config.den.aspects.kubernetes.services) homarr gateway;
       render =
         inventory:
         homarr.k8s-manifests {

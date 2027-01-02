@@ -13,7 +13,7 @@
       # Non-target frontends explicitly materialize them with a Linux builder;
       # amd64 emulation is reported and is not native ARM evidence.
       linuxPkgs = inputs.nixpkgs.legacyPackages.x86_64-linux;
-      configurations = import ./_compute-configurations.nix {
+      configurations = import ../_compute-configurations.nix {
         inherit self lib;
         system = linuxPkgs.stdenv.hostPlatform.system;
         hostName = config.den.clusters.prod-home.hostName;
@@ -57,7 +57,6 @@
           linuxPkgs
           lib
           config
-          inputs
           self
           ;
       };
@@ -133,7 +132,7 @@
             lib.concatMap (fixture: fixture.settings.registryImages or [ ]) members
           );
           registryManifestDirectories = [
-            ../../generated/manifests/prod-home/network-policy
+            ../../../generated/manifests/prod-home/network-policy
           ]
           ++ lib.concatMap (fixture: fixture.settings.registryManifestDirectories or [ ]) members;
           setup = lib.mapAttrs (_: fixture: fixture.setup) selected;
@@ -172,10 +171,10 @@
               serverVersion = expectedServerVersion;
               crd =
                 if selected ? gateway then
-                  ../../generated/manifests/prod-home/gateway-crds/CustomResourceDefinition-gateways-gateway-networking-k8s-io.yaml
+                  ../../../generated/manifests/prod-home/gateway-crds/CustomResourceDefinition-gateways-gateway-networking-k8s-io.yaml
                 else
                   null;
-              networkPolicy = ../../generated/manifests/prod-home/network-policy;
+              networkPolicy = ../../../generated/manifests/prod-home/network-policy;
               inherit family;
               scenarios = if family == null then ./_kubernetes-api else ./_kubernetes-api + "/${family}";
               requiredScenarios = [

@@ -3,7 +3,6 @@
   linuxPkgs,
   lib,
   config,
-  inputs,
   self,
 }:
 let
@@ -58,11 +57,11 @@ in
   settings = {
     bootstrap = self.packages.${pkgs.stdenv.hostPlatform.system}.household-bootstrap-manifests;
     manifests = lib.fileset.toSource {
-      root = ../../../../generated/manifests/prod-home;
+      root = ../../../../../generated/manifests/prod-home;
       fileset = lib.fileset.unions [
-        ../../../../generated/manifests/prod-home/apps
-        ../../../../generated/manifests/prod-home/retained-storage
-        ../../../../generated/manifests/prod-home/identity-retained
+        ../../../../../generated/manifests/prod-home/apps
+        ../../../../../generated/manifests/prod-home/retained-storage
+        ../../../../../generated/manifests/prod-home/identity-retained
       ];
     };
     crdReadiness = ./crd-established.yaml;

@@ -202,7 +202,7 @@
         pyyaml = pkgs.python3Packages.pyyaml.version;
         kubeconform = pkgs.kubeconform.version;
         schemaHelper = builtins.hashFile "sha256" ./_kubernetes-schema.py;
-        schemaRecipe = builtins.hashFile "sha256" ./kubernetes-schema.nix;
+        schemaRecipe = builtins.hashFile "sha256" ./schema.nix;
       };
       runner = pkgs.writeShellApplication {
         name = "check-prod-home-manifests-policy";
