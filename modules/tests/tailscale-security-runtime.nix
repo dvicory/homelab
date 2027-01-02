@@ -119,6 +119,7 @@
         };
       in
       {
+        hostedSharedInputs = [ selected ];
         checks.tailscale-security-runtime = test // {
           meta = test.meta // {
             hestia.group = "${system}-tailscale-runtime";

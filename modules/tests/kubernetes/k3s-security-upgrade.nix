@@ -178,6 +178,11 @@
           };
       in
       {
+        hostedSharedInputs = [
+          selected.package
+          # K3s copies the compiled bundle into its output; it is not a runtime reference.
+          selected.package.k3sBundle
+        ];
         checks.k3s-security-upgrade = test // {
           meta = test.meta // {
             hestia.group = "${system}-k3s-security-upgrade";

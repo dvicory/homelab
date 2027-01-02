@@ -312,6 +312,6 @@
       };
       packages.prod-home-manifests-policy-inputs = inputsPackage;
       packages.prod-home-manifests-policy-runner = runner;
-      packages.prod-home-manifests-policy-cli = kyverno;
+      hostedPublicPackages.prod-home-manifests-policy-cli = kyverno;
     };
 }
