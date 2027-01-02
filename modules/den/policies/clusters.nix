@@ -94,6 +94,16 @@ in
                       };
                     };
                   };
+                  options.networkPolicyEnforcer = lib.mkOption {
+                    readOnly = true;
+                    type = lib.types.submodule {
+                      options = {
+                        name = lib.mkOption { type = lib.types.nonEmptyStr; };
+                        namespace = lib.mkOption { type = lib.types.nonEmptyStr; };
+                        k3sManaged = lib.mkOption { type = lib.types.bool; };
+                      };
+                    };
+                  };
                   options.runtimeSecrets = den.aspects.virtualization.compute.settings.runtimeSecrets;
                 }
               ];
@@ -143,8 +153,7 @@ in
             marker = hostCompute.stateMarker;
           };
           storageCapabilities = hostCompute.storageCapabilities;
-          runtimeSecrets = resources.runtimeSecrets;
-          mediaPaths = resources.mediaPaths;
+          inherit (resources) mediaPaths networkPolicyEnforcer runtimeSecrets;
         };
       in
       assert lib.assertMsg (
@@ -152,6 +161,7 @@ in
           "accelerator"
           "instance"
           "mediaPaths"
+          "networkPolicyEnforcer"
           "retainedPaths"
           "runtimeSecrets"
           "stateRoot"

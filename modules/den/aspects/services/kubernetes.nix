@@ -1,14 +1,19 @@
-{ inputs, ... }:
+{
+  den,
+  inputs,
+  lib,
+  ...
+}:
 {
   den.aspects.services.kubernetes = {
     verification.x86_64-linux.k3s-security-upgrade = "vm";
 
-    firewall = [
-      {
+    firewall =
+      { host, ... }:
+      lib.optional (!(host.hasAspect den.aspects.services.cilium)) {
         # Authenticated kubelet metrics stay on Flannel's local pod bridge.
         networking.firewall.interfaces.cni0.allowedTCPPorts = [ 10250 ];
-      }
-    ];
+      };
 
     nixos =
       { config, pkgs, ... }:
@@ -42,9 +47,7 @@
               '';
             };
           };
-          # SQLite, Flannel, CoreDNS, and kube-proxy remain the supported
-          # single-node path. Only packaged components outside this slice are
-          # disabled.
+          # Keep CoreDNS and kube-proxy for both Flannel and Cilium.
           disable = [
             "local-storage"
             "servicelb"
@@ -55,8 +58,8 @@
             # The embedded network-policy controller rewrites the whole
             # iptables filter table as one netlink batch, which an
             # unprivileged guest cannot size; it fails above about 14 Pods.
-            # kube-network-policies (kubernetes.services.network-policy)
-            # enforces NetworkPolicy instead.
+            # Only one external enforcer: kube-network-policies on Flannel,
+            # or the Cilium agent on opt-in VMs.
             "--disable-network-policy"
           ];
           extraKubeletConfig = {

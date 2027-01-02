@@ -18,17 +18,37 @@
 # new Pod connections are dropped instead of admitted unchecked. A graceful
 # stop (DaemonSet deletion or update) removes its rules first, so connections
 # are admitted unchecked until the next instance is ready.
-{ ... }:
 {
-  den.aspects.kubernetes.services.network-policy.k8s-manifests =
-    { ... }:
+  config,
+  den,
+  lib,
+  ...
+}:
+{
+  den.aspects.kubernetes.services.network-policy.compute-resources =
+    { cluster, ... }:
     let
-      name = "kube-network-policies";
-      namespace = "kube-system";
+      compute = config.den.hosts.${cluster.hostSystem}.${cluster.hostName}.settings.virtualization.compute;
+      guest = config.den.lib.homelab.computeGuest compute.instance;
+      k3sManaged = guest.hasAspect den.aspects.services.cilium;
+    in
+    {
+      networkPolicyEnforcer = {
+        inherit k3sManaged;
+        name = if k3sManaged then "cilium" else "kube-network-policies";
+        namespace = "kube-system";
+      };
+    };
+
+  den.aspects.kubernetes.services.network-policy.k8s-manifests =
+    { computeResources, ... }:
+    let
+      inherit (computeResources.networkPolicyEnforcer) name namespace k3sManaged;
       labels."app.kubernetes.io/name" = name;
       metricsPort = 9080;
     in
-    {
+    # K3s owns the only enforcer on a fresh Cilium VM.
+    lib.optionalAttrs (!k3sManaged) {
       applications.network-policy = {
         inherit namespace;
         # Before every workload, including Argo's own: a later wave waits for
