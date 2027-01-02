@@ -4,11 +4,17 @@ let
   inherit (pkgs) lib;
   llvmPackages = pkgs.llvmPackages_21;
   baseTranslator = pkgs.spirv-llvm-translator.override { inherit (llvmPackages) llvm; };
-  mesaSource = pkgs.fetchFromGitLab {
-    domain = "gitlab.freedesktop.org";
-    owner = "mesa";
-    repo = "mesa";
-    rev = "4b0f64ceac6a86af38c1e69cd38cf29f84ba611d";
+  mesaRev = "4b0f64ceac6a86af38c1e69cd38cf29f84ba611d";
+  mesaSource = pkgs.fetchzip {
+    name = "source";
+    extension = "tar.gz";
+    # Both upstream endpoints can rate-limit the same runner. Require the
+    # independent mirror to produce the identical unpacked source tree.
+    urls = [
+      "https://gitlab.freedesktop.org/mesa/mesa/-/archive/${mesaRev}/mesa-${mesaRev}.tar.gz"
+      "https://gitlab.freedesktop.org/api/v4/projects/mesa%2Fmesa/repository/archive.tar.gz?sha=${mesaRev}"
+      "https://github.com/chaotic-cx/mesa-mirror/archive/${mesaRev}.tar.gz"
+    ];
     hash = "sha256-LkTzaDYiaSBH8gW4RzGSagF/LKFvplz89Kxqb1Ogltg=";
   };
   crateCache = pkgs.runCommand "nativectx-mesa-crate-cache" { } (
