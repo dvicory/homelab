@@ -1,6 +1,13 @@
 { config, lib, ... }:
 let
   layout = config.flake.homeNetwork;
+  inherit (config.flake.infrastructure.inventory)
+    locations
+    racks
+    equipment
+    bundles
+    ;
+  roomLabel = id: locations.${equipment.${id}.location}.label;
   inherit (layout) access;
   inherit (config.flake.homeNetworkChecks)
     layouts
@@ -22,7 +29,8 @@ let
               guests
               fenceGuests
               ;
-            inherit (config.den.lib.network.home) ups;
+            inherit (config.den.lib.network.home) ups bundleRuns;
+            apRooms = lib.genAttrs access.aps roomLabel;
           }
         ))
       ]
@@ -68,7 +76,7 @@ let
     device: ports:
     rows ports (
       port: p:
-      "| ${device}.${port} | ${p.physicalPeer} | ${p.peer} | ${display p.run} | ${display p.native} | ${display p.pvid} | ${
+      "| ${device}.${port} | ${display p.socket} | ${p.physicalPeer} | ${p.peer} | ${display p.run} | ${display p.native} | ${display p.pvid} | ${
         lib.concatMapStringsSep ", " toString p.tagged
       } |"
     )
@@ -101,16 +109,32 @@ let
 
     Across these networks, ${count "wired"} endpoint pairs have a declared cable path, ${count "conditional"} require an unresolved guest attachment and ${count "missing"} lack a path even with that assumption. These counts describe the home design before any simulated failure. They do not establish firewall access or live connectivity.
 
-    ## Office and garage
+    ## Physical locations
+
+    | Rack | Room | Height in units |
+    | --- | --- | --- |
+    ${rows racks (id: rack: "| ${id} | ${locations.${rack.location}.label} | ${display rack.units} |")}
+
+    Room assignments do not imply rack mounting. The structured drops plug directly into the APs. Closet patch labels and numbered switch assignments are unconfirmed.
+
+    | AP | Room | Drop | PoE source | Source room |
+    | --- | --- | --- | --- | --- |
+    ${lib.concatMapStringsSep "\n" (
+      id:
+      let
+        ap = equipment.${id};
+      in
+      "| ${id} | ${roomLabel id} | ${cables.${ap.poe}.run} | ${ap.poweredBy} | ${roomLabel ap.poweredBy} |"
+    ) access.aps}
+
+    The office-to-garage bundle contains ${lib.concatStringsSep ", " bundles.office-garage}. The AP drops are separate.
+
 
     ```mermaid
     flowchart LR
-        subgraph office[Office]
-    ${group "office"}
-        end
-        subgraph garage[Garage]
-    ${group "garage"}
-        end
+    ${lib.concatMapStringsSep "\n" (
+      room: "    subgraph ${room}[${locations.${room}.label}]\n${group room}\n    end"
+    ) (lib.unique (map (id: layout.devices.${id}.location) nodes))}
     ${edges}
     ```
 
@@ -145,8 +169,8 @@ let
     A dash means the model assigns no value. On a tagged-only trunk, drop untagged traffic.
     Keep the WAN and out-of-band networks isolated even where the plan has no numeric PVID.
 
-    | Port | Physical peer | Logical peer | Inter-room run | Untagged network | PVID | Tagged VLANs |
-    | --- | --- | --- | --- | --- | ---: | --- |
+    | Port | Socket | Physical peer | Logical peer | Inter-room run | Untagged network | PVID | Tagged VLANs |
+    | --- | --- | --- | --- | --- | --- | ---: | --- |
     ${switchPorts}
 
     [Wiring](../modules/den/infrastructure/cabling.nix) · [Devices](../modules/den/infrastructure/equipment.nix) · [Segments](../modules/den/network/segments.nix) · [Links and port profiles](../modules/den/network/links.nix)

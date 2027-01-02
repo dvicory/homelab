@@ -11,6 +11,36 @@ You can also copy `index.html` to a recovery laptop. It contains network address
 
 **Inside hosts** derives the hierarchy from two relationships. Placement puts a bridge or guest on its host. An interface belongs to the machine at the other end of its interface relationship, whichever way traffic flows. For example, `compute-1` owns `eth0` even though the NIC connects to `incus-compute`. Changing the bridge or patch cable leaves ownership alone.
 
+## Rooms, racks and cabling
+
+**Physical** groups equipment by location. A rack in a room does not imply that everything in the room is rack-mounted. Add `rack`, `unit` and `height` in rack units when known. Specifying a starting unit alone reserves just that unit. Rack capacity (`units`), device `serial`, per-port `transceivers` (model and optional serial) and cable `label`, `color` and `lengthCm` are optional. These fields appear in local exports, so omit sensitive identifiers if sharing them.
+
+The kitchen (`wifi`) and hallway (`wifi2`) drops plug directly into their APs. Keep each closet end at its logical switch alias until its physical termination is known. A direct edge can stand for a partially documented route. It does not certify the absence of intermediate connectors.
+
+For example, if a closet panel were confirmed, change the existing closet end of the kitchen cable and add a cord. These are example values only.
+
+```nix
+den.infrastructure = {
+  panels.patch = {
+    location = "office";
+    rack = "office";
+    ports = [ "07" ];
+  };
+  cables.wireless.a = "patch.rear.07";
+  patches.kitchen = {
+    a = "omada.ap";
+    b = "patch.front.07";
+    lengthCm = 50;
+  };
+};
+```
+
+The [resolver](plant.nix) follows each numbered pair of faces and its patch cord to the active port. Model a keystone as a one-port panel. Either or both ends can have passive connections. Leave the AP end alone for a direct plug. Each patch cord must participate in a complete path. Unused panel positions need no cable.
+
+Use `equipment.omada.sockets.ap` to record a verified faceplate number as a string. The catalog currently describes the [V2 copper ports](https://static.tp-link.com/upload/product-overview/2026/202605/20260519/SG3218XP-M2%28UN%29%202.0_datasheet.pdf#page=3). The two SFP+ cages are counted separately. An unknown mapping leaves the exported socket null. These records do not authorize switch writes.
+
+**Power** follows the supplier and the specific drop for each AP. The local supply assumption still covers the other equipment. The existing alternate garage feed is hypothetical. The five runs in the office-to-garage bundle share a failure scenario. Neither AP drop belongs to that bundle.
+
 ## Fleet and connectivity
 
 Use **Fleet** to group the same machines by site, environment or VPN. A location belongs to a site. A guest takes its site from its host. Den supplies each managed machine’s own environment. An empty environment means there is no matching managed host declaration. The ordered providers of a gateway express preference only.
@@ -55,7 +85,7 @@ nix eval --json "path:$PWD#infrastructure.fleet.sites.home.requirements" | jq
 nix eval --json "path:$PWD#infrastructure.inventory.hosts.hvn-hyp1" | jq
 nix eval --json "path:$PWD#infrastructure.switches.mikrotik.primary" | jq
 system=$(nix eval --impure --raw --expr builtins.currentSystem)
-nix build --no-link "path:$PWD#checks.$system.infrastructure-sites" "path:$PWD#checks.$system.infrastructure-export" "path:$PWD#checks.$system.home-network-graph"
+nix build --no-link "path:$PWD#checks.$system.infrastructure-plant" "path:$PWD#checks.$system.infrastructure-sites" "path:$PWD#checks.$system.infrastructure-export" "path:$PWD#checks.$system.home-network-graph"
 ```
 
 The full file is `infrastructure.json`. Each section also has its own JSON file with a version and the named section. The package uses store links. Dereference them when copying outside the store.

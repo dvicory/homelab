@@ -327,7 +327,7 @@
           throw (lib.concatStringsSep "\n" errors)
         else
           {
-            schemaVersion = 3;
+            schemaVersion = 4;
             inherit (network) hostPorts;
             inherit shared paired access;
             inherit (network) wanTransit;

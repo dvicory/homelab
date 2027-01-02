@@ -413,7 +413,7 @@
         </table>
         <div class="controls" id="results"></div>
         <article class="phase">
-          <b>Both Internet paths from office Wi-Fi are lost</b>
+          <b>Both Internet paths from home Wi-Fi are lost</b>
           <p class="note">
             Any single loss below cuts both paths. Router redundancy cannot cover these failures.
           </p>
@@ -499,7 +499,7 @@
           <tbody id="matrix"></tbody>
         </table>
         <div class="note">
-          ⚠ Both routers can reach the handoff without peer contact. Paths from office Wi-Fi assume safe
+          ⚠ Both routers can reach the handoff without peer contact. Paths from home Wi-Fi assume safe
           takeover. App path means wiring to the proposed service network. OOB counts endpoints reachable from
           the garage laptop. These are modeled paths, not measurements of uptime, DNS, leases or TCP
           continuity.
@@ -527,7 +527,7 @@
     </script>
     <script>
       const $ = (id) => document.getElementById(id),
-        { layouts, ports, ups, coverage, guests, fenceGuests } =
+        { layouts, ports, ups, coverage, guests, fenceGuests, bundleRuns, apRooms } =
           JSON.parse($("data").textContent);
       const esc = (s) =>
         String(s)
@@ -731,7 +731,7 @@
         vmDown: "Primary VM",
         hostDown: "Host OS",
         garageDark: "Garage UPS exhausted",
-        bundleCut: "All five runs",
+        bundleCut: "Office–garage bundle",
         syncPartition: "Sync VLAN only",
         lanBreak: "LAN uplink",
         primaryLink: "Fiber 1",
@@ -752,8 +752,8 @@
         frontier: "Frontier",
         mikrotik: "MikroTik",
         omada: "Omada",
-        wifi: "EAP787 · 1",
-        wifi2: "EAP787 · 2",
+        wifi: apRooms.wifi + " AP",
+        wifi2: apRooms.wifi2 + " AP",
         edge: "Router VM",
         t730: "HP T730",
         icx: "ICX 7250",
@@ -846,7 +846,7 @@
         };
         $("map").setAttribute("viewBox", recovery ? "0 0 692 285" : "0 0 692 344");
         let svg =
-          '<path d="M342 6V342" stroke="var(--line)" stroke-dasharray="4 5"/><text class="region" x="155" y="18">OFFICE</text><text class="region" x="535" y="18">GARAGE</text>';
+          '<path d="M342 6V342" stroke="var(--line)" stroke-dasharray="4 5"/><text class="region" x="155" y="18">OFFICE + AP DROPS</text><text class="region" x="535" y="18">GARAGE</text>';
         let schedule = "";
         for (const [k, l] of Object.entries(p.links)) {
           const lost = s.failedLinks.includes(k),
@@ -887,7 +887,7 @@
             "><title>" +
             esc(l.a + " ↔ " + l.b) +
             "</title></path>";
-          if (l.run) {
+          if (bundleRuns.includes(l.run)) {
             const y = {
               "primary-wan": 63,
               "primary-lan": p.shared ? 63 : 150,
@@ -975,7 +975,7 @@
                     "."
                   : "No modeled management target is reachable from the garage laptop.") +
                 (s.mikrotikPowered && s.offline.includes("omada") && key === "officeDark"
-                  ? " The alternate feed keeps the MikroTik powered, but both APs and the standby have lost local power."
+                  ? " The alternate feed keeps the MikroTik powered, but the APs lose PoE and the standby loses office power."
                   : "")
               : risk
                 ? "Both routers can still reach the handoff. Require proof the previous owner is fenced before granting the other router WAN ownership."

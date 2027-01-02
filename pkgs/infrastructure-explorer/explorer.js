@@ -4,7 +4,7 @@ const { nodes, cables, routes, virtual, power, ids } = graph;
 const { segments, wanTransit } = snapshot.network;
 const select = d3.select;
 const entries = Object.entries;
-const views = ["Inside hosts", "Fleet", "Wiring", "Power", "Segments"];
+const views = ["Inside hosts", "Fleet", "Physical", "Wiring", "Power", "Segments"];
 const roomIds = Object.keys(nodes).filter((id) => nodes[id].kind === "power");
 const isMgmt = (e) => e.native === "oob";
 const ports = (id) => cables.filter((e) => [e.a, e.b].includes(id.slice(5)));
@@ -16,6 +16,8 @@ const pretty = (s) =>
   ({
     ipv4: "IPv4",
     gbps: "Gb/s",
+    unit: "Rack unit",
+    height: "Height (U)",
     initrd: "Boot network",
     pci: "PCI model",
     ups: "UPS",
@@ -23,7 +25,7 @@ const pretty = (s) =>
   })[s] || s.replace(/([A-Z])/g, " $1").replace(/^./, (c) => c.toUpperCase());
 const name = (e) => e.run || e.label;
 const tone = (e) =>
-  e.kind === "unresolved" || e.cable ? "gold" : e.kind === "power" || isMgmt(e) ? "blue" : "green";
+  e.kind === "unresolved" || e.alternate ? "gold" : e.kind === "power" || isMgmt(e) ? "blue" : "green";
 const state = {
   view: views[0],
   group: "Site",
@@ -78,6 +80,14 @@ function details(id) {
         ...(e.kind === "cable"
           ? {
               run: e.run,
+              cableLabel: e.cableLabel,
+              color: e.color,
+              length: e.lengthCm && e.lengthCm + " cm",
+              path: e.path.length > 2 ? e.path.join(" → ") : null,
+              patches: e.cords.map((id) => {
+                const c = snapshot.inventory.patches[id];
+                return [id, c.label, c.color, c.lengthCm && c.lengthCm + " cm"].filter(Boolean).join(" · ");
+              }),
               profile: e.profile,
               untagged: e.native,
               tagged: e.tagged.map((v) => v + " · " + (v === "wan" ? wanTransit : segments[v].vlan)),
@@ -320,7 +330,7 @@ function draw() {
       .attr("d", d)
       .attr("stroke", "var(--" + color + ")")
       .attr("opacity", selected || e.from === focus || e.to === focus ? 1 : 0.56)
-      .attr("stroke-dasharray", lost || e.kind === "unresolved" || e.cable ? "5 5" : null)
+      .attr("stroke-dasharray", lost || e.kind === "unresolved" || e.alternate ? "5 5" : null)
       .style("stroke-width", selected ? 4 : null);
   }
   for (const [id, p] of points) {
@@ -361,8 +371,85 @@ function toggle(id) {
   else state.removed.add(id);
   render();
 }
-// Group the same machines by independent relationships. Never infer VPN
-// reachability or active gateway ownership from a membership list.
+function drawPhysical(panel, filters) {
+  const { equipment, locations, racks, panels, catalog } = snapshot.inventory;
+  const at = (items, key) => entries(items).filter(([, item]) => item.location === key);
+  const count = (items) => Object.keys(items).length;
+  filters.append("span").text(count(locations) + " locations · " + count(racks) + " racks");
+  const rooms = panel.append("div").attr("class", "rooms");
+  const placement = (d) => [d.rack && "Rack " + d.rack, d.unit && "U" + d.unit].filter(Boolean).join(" · ");
+  const roomKeys = Object.keys(locations).sort(
+    (a, b) =>
+      at(racks, b).length - at(racks, a).length || at(equipment, b).length - at(equipment, a).length,
+  );
+  for (const key of roomKeys) {
+    const room = rooms.append("section").attr("class", "machine").attr("data-location", key);
+    const place = locations[key];
+    room.append("div").attr("class", "kicker").text(snapshot.fleet.sites[place.site].label);
+    room.append("h2").text(place.label);
+    for (const [id, rack] of at(racks, key)) {
+      room.append("small").text("Rack " + id + " · " + (rack.units ? rack.units + "U" : "height unknown"));
+    }
+    const list = room.append("div").attr("class", "stack");
+    for (const [id, d] of at(equipment, key)) {
+      const line = button(list, "", () => pick("device:" + id)).attr("class", "component");
+      line.append("b").text(id);
+      line.append("small").text(placement(d) || (d.kind === "ap" ? d.label : d.model));
+      if (d.poe) {
+        const trace = snapshot.inventory.cables[d.poe];
+        const origin = locations[equipment[d.poweredBy].location].label;
+        const link = button(list, "", () => cable("cable:" + d.poe)).attr("class", "drop");
+        link.append("span").text("PoE from " + origin + " ↗");
+        link.append("code").text(trace.path.join(" → "));
+      }
+    }
+    for (const [id, d] of at(panels, key))
+      list.append("small").text([id, placement(d), d.ports.length + " ports"].filter(Boolean).join(" · "));
+  }
+  for (const [id, d] of entries(equipment)) {
+    const ports = catalog[d.model].ports;
+    if (!count(ports)) continue;
+    const box = panel.append("section").attr("class", "machine faceplate");
+    box
+      .append("div")
+      .attr("class", "kicker")
+      .text(locations[d.location].label + " · " + id);
+    box.append("strong").text(d.label);
+    if (catalog[d.model].sfpPlus)
+      box.append("small").text(" · " + catalog[d.model].sfpPlus + " SFP+ cages not numbered here");
+    const strip = box.append("div").attr("class", "sockets");
+    const readout = box.append("div").attr("class", "port-info").attr("aria-live", "polite");
+    const poe = { at: "PoE+", bt: "PoE++" };
+    for (const [number, spec] of entries(ports)) {
+      const alias = entries(d.sockets).find(([, n]) => n === number)?.[0];
+      const description = [
+        spec.medium.toUpperCase(),
+        spec.mbps / 1000 + " Gb/s",
+        poe[spec.poe],
+        alias || "Socket assignment unknown",
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      const socket = button(strip, number, () => {
+        active(strip.selectAll("button"), false);
+        active(socket, true);
+        readout.text("Port " + number + " · " + description);
+        if (alias) {
+          const wire = cables.find((l) => [l.a, l.b].includes(id + "." + alias));
+          button(readout, "Inspect cable →", () => cable(wire.id));
+        }
+      })
+        .attr("class", spec.poe || "")
+        .attr("title", description)
+        .attr("aria-label", "Port " + number + " · " + description);
+      active(socket, false);
+    }
+    readout.text("Select a socket for its capabilities. Numbered ports show hardware capacity only.");
+    const pending = Object.keys(snapshot.switches[id] || {}).filter((alias) => !d.sockets[alias]);
+    if (pending.length) box.append("small").text("Awaiting socket numbers · " + pending.join(", "));
+  }
+}
+// Placement, environment and VPN participation are independent.
 function drawFleet(panel, filters, fleet) {
   const { sites, machines, overlays } = fleet;
   filters.append("small").text("Group by");
@@ -490,12 +577,13 @@ function render() {
       button(nav, view, () => jump(null, view)),
       state.view === view,
     );
-  const fleetView = state.view === "Fleet";
+  const fleetView = ["Fleet", "Physical"].includes(state.view);
   const panel = empty("#fleet").property("hidden", !fleetView);
   select(".layout").property("hidden", fleetView);
   empty("#requirements");
   if (fleetView) {
     select("#find").property("value", "");
+    if (state.view === "Physical") return drawPhysical(panel, filters);
     return drawFleet(panel, filters, snapshot.fleet);
   }
   roots = [];
@@ -580,7 +668,9 @@ function render() {
       );
     for (const e of links.filter((e) => e.cable))
       active(
-        button(filters, "Alternate feed", () => toggle(e.cable)),
+        button(filters, e.alternate ? "Alternate feed" : nodes[e.to].facts.location + " drop", () =>
+          toggle(e.cable),
+        ),
         state.removed.has(e.cable),
       );
     button(filters, "Reset", () => {

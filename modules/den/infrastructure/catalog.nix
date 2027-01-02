@@ -1,5 +1,13 @@
 # One entry per hardware model. Keep unresolved variants explicit until identified.
-_: {
+{ lib, ... }:
+let
+  copper = lib.genAttrs (map toString (lib.range 1 16)) (number: {
+    medium = "rj45";
+    mbps = 2500;
+    poe = if lib.toInt number <= 4 then "bt" else "at";
+  });
+in
+{
   den.infrastructure.catalog = {
     frontier-ont = {
       label = "Frontier DHCP / SFP+ ONT";
@@ -13,9 +21,11 @@ _: {
       label = "Omada SG3218XP-M2 V2";
       kind = "switch";
       sfpPlus = 2;
-      poePlusPlus = 4;
+      # SG3218XP-M2 V2 copper faceplate. Uplink numbering is still unverified.
+      ports = copper;
+      poePlusPlus = lib.count (p: p.poe == "bt") (lib.attrValues copper);
       poeBudgetW = 240;
-      copperMbps = 2500;
+      copperMbps = copper."1".mbps;
     };
     eap787 = {
       label = "Omada EAP787";

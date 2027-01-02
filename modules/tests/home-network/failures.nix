@@ -35,6 +35,7 @@
     }:
     let
       unavailable = lostFeeds ++ lib.subtractLists network.ups utilityLoss;
+      severed = id: elem id broken || (bundle && elem links.${id}.run network.bundleRuns);
       alive =
         name:
         let
@@ -44,18 +45,11 @@
         && !(elem d.host down)
         && !(elem d.host stoppedHosts)
         && lib.any (
-          feed:
-          !(elem feed unavailable)
-          && !(
-            feed == "garage-poe"
-            && (bundle || elem "garage" unavailable || links.alternate-power.run != "copper")
-          )
-        ) d.feeds;
-      failedLinks = attrNames (
-        filterAttrs (
-          name: l: elem name broken || (bundle && l.run != null) || !(lib.all alive (nodes l))
-        ) links
-      );
+          input:
+          (!(input ? cable) || !(severed input.cable))
+          && (if input ? device then alive input.device else !(elem input.location unavailable))
+        ) d.supplies;
+      failedLinks = attrNames (filterAttrs (name: l: severed name || !(lib.all alive (nodes l))) links);
       path = graph.reachable failedLinks;
       apPaths = lib.genAttrs aps (ap: filter (r: path "home" ap r) routers);
       fromWifi = r: lib.any (ap: elem r apPaths.${ap}) aps;

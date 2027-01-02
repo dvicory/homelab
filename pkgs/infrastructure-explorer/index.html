@@ -202,7 +202,83 @@
         border: 1px solid color-mix(in srgb, var(--green) 38%, var(--line));
         background: color-mix(in srgb, var(--green) 4%, transparent);
       }
-      .machine + .machine {
+      .rooms {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 10px;
+      }
+      .rooms .stack {
+        margin-top: 10px;
+        gap: 5px;
+      }
+      .rooms .machine {
+        min-width: 0;
+      }
+      .rooms .component {
+        padding: 6px 10px;
+      }
+      .rooms .component small {
+        text-align: right;
+      }
+      .rooms .drop {
+        display: grid;
+        gap: 5px;
+        text-align: left;
+        color: var(--green);
+        font-size: 13px;
+        background: transparent;
+      }
+      .drop code {
+        font: 11px var(--mono);
+        color: var(--dim);
+        overflow-wrap: anywhere;
+      }
+      .faceplate {
+        margin-top: 12px;
+      }
+      .sockets {
+        display: grid;
+        grid-template-columns: repeat(16, minmax(0, 1fr));
+        gap: 4px;
+        margin: 14px 0;
+      }
+      .sockets button {
+        font: 12px var(--mono);
+        padding: 5px 0;
+        border-radius: 5px;
+      }
+      .sockets button::before {
+        content: "";
+        display: block;
+        width: 70%;
+        margin: 0 auto 5px;
+        height: 15px;
+        border: 1px solid var(--line);
+        border-top: 3px solid var(--dim);
+        background: repeating-linear-gradient(90deg, transparent 0 9%, var(--line) 9% 13%) center 26%/80%
+          25% no-repeat;
+      }
+      .sockets .bt::before {
+        border-top-color: var(--green);
+      }
+      .port-info {
+        margin-bottom: 5px;
+        font-size: 13px;
+      }
+      .port-info button {
+        margin-left: 8px;
+        padding: 2px;
+      }
+      @media (max-width: 640px) {
+        .rooms {
+          grid-template-columns: 1fr;
+        }
+        .sockets {
+          grid-template-columns: repeat(8, minmax(0, 1fr));
+        }
+      }
+      #fleet > .machine + .machine,
+      #machines > .machine + .machine {
         margin-top: 14px;
       }
       .component {

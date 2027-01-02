@@ -126,6 +126,19 @@ let
           && length allowed < length queries;
         reachability = assertAll "${layout} endpoint pairs" pairTests;
         singleFailures = assertAll "${layout} single failures" (builtins.mapAttrs verifyCut cuts);
+        poe = all (
+          ap:
+          let
+            supply = builtins.head devices.${ap}.supplies;
+            dropped = outcomes."link/${supply.cable}";
+            switchLost = outcomes."device/${supply.device}";
+          in
+          elem ap dropped.offline
+          && elem ap switchLost.offline
+          && !(elem ap compiled.plan.scenarios.bundleCut.offline)
+          && !(elem ap (scenario { lostFeeds = [ devices.${ap}.location ]; }).offline)
+          && all (other: other == ap || !(elem other dropped.offline)) compiled.plan.access.aps
+        ) compiled.plan.access.aps;
         apLoss = all (
           id:
           outcomes."device/${id}".officeInternetPaths == compiled.plan.scenarios.intact.officeInternetPaths

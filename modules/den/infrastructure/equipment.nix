@@ -1,6 +1,18 @@
 _: {
   den.infrastructure = {
+    racks = {
+      office.location = "office";
+      garage.location = "garage";
+    };
     locations = {
+      kitchen = {
+        label = "Kitchen";
+        site = "home";
+      };
+      hallway = {
+        label = "Hallway";
+        site = "home";
+      };
       office = {
         label = "Office closet";
         site = "home";
@@ -27,15 +39,15 @@ _: {
         model = "sg3218xp-m2-v2";
         location = "office";
       };
-      # The AP location denotes the serving closet. PoE follows the cable.
+      # The permanent drops plug into the APs. Closet terminations are unrecorded.
       wifi = {
         model = "eap787";
-        location = "office";
+        location = "kitchen";
         poe = "wireless";
       };
       wifi2 = {
         model = "eap787";
-        location = "office";
+        location = "hallway";
         poe = "wireless2";
       };
       t730 = {

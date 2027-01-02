@@ -74,8 +74,19 @@ let
         site = locations.${d.location}.site;
         environment = fleet.machines.${id}.environment or null;
         location = locations.${d.location}.label;
-        power =
-          if d.poweredBy != null then "PoE via ${d.poweredBy}" else lib.concatStringsSep " + " d.feeds;
+        power = lib.concatMapStringsSep " + " (
+          input:
+          if input ? device then
+            "PoE via ${input.device}"
+          else
+            input.location + lib.optionalString (input ? cable) " (optional PoE)"
+        ) d.supplies;
+        inherit (d)
+          rack
+          unit
+          height
+          serial
+          ;
       }
     )
   ) equipment;
@@ -122,10 +133,17 @@ let
         inherit instance;
       };
     }
-    // mapAttrs' (
-      id: l:
-      nameValuePair "power:${id}" (node "power" l.label "${source}/equipment.nix" { inherit (l) ups; })
-    ) locations
+    //
+      mapAttrs'
+        (
+          id: l:
+          nameValuePair "power:${id}" (node "power" l.label "${source}/equipment.nix" { inherit (l) ups; })
+        )
+        (
+          lib.filterAttrs (
+            id: _: lib.any (d: lib.any (s: s.location or null == id) d.supplies) (lib.attrValues equipment)
+          ) locations
+        )
     // mapAttrs' (
       id: r:
       nameValuePair "route:${id}" (
@@ -141,6 +159,13 @@ let
       // {
         inherit (c) a b run;
         inherit (c) profile native tagged;
+        inherit (cables.${id})
+          path
+          cords
+          color
+          lengthCm
+          ;
+        cableLabel = cables.${id}.label;
         site = locations.${equipment.${owner c.a}.location}.site;
       }
     )
@@ -190,16 +215,29 @@ let
   dependencies =
     concatMapAttrs (
       id: d:
-      {
-        "power:${id}" = relation "power" (
-          if d.poweredBy != null then asset d.poweredBy else "power:${d.location}"
-        ) (asset id) (if d.poweredBy != null then "PoE" else "Local");
-      }
-      // lib.optionalAttrs (d.alternateFeed != null) {
-        "alternate:${id}" = relation "power" "power:${d.alternateSource}" (asset id) "PoE option" // {
-          cable = d.alternateFeed;
-        };
-      }
+      lib.listToAttrs (
+        lib.imap0 (
+          i: input:
+          let
+            via = input ? device;
+            extra = i > 0;
+          in
+          nameValuePair (if extra then "alternate:${id}" else "power:${id}") (
+            relation "power" (if via then asset input.device else "power:${input.location}") (asset id) (
+              if via then
+                "PoE"
+              else if extra then
+                "PoE option"
+              else
+                "Local"
+            )
+            // lib.optionalAttrs (input ? cable) {
+              cable = "cable:${input.cable}";
+              alternate = extra;
+            }
+          )
+        ) d.supplies
+      )
     ) equipment
     // mapAttrs' (
       name: g:
@@ -242,7 +280,15 @@ let
   # Switch adapters need the cable endpoint even if the logical VLAN
   # terminates in a guest. Never give a writer permission to activate a peer.
   switches = lib.mapAttrs (
-    id: ports: lib.mapAttrs (nic: p: p // { physicalPeer = physicalPeers."${id}.${nic}"; }) ports
+    id: ports:
+    lib.mapAttrs (
+      nic: p:
+      p
+      // {
+        physicalPeer = physicalPeers."${id}.${nic}";
+        socket = equipment.${id}.sockets.${nic} or null;
+      }
+    ) ports
   ) network.switches;
   export = {
     inherit version;

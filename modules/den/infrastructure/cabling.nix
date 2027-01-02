@@ -1,6 +1,16 @@
 # Both ends are physical ports. Switch socket names are logical until verified.
 _: {
+  # Only these five runs share the office to garage route.
+  den.infrastructure.bundles.office-garage = [
+    "fiber1"
+    "fiber2"
+    "fiber3"
+    "fiber4"
+    "copper"
+  ];
   den.infrastructure.runs = {
+    kitchen-ap = "copper";
+    hallway-ap = "copper";
     fiber1 = "fiber";
     fiber2 = "fiber";
     fiber3 = "fiber";
@@ -43,11 +53,13 @@ _: {
     wireless = {
       a = "omada.ap";
       b = "wifi.uplink";
+      run = "kitchen-ap";
     };
 
     wireless2 = {
       a = "omada.ap2";
       b = "wifi2.uplink";
+      run = "hallway-ap";
     };
 
     # Out-of-band wiring. Fiber 3 stays spare.

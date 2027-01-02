@@ -9,21 +9,65 @@ let
   inherit (inputs.gen-schema.lib) mkInstanceRegistry;
   field = type: mkOption { inherit type; };
   id = types.strMatching "[a-z][a-z0-9-]*";
-  endpoint = types.strMatching "[a-z][a-z0-9-]*[.][a-z][a-z0-9-]*";
+  endpoint = types.strMatching "[a-z][a-z0-9-]*[.]((front|rear)[.])?[a-zA-Z0-9_-]+";
   optional =
     type:
     mkOption {
       type = types.nullOr type;
       default = null;
     };
+  mounting = {
+    location = field id;
+    rack = optional id;
+    unit = optional types.ints.positive;
+    height = optional types.ints.positive;
+  };
+  connection = {
+    a = field endpoint;
+    b = field endpoint;
+    color = optional types.str;
+    lengthCm = optional types.ints.positive;
+    label = optional types.str;
+  };
+  registry =
+    options:
+    mkOption {
+      type = types.attrsOf (types.submodule { inherit options; });
+      default = { };
+    };
 in
 {
   options.den.infrastructure = {
+    racks = registry {
+      location = field id;
+      units = optional types.ints.positive;
+    };
+    panels = registry (mounting // { ports = field (types.nonEmptyListOf types.str); });
+    patches = registry connection;
+    bundles = mkOption {
+      type = types.attrsOf (types.nonEmptyListOf id);
+      default = { };
+    };
     catalog = field (
       types.attrsOf (
         types.submodule {
           options = {
             label = field types.str;
+            ports = registry {
+              medium = field (
+                types.enum [
+                  "rj45"
+                  "sfp+"
+                ]
+              );
+              mbps = field types.ints.positive;
+              poe = optional (
+                types.enum [
+                  "at"
+                  "bt"
+                ]
+              );
+            };
             kind = field (
               types.enum [
                 "switch"
@@ -61,7 +105,7 @@ in
           options = {
             label = field types.str;
             site = field id;
-            ups = field types.bool;
+            ups = optional types.bool;
           };
         }
       ];
@@ -70,9 +114,17 @@ in
       isEntity = true;
       imports = [
         {
-          options = {
+          options = mounting // {
             model = field id;
-            location = field id;
+            serial = optional types.str;
+            sockets = mkOption {
+              type = types.attrsOf types.str;
+              default = { };
+            };
+            transceivers = registry {
+              model = field types.str;
+              serial = optional types.str;
+            };
             host = optional id;
             alternateFeed = optional id;
             poe = optional id;
@@ -84,9 +136,7 @@ in
       isEntity = true;
       imports = [
         {
-          options = {
-            a = field endpoint;
-            b = field endpoint;
+          options = connection // {
             run = optional id;
           };
         }

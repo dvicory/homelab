@@ -61,7 +61,7 @@ let
     lib.mapAttrs (
       id: d:
       {
-        inherit (d) location feeds;
+        inherit (d) location supplies;
         kind = if lib.elem id peers then "router" else d.kind;
         model = d.label;
         host = null;
@@ -73,7 +73,7 @@ let
     //
       lib.mapAttrs
         (id: m: {
-          inherit (equipment.${m.host}) location feeds;
+          inherit (equipment.${m.host}) location supplies;
           inherit (m) host;
           kind = if lib.elem id peers then "router" else "endpoint";
           model = "NixOS VM";
@@ -101,8 +101,11 @@ let
         ssids
         ;
       inherit (site) wanTransit;
+      bundleRuns = inventory.bundles.office-garage;
       terminals = lib.mapAttrs (_: builtins.attrNames) home.requirements;
-      ups = builtins.attrNames (lib.filterAttrs (_: l: l.site == "home" && l.ups) inventory.locations);
+      ups = builtins.attrNames (
+        lib.filterAttrs (_: l: l.site == "home" && l.ups == true) inventory.locations
+      );
       access = {
         inherit (access)
           sfpPlus

@@ -37,21 +37,40 @@ Switch socket labels and some models still need confirmation.
 
 Across these networks, 28 endpoint pairs have a declared cable path, 20 require an unresolved guest attachment and 0 lack a path even with that assumption. These counts describe the home design before any simulated failure. They do not establish firewall access or live connectivity.
 
-## Office and garage
+## Physical locations
+
+| Rack | Room | Height in units |
+| --- | --- | --- |
+| garage | Garage | — |
+| office | Office closet | — |
+
+Room assignments do not imply rack mounting. The structured drops plug directly into the APs. Closet patch labels and numbered switch assignments are unconfirmed.
+
+| AP | Room | Drop | PoE source | Source room |
+| --- | --- | --- | --- | --- |
+| wifi | Kitchen | kitchen-ap | omada | Office closet |
+| wifi2 | Hallway | hallway-ap | omada | Office closet |
+
+The office-to-garage bundle contains fiber1, fiber2, fiber3, fiber4, copper. The AP drops are separate.
+
 
 ```mermaid
 flowchart LR
-    subgraph office[Office]
+    subgraph office[Office closet]
       mikrotik["mikrotik"]
       t730["t730"]
       omada["omada"]
       frontier["frontier"]
-      wifi["wifi"]
-      wifi2["wifi2"]
     end
     subgraph garage[Garage]
       icx["icx"]
       hvn-hyp1["hvn-hyp1"]
+    end
+    subgraph kitchen[Kitchen]
+      wifi["wifi"]
+    end
+    subgraph hallway[Hallway]
+      wifi2["wifi2"]
     end
     mikrotik ---|backup-lan| t730
     omada ---|fiber2| icx
@@ -59,8 +78,8 @@ flowchart LR
     mikrotik ---|office-trunk| omada
     mikrotik ---|fiber1| hvn-hyp1
     icx ---|server| hvn-hyp1
-    omada ---|wireless| wifi
-    omada ---|wireless2| wifi2
+    omada ---|kitchen-ap| wifi
+    omada ---|hallway-ap| wifi2
 ```
 
 Each router has its own trunk to the MikroTik. The application
@@ -95,24 +114,24 @@ These are logical names. Verify the socket labels and management interfaces on e
 A dash means the model assigns no value. On a tagged-only trunk, drop untagged traffic.
 Keep the WAN and out-of-band networks isolated even where the plan has no numeric PVID.
 
-| Port | Physical peer | Logical peer | Inter-room run | Untagged network | PVID | Tagged VLANs |
-| --- | --- | --- | --- | --- | ---: | --- |
-| icx.mgmt | netgear.icx | netgear.icx | — | oob | — |  |
-| icx.office | omada.garage | omada.garage | fiber2 | — | — | 20, 40, 50, 10, 30, 60 |
-| icx.server | hvn-hyp1.eno1 | hvn-hyp1.eno1 | — | — | — | 10, 30, 60 |
-| mikrotik.backup | t730.quad1 | t730.quad1 | — | — | — | 20, 40, 50, 10, 30, 60, 90, 3900 |
-| mikrotik.ether1 | netgear.office | netgear.office | copper | oob | — |  |
-| mikrotik.lan | omada.primary | omada.primary | — | — | — | 20, 40, 50, 10, 30, 60 |
-| mikrotik.ont | frontier.ont | frontier.ont | — | wan | 3900 |  |
-| mikrotik.primary | hvn-hyp1.eno2 | edge.trunk | fiber1 | — | — | 20, 40, 50, 10, 30, 60, 90, 3900 |
-| netgear.backup | t730.onboard | t730.onboard | fiber4 | oob | — |  |
-| netgear.icx | icx.mgmt | icx.mgmt | — | oob | — |  |
-| netgear.office | mikrotik.ether1 | mikrotik.ether1 | copper | oob | — |  |
-| netgear.rescue | rescue.nic | rescue.nic | — | oob | — |  |
-| netgear.server | hvn-hyp1.idrac | hvn-hyp1.idrac | — | oob | — |  |
-| omada.ap | wifi.uplink | wifi.uplink | — | infra | 10 | 20, 40, 50 |
-| omada.ap2 | wifi2.uplink | wifi2.uplink | — | infra | 10 | 20, 40, 50 |
-| omada.garage | icx.office | icx.office | fiber2 | — | — | 20, 40, 50, 10, 30, 60 |
-| omada.primary | mikrotik.lan | mikrotik.lan | — | — | — | 20, 40, 50, 10, 30, 60 |
+| Port | Socket | Physical peer | Logical peer | Inter-room run | Untagged network | PVID | Tagged VLANs |
+| --- | --- | --- | --- | --- | --- | ---: | --- |
+| icx.mgmt | — | netgear.icx | netgear.icx | — | oob | — |  |
+| icx.office | — | omada.garage | omada.garage | fiber2 | — | — | 20, 40, 50, 10, 30, 60 |
+| icx.server | — | hvn-hyp1.eno1 | hvn-hyp1.eno1 | — | — | — | 10, 30, 60 |
+| mikrotik.backup | — | t730.quad1 | t730.quad1 | — | — | — | 20, 40, 50, 10, 30, 60, 90, 3900 |
+| mikrotik.ether1 | — | netgear.office | netgear.office | copper | oob | — |  |
+| mikrotik.lan | — | omada.primary | omada.primary | — | — | — | 20, 40, 50, 10, 30, 60 |
+| mikrotik.ont | — | frontier.ont | frontier.ont | — | wan | 3900 |  |
+| mikrotik.primary | — | hvn-hyp1.eno2 | edge.trunk | fiber1 | — | — | 20, 40, 50, 10, 30, 60, 90, 3900 |
+| netgear.backup | — | t730.onboard | t730.onboard | fiber4 | oob | — |  |
+| netgear.icx | — | icx.mgmt | icx.mgmt | — | oob | — |  |
+| netgear.office | — | mikrotik.ether1 | mikrotik.ether1 | copper | oob | — |  |
+| netgear.rescue | — | rescue.nic | rescue.nic | — | oob | — |  |
+| netgear.server | — | hvn-hyp1.idrac | hvn-hyp1.idrac | — | oob | — |  |
+| omada.ap | — | wifi.uplink | wifi.uplink | kitchen-ap | infra | 10 | 20, 40, 50 |
+| omada.ap2 | — | wifi2.uplink | wifi2.uplink | hallway-ap | infra | 10 | 20, 40, 50 |
+| omada.garage | — | icx.office | icx.office | fiber2 | — | — | 20, 40, 50, 10, 30, 60 |
+| omada.primary | — | mikrotik.lan | mikrotik.lan | — | — | — | 20, 40, 50, 10, 30, 60 |
 
 [Wiring](../modules/den/infrastructure/cabling.nix) · [Devices](../modules/den/infrastructure/equipment.nix) · [Segments](../modules/den/network/segments.nix) · [Links and port profiles](../modules/den/network/links.nix)

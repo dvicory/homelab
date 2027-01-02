@@ -138,7 +138,7 @@ for (const route of g.routes) {
 }
 // Losing just one input must leave a dual-fed asset powered. Losing its
 // other input or the alternate cable as well must remove it.
-const alternate = g.power.filter((e) => e.cable);
+const alternate = g.power.filter((e) => e.alternate);
 assert.ok(alternate.length);
 for (const alt of alternate) {
   const local = g.power.find((e) => e.to === alt.to && e.from !== alt.from);
@@ -146,7 +146,13 @@ for (const alt of alternate) {
   for (const cut of [alt.from, alt.cable]) assert.ok(g.without([local.from, cut]).has(alt.to));
 }
 for (const [name, d] of Object.entries(inventory.equipment).filter(([, d]) => d.kind === "ap")) {
-  assert.ok(g.without(["device:" + d.poweredBy]).has("device:" + name));
+  const id = "device:" + name;
+  const source = inventory.equipment[d.poweredBy];
+  assert.ok(g.without(["device:" + d.poweredBy]).has(id));
+  assert.ok(g.without(["power:" + source.location]).has(id));
+  assert.ok(g.without(["cable:" + d.poe]).has(id));
+  if (source.location !== d.location) assert.ok(!g.without(["power:" + d.location]).has(id));
+  assert.ok(!inventory.bundles["office-garage"].includes(inventory.cables[d.poe].run));
 }
 assert.deepEqual(compareSnapshots(data, data), []);
 const previous = structuredClone(data);
