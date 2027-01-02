@@ -18,9 +18,17 @@
 
 - [x] 4.1 Rewrite the runbook's post-reboot check for the new enforcer and kube-proxy, and add the kube-router cleanup from `_kube-router-cleanup.sh`, the same file the check runs; verify `files/docs/operations.md` passes.
 - [ ] 4.2 Move media-ingress-runtime and identity-provision-runtime from K3s's embedded controller to the committed enforcer; verify each still passes. The superseded Gateway-only wrapper is covered by required native Gateway scenarios using the committed enforcer, not a new start-up guarantee.
-- [ ] 4.3 Decide whether to close the start-up window in design.md ("Accept a start-up window"), for example with a node taint the enforcer removes or by seeding the enforcer before Argo; verify with a check that probes a policy-selected Pod from its first start.
+- [ ] 4.3 Measure the container startup window with a policy-selected Pod probing from first start. Do not infer enforcement from Argo ordering.
 - [ ] 4.4 Migrate hvn-hyp1 in the order of design.md (Migration Plan); verify the enforcer is ready, the cleanup leaves no kube-router rule and the post-reboot check is clean.
 
 ## 5. Monitoring
 
 - [ ] 5.1 In the monitoring change (#54), scrape the enforcer's metrics, alert when the DaemonSet is not ready, when `kube_network_policies_nfqueue_*_dropped` grows and when K3s's journal reports a failed iptables restore; verify each alert fires in a fixture.
+
+## 6. Opt-in VM networking
+
+- [x] 6.1 Stage the VM enforcer before Argo, exclude competing enforcers, and verify the default container manifests are unchanged.
+- [x] 6.2 On a fresh VM and after a cached reboot, check allowed and denied traffic from first workload start, including a workload already bound to the node.
+- [x] 6.3 Hold the agent down in a disposable VM. Check established denials, new sandbox creation, delayed revocation and eventual traffic denial after recovery.
+- [x] 6.4 Verify that an unavailable or missing agent alerts, that a healthy agent clears the alert, and that operators know to check pending revocations with traffic.
+- [ ] 6.5 Verify capacity and rehearse replacement and rollback before authorizing any live switch.

@@ -1,14 +1,14 @@
 ## Purpose
 
-Keeps declared NetworkPolicies in force for every running Pod in the application-compute cluster, refuses rather than admits connections when enforcement fails, and makes any failure to enforce visible instead of silent.
+Protect selected workloads from undeclared callers and make failures and pending access changes visible.
 
 ## ADDED Requirements
 
 ### Requirement: Declared NetworkPolicies apply to every running Pod
 
-Once the policy enforcer is ready, the application-compute cluster SHALL apply each declared NetworkPolicy to every running Pod the policy selects, including Pods that started after a guest restart, a host reboot or a guest replacement and received new addresses. A Pod's first connection after the enforcer is ready SHALL already be decided by policy. Enforcement SHALL NOT depend on restarting Pods after the cluster starts.
+The application-compute cluster SHALL enforce declared NetworkPolicies for selected Pods, including after guest restart, host reboot or guest replacement. Enforcement SHALL NOT depend on restarting application Pods after the cluster starts.
 
-Each time the guest starts there is a window, from the first Pod start until the enforcer is ready, in which declared NetworkPolicies are not enforced. On a restarted guest the window lasts until the enforcer's own Pod is ready. On a new guest it also covers the delivery controller's bootstrap, whose seeded Pods start before the controller delivers the enforcer. The window SHALL end without operator action, and the post-reboot check SHALL show when it has ended.
+On a VM with integrated enforcement, an ordinary workload SHALL NOT receive unrestricted network access while waiting for enforcement. In the unprivileged container, a startup window is permitted until the enforcer is ready. That window SHALL end without operator action and the post-reboot check SHALL report readiness.
 
 #### Scenario: The guest restarts and every Pod gets a new address
 
@@ -20,23 +20,42 @@ Each time the guest starts there is a window, from the first Pod start until the
 - **WHEN** a Pod starts in a running cluster and immediately opens a connection
 - **THEN** that first connection is admitted or refused according to the declared policies, without any other Pod being restarted
 
-#### Scenario: The guest starts
+#### Scenario: A VM starts before application delivery is available
 
-- **WHEN** the guest boots, restarts or is newly created and its Pods start before the enforcer is ready
-- **THEN** declared NetworkPolicies are not enforced until the enforcer is ready, after which they apply to every running Pod without operator action
+- **WHEN** a new or restarted VM has not established enforcement
+- **THEN** ordinary workloads cannot use an unprotected network, including workloads already assigned to the node
 
-### Requirement: Enforcement fails closed when the enforcer fails
+#### Scenario: The container restarts
 
-When the policy enforcer has failed while its enforcement is in place, new connections that policy would decide SHALL be refused, not admitted unchecked, until the enforcer recovers. The enforcer SHALL recover without operator action.
+- **WHEN** the container starts its workloads before the enforcer
+- **THEN** the startup window ends without operator intervention and selected workloads are protected at their current addresses
 
-#### Scenario: The enforcer crashes
+### Requirement: An agent crash preserves existing denials
 
-- **WHEN** the enforcer process is killed
-- **THEN** new connections to and from policy-selected Pods, including a declared caller's, are refused until the enforcer is running again, a Pod that is not a declared caller is never admitted, and declared callers connect again once it is back
+After enforcement is established, losing the agent SHALL NOT allow a previously denied connection. The agent SHALL recover without operator action. The container SHALL refuse all new policy-controlled connections during a crash. A VM with integrated enforcement MAY continue to apply the last enforced permissions to existing endpoints. It SHALL NOT give a new endpoint unrestricted access.
+
+#### Scenario: The container enforcer crashes with rules installed
+
+- **WHEN** the enforcer is killed
+- **THEN** neither a declared caller nor an outsider can open a new connection until recovery
+
+#### Scenario: The VM agent crashes
+
+- **WHEN** the agent is unavailable and an existing outsider retries while another workload requests a network
+- **THEN** the outsider remains denied and the new workload waits for protection or starts protected
+
+### Requirement: Revocation is complete only after enforcement
+
+Access removed during an outage SHALL be treated as pending until a fresh connection from the former caller is denied while the target remains reachable by an authorized caller. Neither acceptance of a policy update nor agent readiness alone SHALL count as evidence.
+
+#### Scenario: An operator revokes access during an outage
+
+- **WHEN** the agent recovers but an old permission is still effective
+- **THEN** the operator cannot declare the revocation complete until the traffic check confirms both denial and continued service
 
 ### Requirement: The enforcer does not depend on what it enforces
 
-The policy enforcer SHALL start, and restart after a failure, without any connection that passes its own enforcement and without the delivery controller, so a failed enforcer cannot prevent its own recovery. The delivery controller SHALL deliver it, and wait for it to be ready, before every workload it delivers; only the delivery controller's own seeded Pods may start before it.
+The enforcer SHALL start and recover without traffic passing through its own enforcement. A VM with integrated enforcement SHALL establish networking before seeding application delivery. In the container, the delivery controller SHALL wait for the enforcer before delivering ordinary workloads; its own seed may start first.
 
 #### Scenario: The enforcer restarts while it is failing closed
 
@@ -45,7 +64,12 @@ The policy enforcer SHALL start, and restart after a failure, without any connec
 
 ### Requirement: A failure to enforce NetworkPolicy is visible
 
-The enforcer's health SHALL be reported to the delivery controller and to the operator's post-reboot check, and it SHALL expose its verdicts for monitoring. Acceptance testing on the production guest envelope SHALL fail when a declared boundary is not enforced. The platform SHALL NOT treat a cluster whose enforcer is failing as healthy merely because older rules remain in place.
+Operators SHALL receive an alert when the expected enforcer is absent or unavailable. The post-reboot check SHALL distinguish an unavailable agent from a working one. A running agent alone SHALL NOT establish that traffic obeys policy. Acceptance testing SHALL fail if an undeclared caller reaches a protected workload.
+
+#### Scenario: The VM agent stops reporting
+
+- **WHEN** the agent is unavailable or its expected workload disappears while monitoring is operating
+- **THEN** the operator receives a warning that changes may not have taken effect even if applications remain reachable
 
 #### Scenario: Enforcement is absent in acceptance testing
 
