@@ -13,10 +13,107 @@ let
     edge configuration while Seerr remains in the `initial` phase.
 
   '';
-  computeInstance =
-    config.den.hosts.${cluster.hostSystem}.${cluster.hostName}.settings.virtualization.compute.instance;
-  retainedPaths =
-    config.den.hosts.${cluster.hostSystem}.${cluster.hostName}.settings.virtualization.compute.retainedPaths;
+  compute = config.den.hosts.${cluster.hostSystem}.${cluster.hostName}.settings.virtualization.compute;
+  computeInstance = compute.instance;
+  inherit (compute) retainedPaths;
+  enforcer = config.flake.clusterResources.prod-home.networkPolicyEnforcer;
+  execGuest = "incus --project ${compute.project} exec ${computeInstance} --";
+  kubectl = "k3s kubectl -n ${enforcer.namespace}";
+  firewallCheck = lib.removeSuffix "\n" ''
+    ${execGuest} \
+      journalctl -u k3s -b --no-pager -o cat |
+      grep -E 'Failed to execute iptables-restore|Failed to run iptables-restore|nftables sync failed|Message too long'
+  '';
+  verifyNetwork =
+    if enforcer.k3sManaged then
+      ''
+        After a guest restart, replacement or `NetworkPolicyEnforcerUnavailable`
+        alert, check on the host as root:
+
+        ```sh
+        ${execGuest} \
+          ${kubectl} rollout status ds/${enforcer.name} --timeout=2m
+        ${execGuest} \
+          ${kubectl} wait --for='jsonpath={.status.numberReady}=1' ds/${enforcer.name} --timeout=2m
+        ${execGuest} \
+          ${kubectl} exec ds/${enforcer.name} -c cilium-agent -- cilium-dbg status --brief
+        ${execGuest} \
+          k3s kubectl -n argocd wait --for=condition=Ready pod/argocd-application-controller-0 --timeout=3m
+        ${execGuest} \
+          k3s kubectl -n argocd get applications apps identity \
+          -o custom-columns=NAME:.metadata.name,REVISION:.status.sync.revision,SYNC:.status.sync.status,HEALTH:.status.health.status
+        ${execGuest} \
+          k3s kubectl -n identity get networkpolicy kanidm-private
+        ${execGuest} \
+          k3s kubectl -n identity get endpointslices -l kubernetes.io/service-name=kanidm \
+          -o jsonpath='{range .items[*].endpoints[*]}{.addresses}{" ready="}{.conditions.ready}{"\n"}{end}'
+        ${firewallCheck}
+        ```
+
+        Require one ready agent, a successful status check and an empty
+        journal search. A match means a firewall update failed, even if the
+        agent itself is healthy. Confirm both Argo applications are Synced
+        and Healthy at the intended Git revision and the policy exists.
+        Cilium cannot enforce a policy Argo has not delivered. After a
+        restart, Argo can still show the previous boot's Healthy status
+        before its controller or the backend has an IP. Check for a ready
+        Kanidm endpoint before interpreting any connection failure.
+
+        While the agent is down, new Pods can wait for networking and
+        existing Pods can still use their previous permissions. If the agent
+        is healthy but the alert persists, check kube-state-metrics.
+
+        Before reopening ingress, verify ordinary management access and
+        test fresh connections to the same listening Service. For example,
+        the household Gateway must reach `kanidm.identity.svc:443`, but
+        an unrelated media Pod must not. Match the refused flow to a policy
+        drop; a DNS error or unreachable backend is not proof. If you revoked
+        access, also test the former caller. A successful rollout does not
+        prove the revocation took effect. Keep the affected workload isolated
+        until both the allowed and denied checks pass.
+      ''
+    else
+      ''
+        `${enforcer.namespace}/${enforcer.name}` enforces NetworkPolicy.
+        After a reboot, guest replacement or `NetworkPolicyEnforcerUnavailable`
+        alert, check on the host as root:
+
+        ```sh
+        ${execGuest} \
+          ${kubectl} rollout status daemonset/${enforcer.name} --timeout=2m
+        ${firewallCheck}
+        ```
+
+        The first command must report the DaemonSet rolled out. The second
+        must print nothing; a line means kube-proxy (in either its iptables or
+        its nftables mode) or another component failed to update the guest's
+        firewall. If the agent is ready but the alert persists, check kube-state-metrics.
+
+        A Ready enforcer reports metrics, not packet enforcement. Verify
+        both an allowed and a denied connection before opening ingress.
+        On startup or a DaemonSet update, traffic may pass before rules are
+        installed. A crash with rules still installed blocks **all** new Pod
+        connections until the enforcer returns.
+
+        To investigate a refusal, temporarily enable verdict logging:
+        set `--log-verdicts` to `all` in
+        `kubernetes.services.network-policy`; Argo reverts edits made only in
+        the cluster.
+
+        ### Remove kube-router's leftover rules
+
+        When K3s stops running its embedded controller, its iptables rules and
+        ipsets stay behind (k3s-io/k3s#7244) and keep applying stale
+        decisions to whatever Pod now holds an old address. From the
+        repository checkout on the host, as root:
+
+        ```sh
+        ${execGuest} \
+          sh -s < modules/den/aspects/kubernetes/_kube-router-cleanup.sh
+        ```
+
+        It must end with `kube-router rules left: 0`. It is safe to repeat.
+      '';
   runtimeSecrets = config.flake.clusterResources.prod-home.runtimeSecrets;
   routeRows = lib.mapAttrsToList (
     name: route:
@@ -178,7 +275,7 @@ in
         Incus UI/API (TCP 8443) requires Tailscale and permission under the
         tailnet policy. Before changing firewall rules, verify a second SSH
         session from the management LAN. If Tailscale or sign-in fails, SSH
-        to the host over that LAN and run `incus --project compute list`.
+        to the host over that LAN and run `incus --project ${compute.project} list`.
 
         Tailscale no longer opens every host service. For a missing listener,
         check the service's interface rule in `den.quirks.firewall` and the
@@ -339,47 +436,7 @@ in
 
         ### NetworkPolicy enforcement after a reboot
 
-        kube-network-policies (`kube-system/kube-network-policies`) enforces
-        NetworkPolicy; K3s's embedded controller is disabled. After every host
-        reboot, guest restart or guest replacement, check on the host, as root:
-
-        ```sh
-        incus --project compute exec ${computeInstance} -- \
-          k3s kubectl -n kube-system rollout status daemonset/kube-network-policies --timeout=2m
-        incus --project compute exec ${computeInstance} -- \
-          journalctl -u k3s -b --no-pager -o cat |
-          grep -E 'Failed to execute iptables-restore|Failed to run iptables-restore|nftables sync failed|Message too long'
-        ```
-
-        The first command must report the DaemonSet rolled out. The second
-        must print nothing; a line means kube-proxy (in either its iptables or
-        its nftables mode) or another component failed to update the guest's
-        firewall.
-
-        A Ready enforcer reports metrics, not packet enforcement. Verify
-        both an allowed and a denied connection before opening ingress.
-        On startup or a DaemonSet update, traffic may pass before rules are
-        installed. A crash with rules still installed blocks **all** new Pod
-        connections until the enforcer returns.
-
-        To investigate a refusal, temporarily enable verdict logging:
-        set `--log-verdicts` to `all` in
-        `kubernetes.services.network-policy`; Argo reverts edits made only in
-        the cluster.
-
-        ### Remove kube-router's leftover rules
-
-        When K3s stops running its embedded controller, its iptables rules and
-        ipsets stay behind (k3s-io/k3s#7244) and keep applying stale
-        decisions to whatever Pod now holds an old address. From the
-        repository checkout on the host, as root:
-
-        ```sh
-        incus --project compute exec ${computeInstance} -- \
-          sh -s < modules/den/aspects/kubernetes/_kube-router-cleanup.sh
-        ```
-
-        It must end with `kube-router rules left: 0`. It is safe to repeat.
+        ${lib.removeSuffix "\n" verifyNetwork}
 
         ## Failure and retry
 

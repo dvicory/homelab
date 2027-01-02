@@ -320,9 +320,9 @@ Also verify service routes, TLS, and native login.
 
 ### NetworkPolicy enforcement after a reboot
 
-kube-network-policies (`kube-system/kube-network-policies`) enforces
-NetworkPolicy; K3s's embedded controller is disabled. After every host
-reboot, guest restart or guest replacement, check on the host, as root:
+`kube-system/kube-network-policies` enforces NetworkPolicy.
+After a reboot, guest replacement or `NetworkPolicyEnforcerUnavailable`
+alert, check on the host as root:
 
 ```sh
 incus --project compute exec compute-1 -- \
@@ -335,7 +335,7 @@ incus --project compute exec compute-1 -- \
 The first command must report the DaemonSet rolled out. The second
 must print nothing; a line means kube-proxy (in either its iptables or
 its nftables mode) or another component failed to update the guest's
-firewall.
+firewall. If the agent is ready but the alert persists, check kube-state-metrics.
 
 A Ready enforcer reports metrics, not packet enforcement. Verify
 both an allowed and a denied connection before opening ingress.

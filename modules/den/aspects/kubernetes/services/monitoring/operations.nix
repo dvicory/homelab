@@ -9,6 +9,7 @@ let
   cluster = config.den.clusters.prod-home;
   host = config.den.hosts.${cluster.hostSystem}.${cluster.hostName};
   compute = host.settings.virtualization.compute;
+  enforcer = config.flake.clusterResources.prod-home.networkPolicyEnforcer;
   telemetry = host.settings.services.host-telemetry;
   monitoring = self.nixosConfigurations.${cluster.hostName}.config.homelab.monitoring;
   route = config.flake.clusterRoutes.prod-home.routes.grafana;
@@ -485,16 +486,22 @@ in
         Match the affected `instance` when stopping just one. Do not silence
         the heartbeat or application warnings.
 
-        A graceful stop or update of `kube-network-policies` removes enforcement.
-        During that gap, peers could read raw exporter data and exporter traffic
-        could leave its designated API. Hold `apps`, then `network-policy` and
-        `media-acquisition`. Verify the holds and wait for active syncs to finish.
-        Scale exporters to zero and confirm their Pods have terminated before
-        stopping the enforcer. After maintenance, verify [allowed and denied
-        connections](../operations.md#networkpolicy-enforcement-after-a-reboot)
-        before restarting exporters. Check fresh readings, remove the silence
-        and restore child automation before `apps`.
-
+        ${if enforcer.k3sManaged then ''
+          K3s starts `${enforcer.name}` independently of Argo. If the agent
+          stops, existing permissions can persist. Verify [allowed and denied
+          connections](../operations.md#networkpolicy-enforcement-after-a-reboot)
+          before treating a revocation as complete.
+        '' else ''
+          A graceful stop or update of `${enforcer.name}` removes enforcement.
+          During that gap, peers could read raw exporter data and exporter traffic
+          could leave its designated API. Hold `apps`, then `network-policy` and
+          `media-acquisition`. Verify the holds and wait for active syncs to finish.
+          Scale exporters to zero and confirm their Pods have terminated before
+          stopping the enforcer. After maintenance, verify [allowed and denied
+          connections](../operations.md#networkpolicy-enforcement-after-a-reboot)
+          before restarting exporters. Check fresh readings, remove the silence
+          and restore child automation before `apps`.
+        ''}
         ## Coverage limits
 
         Endpoint probes start inside the guest. They cannot prove the host's DNAT,
