@@ -671,7 +671,7 @@ Pair with mesa-media-native.patch, not an arbitrary version 3 client.
     list_addtail(&fence->node, &timeline->pending_fences);
 --- /dev/null
 +++ b/src/drm/i915/i915_v3_protocol_test.c
-@@ -0,0 +1,517 @@
+@@ -0,0 +1,527 @@
 +/* SPDX-License-Identifier: MIT
 + * CPU-only production dispatch/state checks. Pipes simulate the ioctl boundary;
 + * they are NOT sync-files and this test makes no physical GPU completion claim.
@@ -697,6 +697,7 @@ Pair with mesa-media-native.patch, not an arbitrary version 3 client.
 +static uint32_t expected_relocs;
 +static atomic_uint retired;
 +static uint64_t retired_ids[256];
++static uint32_t retired_rings[ARRAY_SIZE(retired_ids)];
 +static mtx_t retire_mutex;
 +static cnd_t retire_cond;
 +static bool pause_next_poll, poll_paused, release_poll;
@@ -798,6 +799,7 @@ Pair with mesa-media-native.patch, not an arbitrary version 3 client.
 +   unsigned n = atomic_load(&retired);
 +   CHECK(n < ARRAY_SIZE(retired_ids));
 +   retired_ids[n] = id;
++   retired_rings[n] = ring;
 +   atomic_store(&retired, n + 1);
 +   cnd_signal(&retire_cond);
 +   mtx_unlock(&retire_mutex);
@@ -1046,14 +1048,21 @@ Pair with mesa-media-native.patch, not an arbitrary version 3 client.
 +      CHECK(ictx->base.base.submit_fence(&ictx->base.base, 0, i, 40 + i) == 0);
 +   }
 +   wait_retired(before + 63);
++   bool seen[I915_V3_RING_COUNT] = {0};
++   for (unsigned n = before; n < before + 63; n++) {
++      uint32_t ring = retired_rings[n];
++      CHECK(ring > 0 && ring < I915_V3_RING_COUNT);
++      CHECK(retired_ids[n] == 40 + ring && !seen[ring]);
++      seen[ring] = true;
++   }
 +   unsigned calls = exec_calls;
 +   struct i915_ccmd_gem_execbuffer2_v3_req *req = packet(&p, 1, 9, I915_EXEC_BSD);
 +   CHECK(send_packet(ictx, req) == EBUSY); /* No occupied slot can be stolen. */
 +   CHECK(ictx->rings[1].context_id == 1 && exec_calls == calls);
 +   CHECK(ictx->base.base.submit_fence(&ictx->base.base, 0, 1, 104) == 0);
 +   wait_retired(before + 64);
-+   req = packet(&p, 2, 1, I915_EXEC_RENDER);
-+   CHECK(send_packet(ictx, req) == EBUSY); /* Tuple already owned by slot 1. */
++   req = packet(&p, 2, 2, I915_EXEC_BSD);
++   CHECK(send_packet(ictx, req) == EBUSY); /* Same context, different selector. */
 +   CHECK(ictx->base.base.submit_fence(&ictx->base.base, 0, 2, 105) == 0);
 +   wait_retired(before + 65);
 +   req = packet(&p, 64, 9, I915_EXEC_BSD);
@@ -1084,7 +1093,6 @@ Pair with mesa-media-native.patch, not an arbitrary version 3 client.
 +   struct packet p, old;
 +   int pipefd[2];
 +   CHECK(pipe(pipefd) == 0);
-+   CHECK(write(pipefd[1], "x", 1) == 1);
 +   output_read = pipefd[0];
 +   unsigned before = atomic_load(&retired);
 +   for (unsigned version = 1; version <= 2; version++) {
@@ -1103,6 +1111,8 @@ Pair with mesa-media-native.patch, not an arbitrary version 3 client.
 +      uint32_t ring = version == 1 ? 2 : 10;
 +      CHECK(legacy->base.base.submit_fence(&legacy->base.base, 0, ring, 110 + version) == 0);
 +   }
++   CHECK(atomic_load(&retired) == before);
++   CHECK(write(pipefd[1], "x", 1) == 1);
 +   wait_retired(before + 2);
 +   struct i915_ccmd_gem_execbuffer2_v3_req *req =
 +      packet(&p, 1, 9, I915_EXEC_BSD);

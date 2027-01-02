@@ -3,16 +3,15 @@ Local patch against: https://gitlab.freedesktop.org/virgl/virglrenderer/-/commit
 
 --- a/src/drm/i915/i915_ccmd.c
 +++ b/src/drm/i915/i915_ccmd.c
-@@ -54,6 +54,8 @@
- 
+@@ -55,16 +55,25 @@
     if (!rsp)
        return -ENOMEM;
-+
-+   /* Semantic ioctl errors need a response so the sequence is acknowledged. */
  
++   /* Semantic ioctl errors need a response so the sequence is acknowledged. */
++
     /* Allow-list of supported ioctls: */
     unsigned iocnr = _IOC_NR(req->cmd) - DRM_COMMAND_BASE;
-@@ -61,10 +63,17 @@
+    switch (req->cmd) {
     case DRM_IOCTL_I915_REG_READ:
     case DRM_IOCTL_I915_GEM_GET_APERTURE:
        break;
@@ -93,8 +92,8 @@ Local patch against: https://gitlab.freedesktop.org/virgl/virglrenderer/-/commit
 +   if (req->flags == I915_MMAP_OFFSET_FIXED)
        return 0;
 -   }
-+
  
++
     int map_info = VIRGL_RENDERER_MAP_CACHE_CACHED;
  
     switch (req->flags) {
@@ -119,7 +118,7 @@ Local patch against: https://gitlab.freedesktop.org/virgl/virglrenderer/-/commit
     obj->mmap_configured = true;
 --- a/src/drm/i915/i915_v3_protocol_test.c
 +++ b/src/drm/i915/i915_v3_protocol_test.c
-@@ -213,6 +213,25 @@
+@@ -215,6 +215,26 @@
  static void check_rejections(void)
  {
     struct i915_context *ictx = make_context();
@@ -132,6 +131,7 @@ Local patch against: https://gitlab.freedesktop.org/virgl/virglrenderer/-/commit
 +   ioctl_req->hdr = I915_CCMD(IOCTL_SIMPLE, sizeof(storage));
 +   ioctl_req->hdr.seqno = ictx->base.shmem->seqno + 1;
 +   ioctl_req->cmd = DRM_IOW(DRM_COMMAND_BASE + DRM_I915_GEM_SW_FINISH, uint64_t);
++   ((struct drm_i915_gem_sw_finish *)(void *)ioctl_req->payload)->handle = 77;
 +   struct i915_ccmd_ioctl_simple_rsp *rsp = (void *)ictx->base.rsp_mem;
 +   rsp->hdr.len = sizeof(*rsp);
 +   rsp->ret = -999;

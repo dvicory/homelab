@@ -776,7 +776,7 @@ not Xe VM bindings or execution queues.
              }
 --- /dev/null
 +++ b/media_driver/linux/ult/media_native_error_check.cpp
-@@ -0,0 +1,180 @@
+@@ -0,0 +1,186 @@
 +/* SPDX-License-Identifier: MIT
 + * CPU-only negative-path check. Compile the exact selected MOS implementation;
 + * Boundary aliases inject errors, never successful GPU work or completion.
@@ -795,32 +795,34 @@ not Xe VM bindings or execution queues.
 +static struct mos_bufmgr_gem *active_manager;
 +static int injected_error = EIO;
 +static unsigned creates, creates_ext, waits, domains;
-+
-+
++static unsigned expected_pat;
 +
 +extern "C" int media_check_ioctl(int fd, unsigned long command, void *arg)
 +{
 +    CHECK(fd == -1);
 +    switch (command) {
 +    case DRM_IOCTL_I915_GEM_CREATE: ++creates; break;
-+    case DRM_IOCTL_I915_GEM_CREATE_EXT:
++    case DRM_IOCTL_I915_GEM_CREATE_EXT: {
 +        ++creates_ext;
-+        if (!active_manager->native_has_pat) {
-+            const auto *create = static_cast<const drm_i915_gem_create_ext *>(arg);
-+            auto *ext = reinterpret_cast<const i915_user_extension *>(create->extensions);
-+            while (ext) {
-+                if (ext->name == I915_GEM_CREATE_EXT_SET_PAT) {
-+                    errno = ENODEV; // The actual DG2 kernel rejects this extension.
-+                    return -1;
-+                }
-+                ext = reinterpret_cast<const i915_user_extension *>(ext->next_extension);
-+            }
++        const auto *create = static_cast<const drm_i915_gem_create_ext *>(arg);
++        auto *ext = reinterpret_cast<const i915_user_extension *>(create->extensions);
++        if (active_manager->has_lmem) {
++            CHECK(ext && ext->name == I915_GEM_CREATE_EXT_MEMORY_REGIONS);
++            ext = reinterpret_cast<const i915_user_extension *>(ext->next_extension);
++        }
++        if (active_manager->native_has_pat) {
++            CHECK(ext && ext->name == I915_GEM_CREATE_EXT_SET_PAT);
++            CHECK(reinterpret_cast<const drm_i915_gem_create_ext_set_pat *>(ext)->pat_index == expected_pat);
++            CHECK(!ext->next_extension);
++        } else {
++            CHECK(!ext); // DG2 rejects SET_PAT.
 +        }
 +        break;
++    }
 +    case DRM_IOCTL_I915_GEM_WAIT: ++waits; break;
 +    case DRM_IOCTL_I915_GEM_SET_DOMAIN: ++domains; break;
 +    case DRM_IOCTL_I915_GEM_MADVISE:
-+        if (active_manager->native)
++        if (!injected_error)
 +            return 0; // Mesa leaves the caller's retained field untouched.
 +        break;
 +    default: CHECK(false);
@@ -852,7 +854,7 @@ not Xe VM bindings or execution queues.
 +
 +    // A physical-driver failure may disable its static PAT support heuristic.
 +    manager.native = false;
-+    request.ext.pat_index = 0;
++    request.ext.pat_index = expected_pat = 0;
 +    reset_calls();
 +    CHECK(mos_gem_bo_alloc_internal(&manager.bufmgr, &request) == nullptr);
 +    CHECK(creates_ext == 1 && creates == 1);
@@ -861,11 +863,15 @@ not Xe VM bindings or execution queues.
 +    // without PAT, including after the physical-driver heuristic changed.
 +    manager.native = true;
 +    for (unsigned pat : { 0u, 1u }) {
-+        request.ext.pat_index = pat;
-+        reset_calls();
-+        CHECK(mos_gem_bo_alloc_internal(&manager.bufmgr, &request) == nullptr);
-+        CHECK(errno == injected_error && request.ext.pat_index == pat);
-+        CHECK(creates_ext == 1 && creates == 0);
++        for (bool local : { false, true }) {
++            manager.has_lmem = local;
++            request.ext.mem_type = local ? MOS_MEMPOOL_VIDEOMEMORY : 0;
++            request.ext.pat_index = expected_pat = pat;
++            reset_calls();
++            CHECK(mos_gem_bo_alloc_internal(&manager.bufmgr, &request) == nullptr);
++            CHECK(errno == injected_error && request.ext.pat_index == pat);
++            CHECK(creates_ext == 1 && creates == 0);
++        }
 +    }
 +    // DG2 still uses region extensions, but never its unsupported PAT UAPI.
 +    manager.native_has_pat = false;
@@ -931,17 +937,17 @@ not Xe VM bindings or execution queues.
 +    object.gem_handle = 1;
 +    object.reusable = true;
 +    manager.native = true;
++    injected_error = 0;
 +    const int states[] = { I915_MADV_DONTNEED, I915_MADV_WILLNEED };
 +    for (int state : states)
 +        CHECK(mos_gem_bo_madvise_internal(&manager, &object, state) == 1);
 +    object.reusable = false;
 +    CHECK(mos_gem_bo_madvise_internal(&manager, &object, I915_MADV_WILLNEED) == 0);
 +    object.reusable = true;
-+    manager.native = false;
 +    injected_error = EIO;
++    errno = 0;
 +    CHECK(mos_gem_bo_madvise_internal(&manager, &object, I915_MADV_WILLNEED) == 0);
 +    CHECK(errno == EIO);
-+    manager.native = true;
 +}
 +
 +int main()
