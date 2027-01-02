@@ -80,19 +80,399 @@ diff -r before/opencl/source/command_queue/command_queue.cpp reviewed/opencl/sou
      size_t mapPtrOffset = transferProperties.memObj->calculateOffsetForMapping(transferProperties.offset) + transferProperties.mipPtrOffset;
      if (transferProperties.memObj->peekClMemObjType() == CL_MEM_OBJECT_BUFFER) {
          mapPtrOffset += transferProperties.memObj->getOffset();
-diff -r before/opencl/source/command_queue/command_queue_staging.cpp reviewed/opencl/source/command_queue/command_queue_staging.cpp
---- before/opencl/source/command_queue/command_queue_staging.cpp	2026-09-14 02:28:44.000000000 -0700
-+++ reviewed/opencl/source/command_queue/command_queue_staging.cpp	2026-12-30 11:57:30.193368562 -0800
-@@ -208,7 +208,8 @@
+diff -ruN before/opencl/source/command_queue/command_queue_staging.cpp reviewed/opencl/source/command_queue/command_queue_staging.cpp
+--- before/opencl/source/command_queue/command_queue_staging.cpp
++++ reviewed/opencl/source/command_queue/command_queue_staging.cpp
+@@ -7,13 +7,19 @@
+ 
+ #include "shared/source/command_stream/command_stream_receiver.h"
+ #include "shared/source/device/device.h"
++#include "shared/source/execution_environment/root_device_environment.h"
++#include "shared/source/memory_manager/allocation_properties.h"
++#include "shared/source/memory_manager/memory_manager.h"
+ #include "shared/source/memory_manager/unified_memory_manager.h"
+ #include "shared/source/os_interface/os_context.h"
++#include "shared/source/os_interface/os_interface.h"
+ #include "shared/source/utilities/staging_buffer_manager.h"
+ 
+ #include "opencl/source/command_queue/command_queue.h"
+ #include "opencl/source/command_queue/csr_selection_args.h"
++#include "opencl/source/command_queue/host_readback.h"
+ #include "opencl/source/context/context.h"
++#include "opencl/source/event/async_events_handler.h"
+ #include "opencl/source/event/user_event.h"
+ #include "opencl/source/helpers/base_object.h"
+ #include "opencl/source/helpers/mipmap.h"
+@@ -24,6 +30,91 @@
+ 
+ namespace NEO {
+ 
++cl_int HostReadback::prepare(CommandQueue &queue, GraphicsAllocation *&mapAllocation, void *&dstPtr,
++                             cl_uint numEvents, const cl_event *waitList) {
++    auto &device = queue.getDevice();
++    const auto &os = device.getRootDeviceEnvironment().osInterface;
++    if (!os || os->supportsHostPtrImport()) {
++        return CL_SUCCESS;
++    }
++    for (cl_uint i = 0; i < numEvents; ++i) {
++        if (castToObjectOrAbort<Event>(waitList[i])->peekExecutionStatus() < CL_COMPLETE) {
++            return CL_EXEC_STATUS_ERROR_FOR_EVENTS_IN_WAIT_LIST;
++        }
++    }
++
++    auto &context = queue.getContext();
++    const auto root = device.getRootDeviceIndex();
++    size_t size;
++    if (__builtin_mul_overflow(width, height, &size) || __builtin_mul_overflow(size, depth, &size)) {
++        return CL_INVALID_VALUE;
++    }
++    AllocationProperties properties{root, size, AllocationType::internalHostMemory,
++                                    context.getDeviceBitfieldForAllocation(root)};
++    properties.alignment = MemoryConstants::pageSize;
++    allocation = context.getMemoryManager()->allocateGraphicsMemoryWithProperties(properties);
++    if (!allocation) {
++        return CL_OUT_OF_RESOURCES;
++    }
++    mapAllocation = allocation;
++    dstPtr = allocation->getUnderlyingBuffer();
++    return CL_SUCCESS;
++}
++
++cl_int HostReadback::finish(CommandQueue &queue, cl_int result, bool blocking, cl_event *event) {
++    auto &context = queue.getContext();
++    auto gpu = static_cast<Event *>(transfer);
++    if (result != CL_SUCCESS || blocking) {
++        if (result == CL_SUCCESS) {
++            if (gpu->peekExecutionStatus() < CL_COMPLETE) {
++                result = CL_EXEC_STATUS_ERROR_FOR_EVENTS_IN_WAIT_LIST;
++            } else {
++                copyFrom(allocation->getUnderlyingBuffer());
++            }
++        }
++        context.getMemoryManager()->checkGpuUsageAndDestroyGraphicsAllocations(allocation);
++        if (result == CL_SUCCESS && event) {
++            *event = transfer;
++        } else if (gpu) {
++            gpu->release();
++        }
++        return result;
++    }
++
++    // An event callback alone is too late: waiters could already see COMPLETE.
++    // Gate the public event and queue (including clFinish without an event)
++    // on the CPU copy, never on the private GPU transfer alone.
++    gate = new UserEvent(&context);
++    cl_event dependency = gate;
++    cl_event marker = nullptr;
++    result = queue.enqueueMarkerWithWaitList(1, &dependency, event ? &marker : nullptr);
++    if (result != CL_SUCCESS) {
++        dst = nullptr;
++        if (marker) {
++            static_cast<Event *>(marker)->release();
++        }
++    } else if (event) {
++        static_cast<Event *>(marker)->setCmdType(gpu->getCommandType());
++        *event = marker;
++    }
++
++    gpu->addCallback([](cl_event, cl_int status, void *data) {
++        std::unique_ptr<HostReadback> readback(static_cast<HostReadback *>(data));
++        if (status == CL_COMPLETE && readback->dst) {
++            readback->copyFrom(readback->allocation->getUnderlyingBuffer());
++        }
++        auto gate = readback->gate;
++        gate->getContext()->getMemoryManager()->checkGpuUsageAndDestroyGraphicsAllocations(readback->allocation);
++        gate->setStatus(status);
++        gate->release();
++    }, CL_COMPLETE, new HostReadback(*this));
++    if (!debugManager.flags.EnableAsyncEventsHandler.get() && gpu->peekHasCallbacks()) {
++        context.getAsyncEventsHandler().registerEvent(gpu);
++    }
++    gpu->release();
++    return result;
++}
++
+ cl_int CommandQueue::enqueueStagingBufferMemcpy(cl_bool blockingCopy, void *dstPtr, const void *srcPtr, size_t size, cl_event *event) {
+     auto isRead = context->getSVMAllocsManager()->getSVMAlloc(dstPtr) == nullptr;
+     CsrSelectionArgs csrSelectionArgs{CL_COMMAND_SVM_MEMCPY, &size};
+@@ -208,7 +299,16 @@
      if (!stagingBufferManager) {
          return false;
      }
 -    auto isValidForStaging = stagingBufferManager->isValidForStagingTransfer(this->getDevice(), ptr, size, hasDependencies);
++    // A previous command may still be waiting for a user event. Synchronous
++    // staging must not stall the thread that will signal it.
++    if (commandType == CL_COMMAND_READ_BUFFER && !isBlocking && !hasDependencies) {
++        const auto &os = getDevice().getRootDeviceEnvironment().osInterface;
++        if (os && !os->supportsHostPtrImport() && isQueueBlocked()) {
++            return false;
++        }
++    }
 +    const bool isRead = commandType == CL_COMMAND_READ_BUFFER || commandType == CL_COMMAND_READ_IMAGE;
 +    auto isValidForStaging = stagingBufferManager->isValidForStagingTransfer(this->getDevice(), ptr, size, hasDependencies, isRead);
      switch (memObj->peekClMemObjType()) {
      case CL_MEM_OBJECT_BUFFER:
          return isValidForStaging && !this->bufferCpuCopyAllowed(castToObject<Buffer>(memObj), commandType, isBlocking, size, const_cast<void *>(ptr), 0, nullptr);
+diff -ruN before/opencl/source/command_queue/enqueue_read_buffer.h reviewed/opencl/source/command_queue/enqueue_read_buffer.h
+--- before/opencl/source/command_queue/enqueue_read_buffer.h
++++ reviewed/opencl/source/command_queue/enqueue_read_buffer.h
+@@ -16,6 +16,7 @@
+ #include "opencl/source/command_queue/command_queue_hw.h"
+ #include "opencl/source/command_queue/csr_selection_args.h"
+ #include "opencl/source/command_queue/enqueue_common.h"
++#include "opencl/source/command_queue/host_readback.h"
+ #include "opencl/source/helpers/dispatch_info.h"
+ #include "opencl/source/mem_obj/buffer.h"
+ #include "opencl/source/memory_manager/mem_obj_surface.h"
+@@ -90,13 +91,20 @@
+     builtInMode.adjustToWideStatelessIfRequired(buffer->getSize());
+ 
+     void *dstPtr = ptr;
++    HostReadback readback{ptr, size};
++    if (!mapAllocation && size) {
++        auto result = readback.prepare(*this, mapAllocation, dstPtr, numEventsInWaitList, eventWaitList);
++        if (result != CL_SUCCESS) {
++            return result;
++        }
++    }
+ 
+     MemObjSurface bufferSurf(buffer);
+     HostPtrSurface hostPtrSurf(dstPtr, size);
+     GeneralSurface mapSurface;
+     Surface *surfaces[] = {&bufferSurf, nullptr};
+ 
+-    auto bcsSplit = this->isSplitEnqueueBlitNeeded(csrSelectionArgs.direction, size, csr);
++    auto bcsSplit = !readback.allocation && this->isSplitEnqueueBlitNeeded(csrSelectionArgs.direction, size, csr);
+ 
+     if (mapAllocation) {
+         surfaces[1] = &mapSurface;
+@@ -135,7 +143,8 @@
+         }
+     }
+ 
+-    return dispatchBcsOrGpgpuEnqueue<CL_COMMAND_READ_BUFFER>(dispatchInfo, surfaces, {BuiltIn::BaseKernel::copyBufferToBuffer, builtInMode}, numEventsInWaitList, eventWaitList, event, blockingRead, csr);
++    auto result = dispatchBcsOrGpgpuEnqueue<CL_COMMAND_READ_BUFFER>(dispatchInfo, surfaces, {BuiltIn::BaseKernel::copyBufferToBuffer, builtInMode}, numEventsInWaitList, eventWaitList, readback.allocation ? &readback.transfer : event, blockingRead, csr);
++    return readback.allocation ? readback.finish(*this, result, blockingRead, event) : result;
+ }
+ 
+ } // namespace NEO
+diff -ruN before/opencl/source/command_queue/enqueue_read_buffer_rect.h reviewed/opencl/source/command_queue/enqueue_read_buffer_rect.h
+--- before/opencl/source/command_queue/enqueue_read_buffer_rect.h
++++ reviewed/opencl/source/command_queue/enqueue_read_buffer_rect.h
+@@ -12,6 +12,7 @@
+ #include "opencl/source/built_ins/builtins_dispatch_builder.h"
+ #include "opencl/source/command_queue/command_queue_hw.h"
+ #include "opencl/source/command_queue/csr_selection_args.h"
++#include "opencl/source/command_queue/host_readback.h"
+ #include "opencl/source/helpers/dispatch_info.h"
+ #include "opencl/source/mem_obj/buffer.h"
+ #include "opencl/source/memory_manager/mem_obj_surface.h"
+@@ -55,12 +56,16 @@
+     InternalMemoryType memoryType = InternalMemoryType::notSpecified;
+     GraphicsAllocation *mapAllocation = nullptr;
+     bool isCpuCopyAllowed = false;
+-    getContext().tryGetExistingHostPtrAllocation(ptr, hostPtrSize, rootDeviceIndex, mapAllocation, memoryType, isCpuCopyAllowed);
++    auto lookup = getContext().tryGetExistingHostPtrAllocation(ptr, hostPtrSize, rootDeviceIndex, mapAllocation, memoryType, isCpuCopyAllowed);
++    if (lookup != CL_SUCCESS) {
++        return lookup;
++    }
+ 
+     auto builtInMode = this->defaultBuiltInMode;
+     builtInMode.adjustToWideStatelessIfRequired(buffer->getSize());
+ 
+     void *dstPtr = ptr;
++    HostReadback readback{ptr, region[0], region[1], region[2], hostRowPitch, hostSlicePitch};
+ 
+     MemObjSurface srcBufferSurf(buffer);
+     HostPtrSurface hostPtrSurf(dstPtr, hostPtrSize);
+@@ -70,6 +75,12 @@
+     auto bcsSplit = this->isSplitEnqueueBlitNeeded(csrSelectionArgs.direction, getTotalSizeFromRectRegion(region), csr);
+ 
+     if (region[0] != 0 && region[1] != 0 && region[2] != 0) {
++        if (!mapAllocation) {
++            auto result = readback.prepare(*this, mapAllocation, dstPtr, numEventsInWaitList, eventWaitList);
++            if (result != CL_SUCCESS) {
++                return result;
++            }
++        }
+         if (mapAllocation) {
+             surfaces[1] = &mapSurface;
+             mapSurface.setGraphicsAllocation(mapAllocation);
+@@ -100,11 +111,21 @@
+     dc.srcSlicePitch = bufferSlicePitch;
+     dc.dstRowPitch = hostRowPitch;
+     dc.dstSlicePitch = hostSlicePitch;
+-    dc.bcsSplit = bcsSplit;
++    if (readback.allocation) {
++        readback.applyOrigin(hostOrigin);
++        dc.transferAllocation = readback.allocation;
++        dc.dstOffset = {dstPtrOffset, 0, 0};
++        dc.dstRowPitch = region[0];
++        dc.dstSlicePitch = region[0] * region[1];
++    }
++    dc.bcsSplit = !readback.allocation && bcsSplit;
+     dc.direction = csrSelectionArgs.direction;
+ 
+     MultiDispatchInfo dispatchInfo(dc);
+-    const auto dispatchResult = dispatchBcsOrGpgpuEnqueue<CL_COMMAND_READ_BUFFER_RECT>(dispatchInfo, surfaces, {BuiltIn::BaseKernel::copyBufferRect, builtInMode}, numEventsInWaitList, eventWaitList, event, blockingRead, csr);
++    auto dispatchResult = dispatchBcsOrGpgpuEnqueue<CL_COMMAND_READ_BUFFER_RECT>(dispatchInfo, surfaces, {BuiltIn::BaseKernel::copyBufferRect, builtInMode}, numEventsInWaitList, eventWaitList, readback.allocation ? &readback.transfer : event, blockingRead, csr);
++    if (readback.allocation) {
++        dispatchResult = readback.finish(*this, dispatchResult, blockingRead, event);
++    }
+     if (dispatchResult != CL_SUCCESS) {
+         return dispatchResult;
+     }
+diff -ruN before/opencl/source/command_queue/host_readback.h reviewed/opencl/source/command_queue/host_readback.h
+--- before/opencl/source/command_queue/host_readback.h
++++ reviewed/opencl/source/command_queue/host_readback.h
+@@ -0,0 +1,44 @@
++/* SPDX-License-Identifier: MIT */
++#pragma once
++
++#include "CL/cl.h"
++
++#include <cstring>
++
++namespace NEO {
++class CommandQueue;
++class GraphicsAllocation;
++class UserEvent;
++
++// The GPU writes packed rows. The caller owns only the requested bytes, not
++// padding, and may reuse the origin and region arrays immediately on return.
++struct HostReadback {
++    void *dst;
++    size_t width;
++    size_t height = 1;
++    size_t depth = 1;
++    size_t rowPitch = 0;
++    size_t slicePitch = 0;
++    GraphicsAllocation *allocation = nullptr;
++    UserEvent *gate = nullptr;
++    cl_event transfer = nullptr;
++
++    void applyOrigin(const size_t *origin) {
++        dst = static_cast<unsigned char *>(dst) + origin[2] * slicePitch + origin[1] * rowPitch + origin[0];
++    }
++
++    void copyFrom(const void *packed) const {
++        auto src = static_cast<const unsigned char *>(packed);
++        for (size_t z = 0; z < depth; ++z) {
++            for (size_t y = 0; y < height; ++y) {
++                std::memcpy(static_cast<unsigned char *>(dst) + z * slicePitch + y * rowPitch, src, width);
++                src += width;
++            }
++        }
++    }
++
++    cl_int prepare(CommandQueue &queue, GraphicsAllocation *&mapAllocation, void *&dstPtr,
++                   cl_uint numEvents, const cl_event *waitList);
++    cl_int finish(CommandQueue &queue, cl_int result, bool blocking, cl_event *event);
++};
++} // namespace NEO
+diff -ruN before/opencl/source/event/event.cpp reviewed/opencl/source/event/event.cpp
+--- before/opencl/source/event/event.cpp
++++ reviewed/opencl/source/event/event.cpp
+@@ -495,8 +495,10 @@
+     if (debugManager.flags.TrackParentEvents.get()) {
+         childEvent.parentEvents.push_back(this);
+     }
+-    if (executionStatus == CL_COMPLETE) {
+-        unblockEventsBlockedByThis(CL_COMPLETE);
++    // A dependency can also fail between wait-list validation and registration.
++    const auto status = peekExecutionStatus();
++    if (isStatusCompleted(status)) {
++        unblockEventsBlockedByThis(status);
+     }
+ }
+ 
+diff -ruN before/opencl/test/unit_test/command_queue/enqueue_read_buffer_event_tests.cpp reviewed/opencl/test/unit_test/command_queue/enqueue_read_buffer_event_tests.cpp
+--- before/opencl/test/unit_test/command_queue/enqueue_read_buffer_event_tests.cpp
++++ reviewed/opencl/test/unit_test/command_queue/enqueue_read_buffer_event_tests.cpp
+@@ -8,9 +8,12 @@
+ #include "shared/source/command_stream/command_stream_receiver.h"
+ #include "shared/source/helpers/local_memory_access_modes.h"
+ #include "shared/test/common/helpers/debug_manager_state_restore.h"
++#include "shared/test/common/mocks/mock_driver_model.h"
+ 
+ #include "opencl/source/command_queue/command_queue.h"
++#include "opencl/source/command_queue/host_readback.h"
+ #include "opencl/source/event/event.h"
++#include "opencl/source/event/user_event.h"
+ #include "opencl/test/unit_test/fixtures/buffer_fixture.h"
+ #include "opencl/test/unit_test/fixtures/hello_world_fixture.h"
+ 
+@@ -22,6 +25,70 @@
+ 
+ typedef HelloWorldTest<HelloWorldFixtureFactory> EnqueueReadBuffer;
+ 
++namespace {
++struct NativeReadDriver : MockDriverModel {
++    NativeReadDriver() { nativeContext = true; }
++};
++} // namespace
++
++TEST_F(EnqueueReadBuffer, givenNativeReadWithPendingDependencyWhenItFailsThenTheDestinationIsUntouched) {
++    DebugManagerStateRestore restore;
++    debugManager.flags.DoCpuCopyOnReadBuffer.set(0);
++    auto &os = pDevice->getRootDeviceEnvironmentRef().osInterface;
++    os = std::make_unique<OSInterface>();
++    os->setDriverModel(std::make_unique<NativeReadDriver>());
++    auto dependency = new UserEvent(&pCmdQ->getContext());
++    cl_event waitList[] = {dependency};
++    cl_event event = nullptr;
++    uint32_t dst = 0xfeedabcd;
++    ASSERT_EQ(CL_SUCCESS, pCmdQ->enqueueReadBuffer(srcBuffer, CL_FALSE, 4, sizeof(dst), &dst, nullptr, 1, waitList, &event));
++    ASSERT_NE(nullptr, event);
++    auto completion = castToObjectOrAbort<Event>(event);
++    EXPECT_EQ(static_cast<cl_command_type>(CL_COMMAND_READ_BUFFER), completion->getCommandType());
++    EXPECT_GT(completion->peekExecutionStatus(), CL_COMPLETE);
++    dependency->setStatus(-1);
++    dependency->release();
++    EXPECT_EQ(CL_EXEC_STATUS_ERROR_FOR_EVENTS_IN_WAIT_LIST, Event::waitForEvents(1, &event));
++    EXPECT_EQ(0xfeedabcdu, dst);
++    completion->release();
++    EXPECT_FALSE(pCmdQ->isQueueBlocked());
++}
++
++TEST_F(EnqueueReadBuffer, givenNativePitchedReadWhenTheTransferCompletesThenOnlyRequestedBytesAreVisible) {
++    auto &os = pDevice->getRootDeviceEnvironmentRef().osInterface;
++    os = std::make_unique<OSInterface>();
++    os->setDriverModel(std::make_unique<NativeReadDriver>());
++    for (bool returnEvent : {true, false}) {
++        unsigned char dst[32] = {};
++        const size_t origin[] = {3, 0, 0};
++        HostReadback readback{dst, 2, 2, 2, 4, 16};
++        readback.applyOrigin(origin);
++        GraphicsAllocation *allocation = nullptr;
++        void *packed = nullptr;
++        ASSERT_EQ(CL_SUCCESS, readback.prepare(*pCmdQ, allocation, packed, 0, nullptr));
++        ASSERT_NE(nullptr, packed);
++        std::memcpy(packed, "abcdefgh", 8);
++        auto dependency = new UserEvent(&pCmdQ->getContext());
++        cl_event waitList[] = {dependency};
++        ASSERT_EQ(CL_SUCCESS, pCmdQ->enqueueMarkerWithWaitList(1, waitList, &readback.transfer));
++        cl_event event = nullptr;
++        ASSERT_EQ(CL_SUCCESS, readback.finish(*pCmdQ, CL_SUCCESS, false, returnEvent ? &event : nullptr));
++        EXPECT_EQ(0, dst[3]);
++        EXPECT_TRUE(pCmdQ->isQueueBlocked());
++        dependency->setStatus(CL_COMPLETE);
++        dependency->release();
++        if (returnEvent) {
++            ASSERT_EQ(CL_SUCCESS, Event::waitForEvents(1, &event));
++            castToObjectOrAbort<Event>(event)->release();
++        } else {
++            ASSERT_EQ(CL_SUCCESS, pCmdQ->finish(false));
++        }
++        const unsigned char expected[32] = {0, 0, 0, 'a', 'b', 0, 0, 'c', 'd', 0, 0, 0, 0, 0, 0, 0,
++                                            0, 0, 0, 'e', 'f', 0, 0, 'g', 'h'};
++        EXPECT_EQ(0, std::memcmp(dst, expected, sizeof(dst)));
++    }
++}
++
+ TEST_F(EnqueueReadBuffer, GivenPointerToEventListWhenReadingBufferThenEventIsReturned) {
+     cl_bool blockingRead = CL_TRUE;
+     size_t offset = 0;
 diff -r before/opencl/source/mem_obj/mem_obj.cpp reviewed/opencl/source/mem_obj/mem_obj.cpp
 --- before/opencl/source/mem_obj/mem_obj.cpp	2026-09-14 02:28:44.000000000 -0700
 +++ reviewed/opencl/source/mem_obj/mem_obj.cpp	2026-12-30 11:55:46.663310000 -0800
