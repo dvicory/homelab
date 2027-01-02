@@ -113,35 +113,15 @@ let
       _: configuration: configuration.config.environment.etc ? "homelab/compute.json"
     ) self.nixosConfigurations
   );
-  vmState = {
-    volume = "compute-data";
-    filesystemUUID = "12345678-1234-1234-1234-123456789abc";
-  };
+  fixture = import ./_compute-vm.nix { inherit config extendModules lib; };
+  inherit (fixture) vmState;
   assertions = {
     intended-host-owns-compute = owners == [ "hvn-hyp1" ];
     backend-is-not-an-independent-host-choice = rejectedSettings { backend = compute.backend; };
     undeclared-guest-is-rejected = rejectedSettings { instance = "undeclared-compute-guest"; };
     vm-bundle-has-importable-metadata =
       let
-        fixture = extendModules {
-          modules = [
-            ({ den, ... }: {
-              den.hosts.x86_64-linux = {
-                ${compute.instance}.aspect = lib.mkForce {
-                  includes = [
-                    den.aspects.${compute.instance}
-                    den.aspects.virtualization.incus-guest.provides.virtual-machine
-                  ];
-                };
-                hvn-hyp1.settings.virtualization.compute = {
-                  accelerator = lib.mkForce null;
-                  inherit vmState;
-                };
-              };
-            })
-          ];
-        };
-        vm = fixture.config.flake.nixosConfigurations.${compute.instance}.config;
+        inherit (fixture) vm;
         mounts = lib.filter (mount: mount.where == "/srv/state") vm.systemd.mounts;
       in
       builtins.seq vm.system.build.computeBundle.drvPath (

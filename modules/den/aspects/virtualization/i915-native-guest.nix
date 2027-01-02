@@ -97,28 +97,27 @@ in
         runtimeSpec = mkSpec { inherit (gpu) driverEnvironment dispatcher; };
         neoSpec = mkSpec { inherit (gpu) neo; };
         mkClass =
-          name:
-          (pkgs.formats.json { }).generate "${name}-runtime-class.json" {
+          spec:
+          (pkgs.formats.json { }).generate "${spec.runtime}-runtime-class.json" {
             apiVersion = "node.k8s.io/v1";
             kind = "RuntimeClass";
-            metadata.name = name;
-            handler = name;
+            metadata.name = spec.runtime;
+            handler = spec.runtime;
           };
-        runtimeClass = mkClass "i915-native";
-        neoClass = mkClass "i915-neo";
-        handler = name: spec: ''
-          [plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.'${name}']
+        runtimeClass = mkClass runtimeSpec;
+        handler = spec: ''
+          [plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.'${spec.runtime}']
             runtime_type = "io.containerd.runc.v2"
             base_runtime_spec = "${spec}/config.json"
 
-          [plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.'${name}'.options]
+          [plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.'${spec.runtime}'.options]
             SystemdCgroup = {{ .SystemdCgroup }}
         '';
         template = pkgs.writeText "i915-native-config-v3.toml.tmpl" ''
           {{ template "base" . }}
 
-          ${handler "i915-native" runtimeSpec}
-          ${lib.optionalString enableNeo (handler "i915-neo" neoSpec)}
+          ${handler runtimeSpec}
+          ${lib.optionalString enableNeo (handler neoSpec)}
         '';
         templateDirectory = "/var/lib/rancher/k3s/agent/etc/containerd";
         templateSource = "/etc/homelab/i915-native-k3s/config-v3.toml.tmpl";
@@ -138,11 +137,13 @@ in
         ];
 
         # Artifacts only: neither a fleet selection nor an auto-deployed AddOn.
-        system.build.i915NativeK3sRuntimeSpec = runtimeSpec;
-        system.build.i915NativeK3sRuntimeClass = runtimeClass;
+        system.build = {
+          i915NativeK3sRuntimeSpec = runtimeSpec;
+          i915NativeK3sRuntimeClass = runtimeClass;
+        } // lib.optionalAttrs enableNeo { i915NeoK3sRuntimeSpec = neoSpec; };
         environment.etc."homelab/i915-native-k3s/runtime-class.json".source = runtimeClass;
         environment.etc."homelab/i915-native-k3s/neo-runtime-class.json" = lib.mkIf enableNeo {
-          source = neoClass;
+          source = mkClass neoSpec;
         };
         environment.etc."homelab/i915-native-k3s/config-v3.toml.tmpl".source = template;
 

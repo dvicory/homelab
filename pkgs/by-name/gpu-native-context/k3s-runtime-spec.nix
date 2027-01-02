@@ -74,6 +74,7 @@ in
 pkgs.runCommand "${runtime}-k3s-runtime-spec"
   {
     nativeBuildInputs = [ pkgs.python3 ];
+    passthru = { inherit runtime; };
   }
   ''
     mkdir -p "$out"
