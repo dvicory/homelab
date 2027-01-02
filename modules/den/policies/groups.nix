@@ -9,10 +9,10 @@
   ...
 }:
 let
-  schemaLib = inputs.gen-schema.lib;
+  schemaLib = inputs.gen.lib.roster.schema;
 in
 {
-  options.den.groups = schemaLib.mkInstanceRegistry den.schema.group {
+  options.den.groups = schemaLib.mkInstanceRegistry {
     description = "Group definitions for access policy resolution";
-  };
+  } den.schema.group;
 }

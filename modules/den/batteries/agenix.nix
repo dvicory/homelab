@@ -4,8 +4,7 @@
 # - flake-file.inputs (agenix, agenix-rekey)
 # - agenix-rekey.flakeModule (wires the `agenix` CLI in the devshell)
 # - perSystem config (devshell command, rekey targets)
-# - agenixUserAspect → den.schema.user.includes (per-user home-manager
-#   agenix identity)
+# - per-user Home Manager configuration and host-owned identity delivery
 #
 # Sini puts ALL agenix config (module imports, secretRequests, age.rekey,
 # age.identityPaths) in an agenixHostAspect via den.schema.host.includes.
@@ -16,7 +15,6 @@
   inputs,
   lib,
   self,
-  config,
   ...
 }:
 let
@@ -29,19 +27,7 @@ let
     }:
     let
       materializeSecrets = host.settings.core.users.secrets.enable or true;
-      hasIdentity = materializeSecrets && (user.identity.sshKeys or [ ]) != [ ];
-      identityFile = self + "/.secrets/users/${user.name}/user-identity-${user.name}.age";
       identityPub = self + "/.secrets/users/${user.name}/user-identity-${user.name}.pub";
-
-      nixosSecret = lib.optionalAttrs hasIdentity {
-        age.secrets."user-identity-${user.name}" = {
-          rekeyFile = identityFile;
-          owner = user.userName;
-          group = if host.class == "darwin" then "staff" else user.userName;
-          mode = "600";
-          generator.script = "age-identity";
-        };
-      };
 
       homeCfg =
         { osConfig, ... }:
@@ -66,7 +52,6 @@ let
     in
     {
       name = "agenix-identity/${user.name}@${host.name}";
-      ${host.class} = _: nixosSecret;
       homeManager = homeCfg;
     };
 in
@@ -87,7 +72,30 @@ in
     inputs.agenix-rekey.flakeModule
   ];
 
-  den.schema.user.includes = [ agenixUserAspect ];
+  den.policies.agenix-user-identity =
+    { host, user, home ? null, ... }:
+    lib.optional (home == null && host ? class && builtins.elem host.class [ "nixos" "darwin" ]) (
+      den.lib.policy.provide {
+        inherit (host) class;
+        receiver = host;
+        module = lib.optionalAttrs (
+          (host.settings.core.users.secrets.enable or true) && (user.identity.sshKeys or [ ]) != [ ]
+        ) {
+          age.secrets."user-identity-${user.name}" = {
+            rekeyFile = self + "/.secrets/users/${user.name}/user-identity-${user.name}.age";
+            owner = user.userName;
+            group = if host.class == "darwin" then "staff" else user.userName;
+            mode = "600";
+            generator.script = "age-identity";
+          };
+        };
+      }
+    );
+
+  den.schema.user.includes = [
+    agenixUserAspect
+    den.policies.agenix-user-identity
+  ];
 
   perSystem =
     {

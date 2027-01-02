@@ -97,6 +97,35 @@ let
       ) registryNames;
   };
 
+  integrationAssertions.settings-collisions =
+    let
+      discover =
+        aspects:
+        (import ../den/schema/_settings-type.nix {
+          inherit lib;
+          den = den // {
+            inherit aspects;
+          };
+        }).getSubOptions
+          [ ];
+      declaration.options.flag = lib.mkEnableOption "test flag";
+      imported.imports = [ ({ lib, ... }: { options.flag = lib.mkEnableOption "imported flag"; }) ];
+      rejected =
+        settings:
+        !(builtins.tryEval (
+          attrNames (discover {
+            demo.nixos = { inherit settings; };
+          })
+        )).success;
+    in
+    # The same name is legal at the root. Ordinary NixOS data is not an option.
+    ((discover { nixos.settings = [ declaration ]; }).nixos.type.getSubOptions [ ]) ? flag
+    && ((discover { demo.settings = imported; }).demo.type.getSubOptions [ ]) ? flag
+    && !((discover { demo.nixos.settings = [ { format = x: x; } ]; }) ? demo)
+    && rejected imported
+    && rejected [ declaration ]
+    && rejected { __contentValues = [ { value = declaration; } ]; };
+
   integrationAssertions.secret-requests-resolve =
     let
       requests = attrNames hvnConfig.secretRequests;

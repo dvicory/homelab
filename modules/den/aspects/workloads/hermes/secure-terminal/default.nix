@@ -5,6 +5,7 @@
 # assets; and policy JSON rendered at evaluation time. The gateway's only
 # sandbox capability is the broker socket.
 {
+  den,
   inputs,
   lib,
   ...
@@ -45,7 +46,7 @@ in
   # adds: the broker socket/service, the immutable policy, and persistence
   # for broker-owned state.
   den.aspects.workloads.hermes.secureTerminal =
-    { user, ... }:
+    { host, user, ... }:
     let
       cfg = settingsFor user;
       secureTerminal = cfg.secureTerminal or { };
@@ -146,19 +147,9 @@ in
       ) sourceCredentialRefs;
       usesGithubSourceCredential = lib.elem "hermes-terminal-github" sourceCredentialRefs;
       brokerCredentialSecretName = "${serviceName}-github-pat";
-    in
-    {
-      name = "workloads/hermes-secure-terminal/${user.userName}";
 
-      # Broker-owned persistent state and rebuildable cache, persisted under
-      # impermanence by the persist collector (V3 §15.1). Verify retention
-      # across a real reboot before claiming it.
-      persist = lib.optional gondolin "/var/lib/${sandboxUser}";
-      cache = lib.optional gondolin "/var/cache/${sandboxUser}";
-
-      nixos =
+      module =
         {
-          host,
           pkgs,
           config,
           ...
@@ -349,5 +340,28 @@ in
             };
           }
         );
+    in
+    {
+      name = "workloads/hermes-secure-terminal/${user.userName}";
+
+      # These paths belong to the user scope. Forwarding them to the host
+      # would bind-mount over existing broker state on activation.
+      persist = lib.optional gondolin "/var/lib/${sandboxUser}";
+      cache = lib.optional gondolin "/var/cache/${sandboxUser}";
+      includes = [
+        {
+          __isPolicy = true;
+          name = "hermes-secure-terminal/${user.userName}";
+          fn =
+            { host, home ? null, ... }:
+            lib.optional (home == null && host ? class && host.class == "nixos") (
+              den.lib.policy.provide {
+                class = "nixos";
+                receiver = host;
+                inherit module;
+              }
+            );
+        }
+      ];
     };
 }

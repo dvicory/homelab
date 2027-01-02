@@ -32,7 +32,7 @@
       url = "github:sini/agenix-rekey/feat/settings";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    den.url = "github:denful/den/5f78bef87047c5ecd632a5a23c9b3718f1de3301";
+    den.url = "github:denful/den/dd1467c9218e0b8aaf78de2c67180431e881e30c";
     deploy-rs = {
       url = "github:serokell/deploy-rs";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -52,13 +52,11 @@
     flake-file.url = "github:vic/flake-file";
     flake-parts.url = "github:hercules-ci/flake-parts";
     flake-root.url = "github:srid/flake-root";
-    gen-algebra.url = "github:sini/gen-algebra/eb98c3acc4167ba30addb12edbfbb5de9706e095";
+    gen.url = "github:sini/gen/354aa0e51e19c4a686e88bf402a9540ed50c8447";
     gen-lsp = {
-      url = "github:sini/gen-lsp/6d5f4cef2676cbfddc0ed7399197d68966c18454";
+      url = "github:sini/gen-lsp/2169e28635d40df79d1f0fd780a95458bed36d21";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    gen-schema.url = "github:sini/gen-schema/fd79d909cf5a84be0f902dacf4202044642d44af";
-    gen-scope.url = "github:sini/gen-scope/3bc93dfdb49da9ae06ce84a1d35905a1c138de99";
     gondolin-nix = {
       url = "github:dvicory/gondolin-nix/secure-terminal-v3";
       inputs.nixpkgs.follows = "nixpkgs";

@@ -3,6 +3,9 @@
   den.reservedKeys = [ "settings" ];
   perSystem.verificationRequirements.den-semantics = "fast";
 
+  # User-owned system modules explicitly name the host that receives them.
+  den.migrations.user-host-content.acknowledged = true;
+
   den.default.includes = [
     den.batteries.define-user
     den.batteries.hostname

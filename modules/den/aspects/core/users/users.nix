@@ -1,24 +1,18 @@
-# users — enriches NixOS user accounts from den's user entity data.
-#
-# Parametric aspect: takes { host, user } and emits NixOS config for
-# SSH keys, system groups, password files.
-#
-# Included via den.schema.user.includes so it fires for every resolved user.
+# Enrich define-user's account on the owning host, not in the user's class.
 {
+  den,
   lib,
   self,
   config,
   ...
 }:
 let
-  userEnrich =
+  userEnrichBranches =
     { host, user }:
     let
       inherit (user) userName;
-      # POSIX group membership is resolved by the gen-scope ACL graph
-      # (config.fleet.acl): transitive closure of the user's registry groups
-      # over the den.groups membership graph, filtered to posix-scoped groups.
-      aclUser = config.fleet.acl.get "host:${host.name}" "resolveUser" userName;
+      # ACL membership follows the registry identity, not the host's login alias.
+      aclUser = config.fleet.acl.get "host:${host.name}" "resolveUser" user.name;
       uid = user.system.uid or null;
       gid = if user.system.gid or null != null then user.system.gid else uid;
       subUidStart = if uid != null then 100000 + ((uid - 1000) * 65536) else null;
@@ -28,7 +22,6 @@ let
       hasPasswordFile = materializeSecrets && builtins.pathExists passwordPath;
     in
     {
-      name = "user-enrich/${userName}@${host.name}";
       darwin =
         { pkgs, ... }:
         lib.mkIf (user.system.shell != null) {
@@ -55,9 +48,7 @@ let
 
             users.users.${userName} = {
               openssh.authorizedKeys.keys = map (k: k.key) (user.identity.sshKeys or [ ]);
-              extraGroups = aclUser.systemGroups or [ ];
-              isNormalUser = true;
-              home = "/home/${userName}";
+              extraGroups = aclUser.systemGroups;
               useDefaultShell = user.system.shell == null;
               shell = lib.mkIf (user.system.shell != null) pkgs.${user.system.shell};
               description = lib.mkDefault (user.identity.displayName or "");
@@ -77,8 +68,16 @@ let
     };
 in
 {
-  # Wire into user schema includes — fires for every resolved user
-  den.schema.user.includes = [ userEnrich ];
+  den.policies.user-enrich =
+    { host, user, home ? null, ... }:
+    lib.optional (home == null && host ? class && builtins.elem host.class [ "nixos" "darwin" ]) (
+      den.lib.policy.provide {
+        inherit (host) class;
+        receiver = host;
+        module = (userEnrichBranches { inherit host user; }).${host.class};
+      }
+    );
+  den.schema.user.includes = [ den.policies.user-enrich ];
 
   # Host-level mutableUsers setting
   den.aspects.core.users = {

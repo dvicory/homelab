@@ -6,10 +6,9 @@
   ...
 }:
 let
-  schema = inputs.gen-schema.lib;
-  gen = inputs.gen-schema.inputs.gen-merge.lib;
-  inherit (gen) types;
-  field = type: gen.mkOption { inherit type; };
+  inherit (inputs.gen.lib.roster) merge schema;
+  inherit (merge) types;
+  field = type: merge.mkOption { inherit type; };
   byName = {
     config._identity.keys = [ "name" ];
   };
@@ -23,40 +22,38 @@ let
     }:
     let
       records =
-        (gen.evalModuleTree {
-          modules = [
-            {
-              options.states = schema.mkInstanceRegistry den.schema.preserve-state {
-                extraModules = [ byName ];
-                refs.policy = records.policies;
-              };
-              options.policies = schema.mkInstanceRegistry den.schema.preserve-policy {
-                extraModules = [
-                  byName
-                  {
-                    options.copies = field (
-                      types.attrsOf (
-                        types.submodule {
-                          config._module.freeformType = types.attrsOf types.raw;
-                          options = {
-                            target = field (schema.ref records.targets);
-                            maxAge = field types.int;
-                            timeout = field types.int;
-                          };
-                        }
-                      )
-                    );
-                  }
-                ];
-              };
-              options.targets = schema.mkInstanceRegistry den.schema.preserve-target {
-                extraModules = [ byName ];
-                strict = false;
-              };
-              config = { inherit states policies targets; };
-            }
-          ];
-        }).config;
+        (merge.evalModuleTree { } [
+          {
+            options.states = schema.mkInstanceRegistry {
+              extraModules = [ byName ];
+              refs.policy = records.policies;
+            } den.schema.preserve-state;
+            options.policies = schema.mkInstanceRegistry {
+              extraModules = [
+                byName
+                {
+                  options.copies = field (
+                    types.attrsOf (
+                      types.submodule {
+                        config._module.freeformType = types.attrsOf types.raw;
+                        options = {
+                          target = field (schema.declarationOf records.targets);
+                          maxAge = field types.int;
+                          timeout = field types.int;
+                        };
+                      }
+                    )
+                  );
+                }
+              ];
+            } den.schema.preserve-policy;
+            options.targets = schema.mkInstanceRegistry {
+              extraModules = [ byName ];
+              strict = false;
+            } den.schema.preserve-target;
+            config = { inherit states policies targets; };
+          }
+        ]).config;
       # Project only supplied fields, not gen internals or unset option thunks.
       # An unknown name remains an unresolved obligation for plan diagnostics.
       project = input: record: lib.getAttrs (builtins.attrNames input) record;
@@ -117,7 +114,7 @@ in
       {
         options = {
           source = field (types.attrsOf types.raw);
-          policy = field (types.nullOr (schema.ref "preserve-policy"));
+          policy = field (types.nullOr (schema.declarationOf "preserve-policy"));
           enabled = field types.bool;
           consistency = field types.str;
           version = field types.str;
