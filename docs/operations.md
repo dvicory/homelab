@@ -157,15 +157,21 @@ and are discarded; older logs may still contain them.
 | `sonarr` | `/var/lib/homelab/compute-1/state/sonarr` | `/srv/state/sonarr` | `753:753` | `0700` | writable |
 | `sonarr-4k` | `/var/lib/homelab/compute-1/state/sonarr-4k` | `/srv/state/sonarr-4k` | `753:753` | `0700` | writable |
 
-A retained path is not a backup. Incus propagates host mounts one way;
-after restoring a source, recreate affected pods to refresh child
-mounts.
+Retained state is not a backup. Stop writers before restoring a source.
+Recreate affected Pods only after verification so they mount the restored data.
 
-Wait for `retained-storage` to become Healthy before syncing stateful
-applications. Its `retained-directories` hook creates the declared
-directories and refuses, rather than creating substitute data, when the
-persistent state root is missing. The hook survives pruning and
-Application deletion.
+After storage loss or claim deletion, keep writers stopped until
+you verify the host mount and the application entitled to use the
+data. This container accepts a copied marker and does not require
+approval for a recreated claim. A successful Job proves neither.
+
+Verify the restored directories against the table before syncing.
+If a directory is missing or its ownership or mode differs, keep
+writers stopped. Do not create empty substitutes or change ownership
+recursively. Sync `retained-storage` at the intended revision and
+verify a new `retained-directories` Job succeeded. A previous
+Healthy status does not cover files restored outside Argo.
+
 
 ## Runtime-secret references
 
@@ -247,29 +253,12 @@ The immutable guest bundle carries a `backend` type, `metadata.tar.xz`,
 The lifecycle checks that type before importing or deleting an instance;
 neither a mismatched bundle nor a backend change in place is a migration.
 
-The guest entity selects `den.aspects.virtualization.incus-guest.provides.container`
-alongside its node-role aspect in `den.hosts.<system>.<instance>.aspect.includes`.
-Keep the container selected. The restricted Incus project rejects the
-guest root mapping needed for VM filesystem shares. A storage group
-grant cannot replace it. Host activation therefore rejects the VM.
-
-To evaluate the VM image separately, select
-`incus-guest.provides.virtual-machine` there instead; do not set the host's
-read-only `settings.virtualization.compute.backend` or override `boot.isContainer`.
-The hosting descriptor resolves its declared instance to that guest entity,
-so the same platform choice drives both the envelope and `computeBundle`.
-The VM uses NixOS's native Incus EFI image and agent,
-the same K3s/bootstrap/identity flow, and virtiofs for the host-owned
-shared filesystem. Its unsigned EFI image requires VM-only
-`security.secureboot=false`; no host firmware setting changes. Accelerator
-delivery is not qualified for this backend, so its grant must be absent.
-
-Before using a VM, verify that the selected Incus/virtiofsd build
-preserves shifted ownership, named/default POSIX ACLs, setgid and
-read-only identity/secret exports. Do not work around mapping failures
-by changing existing ownership, dropping ACLs or disabling confinement.
-Changing backend or filesystem cache policy requires a separately
-approved, fenced retained-data handoff; it is not an in-place replace.
+Keep the guest backend and its retained state together. Containers
+use the host paths above; VMs require an exclusive Incus volume and
+the ext4 UUID declared in `vmState`. The Incus agent delivers VM
+credentials into memory. A backend change requires a separate data
+handoff with the old guest stopped. Do not use `replace` to switch
+backends or assume a VM inherits the host media or GPU grants.
 
 Run guest lifecycle commands as root.
 
@@ -280,19 +269,20 @@ compute-guest adopt
 compute-guest inspect
 ```
 
-Create a new guest:
+If the instance is absent, create it:
 
 ```sh
 compute-guest create --bundle ./guest-bundle
 ```
 
-If creation or replacement initialized the guest but inspection failed
-before first start, retry `create` with the same bundle. It verifies the
-image and pending ID map without deleting or recreating the guest.
+Retry `create` with the same bundle only if initialization stopped
+before first start. For a previously used, stopped guest, verify its
+mounts and start it through Incus instead.
 
 Neither host activation nor a restart updates the guest OS or K3s.
-Replace the guest, then bootstrap against retained data and identity.
-Do not restore the old K3s datastore.
+Before deleting a guest, verify the recovery bundles independently.
+`inspect` checks the instance, not whether its recorded bundle can
+be imported. Bundles without a `backend` file are not accepted.
 
 Replace an existing guest (**destructive**):
 
@@ -300,7 +290,7 @@ Replace an existing guest (**destructive**):
 compute-guest replace --bundle ./guest-bundle --confirm compute-1
 ```
 
-Once the new or replacement guest is Running, bootstrap it as root:
+Container bootstrap starts application sync. Before recovering an existing service, [verify retained state](#retained-state). Once the guest is Running, bootstrap it as root:
 
 ```sh
 ./bootstrap-bundle/bin/household-bootstrap-host /etc/homelab/compute.json --confirm compute-1
@@ -375,15 +365,10 @@ Missing, active, unknown, or non-terminal Jobs are refused.
 
 ## Compute-loss recovery
 
-```text
-replace guest (attach retained state) -> verify retained mounts ->
-stage runtime Secrets -> seed Argo -> apply root Application ->
-Argo reconciles Git
-```
-
-Replace the disposable guest root, K3s datastore, cache, and object
-identities from declared inputs; never restore the old K3s datastore
-over the replacement.
+If the guest is gone, use `create`. Use `replace` only to discard an
+existing root. Verify the retained mounts and identity before seeding
+Argo with the matching bootstrap bundle. Let Argo reconcile Git into
+the new cluster; never restore the old K3s datastore over it.
 
 ## Service runbooks
 
