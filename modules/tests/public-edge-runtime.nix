@@ -302,7 +302,15 @@
                 "--resolve unmatched.primary.test:443:10.0.0.11 https://unmatched.primary.test/; "
                 "then exit 1; else test $? -eq 35; fi"
               )
-              client.succeed("test $(curl --cacert ${certificates}/edge.crt -sS -o /dev/null -w '%{http_code}' -H 'Host: unknown.primary.test' --resolve service.primary.test:443:10.0.0.11 https://service.primary.test/) = 404")
+              # Valid SNI, unknown authority. Check the negotiated protocol too:
+              # --http2 alone allows curl to fall back to HTTP/1.1.
+              for protocol, version in (("--http1.1", "1.1"), ("--http2", "2")):
+                  result = client.succeed(
+                      f"curl {protocol} --cacert ${certificates}/edge.crt -sS -o /dev/null "
+                      "-w '%{http_version}:%{http_code}' -H 'Host: unknown.primary.test' "
+                      "--resolve service.primary.test:443:10.0.0.11 https://service.primary.test/"
+                  ).strip()
+                  assert result == f"{version}:421", result
               endpoints = (
                   (remote, "service.primary.test", "10.0.0.11", "edge"),
                   (home, "service.backup.test", "10.0.0.12", "edge"),

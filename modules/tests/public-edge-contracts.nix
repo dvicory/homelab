@@ -112,7 +112,7 @@ let
     && builtins.attrNames virtualHosts == [ "_" ]
     && virtualHosts."_".default
     && virtualHosts."_".rejectSSL
-    && virtualHosts."_".locations."/".return == "404";
+    && virtualHosts."_".locations."/".return == "421";
   invalidBareRouteModule = roleModule initialEdge.den.aspects.services.remote-edge (
     mkHost "remote-edge" (remoteSettings // { bareRoute = "not-in-inventory"; })
   );
@@ -231,7 +231,7 @@ let
     && virtualHosts.${domain}.locations."/".return == "308 https://${target}$request_uri"
     && virtualHosts."_".default
     && virtualHosts."_".rejectSSL
-    && virtualHosts."_".locations."/".return == "404";
+    && virtualHosts."_".locations."/".return == "421";
   routeProxyBijection =
     proxyContract {
       module = remoteModule;
