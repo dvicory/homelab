@@ -26,19 +26,21 @@ case "${CACHIX_CACHE:-}" in
   ""|dvicory-homelab) ;;
   *) printf '%s\n' 'Unsupported CACHIX_CACHE; expected dvicory-homelab or empty.' >&2; exit 1 ;;
 esac
+settings=$(nix eval --json --file modules/nix/caches.nix --apply 'm: m.flake-file.nixConfig')
+pin=$(jq -r '."extra-trusted-public-keys"[] | select(startswith("homelab:"))' <<< "$settings")
+if [[ -n ${NIMBUS_PUBLIC_KEY:-} ]]; then
+  [[ -z ${CACHIX_CACHE:-} ]] || { echo 'Select only one cache publisher' >&2; exit 1; }
+  [[ $NIMBUS_PUBLIC_KEY =~ ^homelab:[A-Za-z0-9+/]{43}=$ ]] || { echo 'Invalid Nimbus public key' >&2; exit 1; }
+  [[ -z $pin || $pin == "$NIMBUS_PUBLIC_KEY" ]] || { echo 'Nimbus key differs from fleet pin' >&2; exit 1; }
+fi
 {
   printf 'NIX_CONFIG<<EOF\n%s\n' "${NIX_CONFIG:-}"
-  nix eval --raw --file modules/nix/caches.nix --apply '
-    module:
-    let settings = module.flake-file.nixConfig;
-    in "extra-substituters = ${builtins.concatStringsSep " " settings.extra-substituters}\n"
-      + "extra-trusted-public-keys = ${builtins.concatStringsSep " " settings.extra-trusted-public-keys}\n"
-  '
-  if [ -n "$R2_CACHE" ]; then
-    bash .github/ci/r2.sh configure
+  jq -r 'to_entries[] | .key + " = " + (.value | join(" "))' <<< "$settings"
+  if [[ -n ${NIMBUS_PUBLIC_KEY:-} && -z $pin ]]; then
+    printf 'extra-substituters = https://nix-cache.bzfx.net/homelab?priority=41\nextra-trusted-public-keys = %s\n' "$NIMBUS_PUBLIC_KEY"
   fi
   printf 'EOF\n'
-  if [ -n "$R2_CACHE" ]; then
-    printf 'HOMELAB_BINARY_CACHE=https://%s\n' "$(jq -er .host <<< "$R2_CACHE")"
+  if [[ -n ${NIMBUS_PUBLIC_KEY:-$pin} && -z ${CACHIX_CACHE:-} ]]; then
+    echo 'HOMELAB_BINARY_CACHE=https://nix-cache.bzfx.net/homelab'
   fi
 } >> "$GITHUB_ENV"

@@ -50,6 +50,14 @@ class Members(unittest.TestCase):
         self.assertEqual([(r['resolution'], r['attempt'], r['missReason']) for r in rows],
                          [('failed', 1, 'independent'), ('executed', 2, 'independent')])
 
+    def test_failed_package_in_a_mixed_batch(self):
+        client = dict(role='build', system='aarch64-darwin', group='packages', check='client')
+        files = {'ci-failure-packages-aarch64-darwin-42-1': {'failed.json': [client | dict(artifact=ART)]},
+                 'ci-receipt-aarch64-darwin-development-group-42': {'groups.json': {'receipts': [
+                     client | dict(group='devShells', check='default', build=[ART], attempt=1)]}}}
+        self.assertEqual({r['name']: r['resolution'] for r in history(files, event='push')},
+                         {'client': 'failed', 'default': 'executed'})
+
     def test_runtime_planning_is_not_execution(self):
         entries = [dict(name='blocked', artifact=ART, fresh=True), dict(name='queued', artifact=ART),
                    dict(name='hit', artifact=ART, build=[ART]), dict(name='ran', artifact=ART)]

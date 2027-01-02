@@ -42,7 +42,7 @@ jobs:
       archive: ${{ steps.proof.outputs.archive }}
       run: ${{ steps.proof.outputs.run }}
       exact: ${{ steps.proof.outputs.exact }}
-      publish-r2: ${{ vars.R2_CACHE != '' && github.repository == 'dvicory/homelab' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref_protected && github.sha == github.workflow_sha }}
+      publish-nimbus: ${{ vars.NIMBUS_PUBLIC_KEY != '' && vars.CACHIX_CACHE == '' && github.repository == 'dvicory/homelab' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref_protected && github.sha == github.workflow_sha }}
     steps:
       - &checkout
         name: Check out repository
@@ -69,6 +69,8 @@ jobs:
             if $requested == "" or $requested == "all" or (.runners | has($requested)) then .
             else error("not a configured CI platform: " + $requested) end')
           echo "topology=$topology" >> "$GITHUB_OUTPUT"
+      - name: Check that transferred NARs can be read on a disposable runner
+        run: bash .github/ci/nimbus.sh check
       - name: Index exact main builds and fresh native executions
         id: proof
         if: github.event_name == 'pull_request' && github.repository == 'dvicory/homelab'
@@ -114,7 +116,7 @@ jobs:
         name: Configure shared public caches
         env:
           CACHIX_CACHE: ${{ vars.CACHIX_CACHE }}
-          R2_CACHE: ${{ vars.R2_CACHE }}
+          NIMBUS_PUBLIC_KEY: ${{ vars.NIMBUS_PUBLIC_KEY }}
         run: bash .github/ci/worker.sh
       - &sample-runner
         name: Identify the current Docker environment
@@ -139,6 +141,7 @@ jobs:
         env:
           CHECK: ${{ inputs.check }}
           REQUESTED_SYSTEM: ${{ inputs.system }}
+          PACKAGE_GROUPS: &package-groups ${{ needs.plan.outputs.publish-nimbus == 'true' && toJSON(fromJSON(needs.plan.outputs.topology).packageGroups) || '[]' }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -246,6 +249,7 @@ jobs:
         env:
           NIX_SAMPLE: ${{ runner.temp }}/nix.jsonl
           PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PACKAGE_GROUPS: *package-groups
         run: python3 .github/ci/plan_outputs.py --darwin
       - name: Export unresolved Darwin derivations and sources
         id: graph
@@ -326,22 +330,50 @@ jobs:
             ${{ runner.temp }}/nix.jsonl
           if-no-files-found: error
 
+  # Start shared inputs before the Linux VM fan-out. A cache outage costs
+  # local builds, never a waiver of the tests or a failed release gate.
+  shared-inputs:
+    needs: plan
+    if: needs.plan.outputs.publish-nimbus == 'true'
+    uses: ./.github/workflows/cache-packages.yml
+    secrets:
+      NIMBUS_AUTH_TOKEN: ${{ secrets.NIMBUS_AUTH_TOKEN }}
+    with:
+      system: x86_64-linux
+      runner: ${{ fromJSON(needs.plan.outputs.topology).runners['x86_64-linux'] }}
+
+  # Each platform has its own build -> publish dependency, not a matrix-wide join.
+  packages:
+    needs: plan
+    if: needs.plan.outputs.publish-nimbus == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.topology).packageGroups }}
+    uses: ./.github/workflows/cache-packages.yml
+    secrets:
+      NIMBUS_AUTH_TOKEN: ${{ secrets.NIMBUS_AUTH_TOKEN }}
+    with:
+      system: ${{ matrix.system }}
+      runner: ${{ matrix.runner }}
+      group: ${{ matrix.group }}
+
   # Nix discovers runtime checks and their capabilities for each native runner.
   build:
-    needs: [plan, inventory]
+    needs: [plan, inventory, shared-inputs]
     env: *evidence
-    if: needs.inventory.outputs.build == 'true'
+    if: ${{ !cancelled() && needs.inventory.result == 'success' && needs.inventory.outputs.build == 'true' }}
     name: ${{ matrix.check || matrix.group }} (${{ matrix.system }})
     runs-on: &hosted-runner ${{ fromJSON(needs.plan.outputs.topology).runners[matrix.system] }}
     environment:
-      name: &publish-environment ${{ needs.plan.outputs.publish-r2 == 'true' && (matrix.group == 'runtime' || (matrix.system == 'aarch64-darwin' && matrix.group == 'checks')) && 'r2-publish' || github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CACHIX_CACHE != '' && 'cachix-publish' || '' }}
+      name: &publish-environment ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CACHIX_CACHE != '' && 'cachix-publish' || '' }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.inventory.outputs.matrix) }}
     steps: &build-steps
       - &monitor-publication
         name: Monitor cache publication runner
-        if: needs.plan.outputs.publish-r2 == 'true' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CACHIX_CACHE != '')
+        if: needs.plan.outputs.publish-nimbus == 'true' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CACHIX_CACHE != '')
         uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
@@ -377,7 +409,7 @@ jobs:
       - name: Configure caches and builder capabilities
         env:
           CACHIX_CACHE: ${{ vars.CACHIX_CACHE }}
-          R2_CACHE: ${{ vars.R2_CACHE }}
+          NIMBUS_PUBLIC_KEY: ${{ vars.NIMBUS_PUBLIC_KEY }}
           REQUIRE_KVM: ${{ matrix.requirements.kvm || false }}
           REQUIRE_UID_RANGE: ${{ matrix.requirements.uidRange || false }}
           REQUIRE_CGROUPS: ${{ matrix.requirements.cgroups || false }}
@@ -421,7 +453,7 @@ jobs:
           NIX_SAMPLE: ${{ (matrix.group == 'checks' || matrix.group == 'runtime') && format('{0}/nix.jsonl', runner.temp) || '' }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           GRAPH_DIGEST: ${{ env.DARWIN_GRAPH }}
-          RECORD_EVALUATION_PATHS: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.system == 'aarch64-darwin' && matrix.group == 'checks' && (vars.CACHIX_CACHE == 'dvicory-homelab' || needs.plan.outputs.publish-r2 == 'true') }}
+          RECORD_EVALUATION_PATHS: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.system == 'aarch64-darwin' && matrix.group == 'checks' && (vars.CACHIX_CACHE == 'dvicory-homelab' || needs.plan.outputs.publish-nimbus == 'true') }}
         run: |
           set -euo pipefail
           # Restrict import-from-derivation as well as the final check build.
@@ -460,6 +492,41 @@ jobs:
       - *record-failure
       - *upload-failure
 
+      - name: Resolve allowed heartbeat drivers independently of qualification
+        if: needs.plan.outputs.publish-nimbus == 'true' && matrix.system == 'x86_64-linux' && matrix.group == 'checks'
+        run: |
+          if ! nix eval --json .#hostedCacheInputs.rewind > "$RUNNER_TEMP/rewind-inputs.json"; then
+            echo '::warning::Could not resolve Rewind inputs; skipping driver publication'
+            echo '[]' > "$RUNNER_TEMP/rewind-inputs.json"
+          fi
+      - name: Stage selected Nix paths without publication credentials
+        id: stage
+        # Cache availability must not decide whether completed tests count.
+        continue-on-error: true
+        if: needs.plan.outputs.publish-nimbus == 'true' && (matrix.group == 'runtime' || (matrix.system == 'aarch64-darwin' && matrix.group == 'checks'))
+        env:
+          SYSTEM: ${{ matrix.system }}
+          CHECK: ${{ matrix.check }}
+        run: bash .github/ci/nimbus.sh stage
+      - &transfer
+        name: Transfer the native binary cache
+        if: steps.stage.outputs.ready == 'true'
+        id: transfer
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: nimbus-${{ github.run_attempt }}-${{ github.job }}-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/candidate
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+      - name: Bind the immutable transfer ID to this receipt
+        if: steps.transfer.outcome == 'success' && steps.transfer.outputs.artifact-id != ''
+        continue-on-error: true
+        env:
+          ARTIFACT_ID: ${{ steps.transfer.outputs.artifact-id }}
+        run: echo "$ARTIFACT_ID" > "$RUNNER_TEMP/cache-id"
+
       - name: Upload platform check inventory
         if: always() && matrix.group == 'checks' && matrix.check == ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -469,6 +536,7 @@ jobs:
           path: |
             ${{ runner.temp }}/check-inventory.json
             ${{ runner.temp }}/evaluation-paths
+            ${{ runner.temp }}/rewind-inputs.json
           if-no-files-found: error
 
       - name: Upload receipts for completed members, including mixed batches
@@ -482,23 +550,9 @@ jobs:
           path: |
             ${{ runner.temp }}/groups.json
             ${{ runner.temp }}/nix.jsonl
+            ${{ runner.temp }}/cache-id
+            ${{ runner.temp }}/candidate/roots
           if-no-files-found: error
-
-      - name: Prepare approved R2 roots
-        if: &publish-r2 needs.plan.outputs.publish-r2 == 'true' && (matrix.group == 'runtime' || (matrix.system == 'aarch64-darwin' && matrix.group == 'checks'))
-        env:
-          SYSTEM: ${{ matrix.system }}
-          CHECK: ${{ matrix.check }}
-        run: bash .github/ci/r2.sh prepare
-
-      - name: Publish signed results and selected inputs to R2
-        if: *publish-r2
-        env: &r2-credentials
-          R2_CACHE: ${{ vars.R2_CACHE }}
-          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-          R2_SIGNING_KEY: ${{ secrets.R2_SIGNING_KEY }}
-        run: bash .github/ci/r2.sh publish
 
       - name: Publish successful outputs and build dependencies to Cachix
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CACHIX_CACHE != ''
@@ -568,11 +622,13 @@ jobs:
       ((github.event_name == 'workflow_dispatch' && inputs.check == 'rewind-heartbeat') ||
       (needs.required-ci.result == 'success' && github.repository == 'dvicory/homelab' &&
       github.event_name == 'push' && github.ref == 'refs/heads/main' && github.sha == github.workflow_sha &&
-      (vars.CACHIX_CACHE == 'dvicory-homelab' || needs.plan.outputs.publish-r2 == 'true')))
+      (vars.CACHIX_CACHE == 'dvicory-homelab' || needs.plan.outputs.publish-nimbus == 'true')))
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     environment:
-      name: ${{ needs.plan.outputs.publish-r2 == 'true' && 'r2-publish' || github.event_name == 'push' && 'cachix-publish' || '' }}
+      name: ${{ github.event_name == 'push' && vars.CACHIX_CACHE != '' && 'cachix-publish' || '' }}
+    outputs:
+      transfer: ${{ steps.transfer.outcome == 'success' && steps.transfer.outputs.artifact-id || '' }}
     steps:
       - *monitor-publication
       - *checkout
@@ -589,12 +645,57 @@ jobs:
           CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
           CACHIX_CACHE: ${{ vars.CACHIX_CACHE }}
         run: nix shell --inputs-from . nixpkgs#cachix --command cachix push "$CACHIX_CACHE" "$(readlink -f "$RUNNER_TEMP/qualified")"
-      - name: Publish qualified Rewind inputs to R2
-        if: needs.plan.outputs.publish-r2 == 'true' && steps.qualify.outputs.publish == 'true'
-        env: *r2-credentials
+      - name: Stage only a newly qualified heartbeat driver
+        id: stage
+        if: >-
+          needs.plan.outputs.publish-nimbus == 'true' && steps.qualify.outputs.publish == 'true' &&
+          needs.required-ci.outputs.rewind != '' && needs.required-ci.outputs.rewind != '[]'
+        env:
+          SYSTEM: x86_64-linux
+          CHECK: rewind
+        run: bash .github/ci/nimbus.sh stage
+      - *transfer
+
+  publish-nimbus:
+    needs: [plan, required-ci, rewind]
+    if: >-
+      !cancelled() && needs.plan.outputs.publish-nimbus == 'true' &&
+      needs.required-ci.result == 'success' && needs.required-ci.outputs.attempt == github.run_attempt &&
+      (needs.required-ci.outputs.ids != '' || (needs.rewind.result == 'success' && needs.rewind.outputs.transfer != ''))
+    runs-on: ubuntu-24.04
+    environment: nimbus-publish
+    steps:
+      - *monitor-publication
+      - *checkout
+      - name: Check the exact main run and completed gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/release/verify_source.py --run "$GITHUB_RUN_ID" --sha "$GITHUB_SHA" --attempt "$GITHUB_RUN_ATTEMPT" --output "$RUNNER_TEMP/source-facts"
+      - *install-nix
+      - name: Prepare the pinned publisher before importing build products
         run: |
-          readlink -f "$RUNNER_TEMP/qualified" > "$RUNNER_TEMP/r2-roots"
-          bash .github/ci/r2.sh publish
+          cli=$(nix build --no-link --print-out-paths .#nimbus)
+          echo "NIMBUS_CLI=$cli" >> "$GITHUB_ENV"
+      - name: Download only selected artifacts from this run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.required-ci.outputs.ids }},${{ needs.rewind.result == 'success' && needs.rewind.outputs.transfer || '' }}
+          path: ${{ runner.temp }}/incoming
+          digest-mismatch: error
+      - name: Verify and import selected paths on this disposable runner
+        env:
+          ROOTS: ${{ needs.required-ci.outputs.roots }}
+          REWIND: ${{ needs.rewind.result == 'success' && needs.rewind.outputs.transfer != '' && needs.required-ci.outputs.rewind || '[]' }}
+        run: |
+          APPROVED=$(jq -c --argjson rewind "$REWIND" '. + ($rewind | map(. + "\n"))' <<< "$ROOTS")
+          EXPECTED=$(jq --argjson rewind "$REWIND" 'length + (if ($rewind | length) > 0 then 1 else 0 end)' <<< "$ROOTS")
+          export APPROVED EXPECTED
+          bash .github/ci/nimbus.sh import
+      - name: Publish to the homelab cache
+        env:
+          NIMBUS_ENDPOINT: https://nix-cache.bzfx.net
+          NIMBUS_AUTH_TOKEN: ${{ secrets.NIMBUS_AUTH_TOKEN }}
+        run: bash .github/ci/nimbus.sh push
 
   helper-release:
     name: Publish main helpers
@@ -629,8 +730,8 @@ jobs:
 
   native-applications:
     name: ${{ matrix.name }} (${{ matrix.system }})
-    needs: [plan, inventory]
-    if: needs.inventory.outputs.native == 'true'
+    needs: [plan, inventory, shared-inputs]
+    if: ${{ !cancelled() && needs.inventory.result == 'success' && needs.inventory.outputs.native == 'true' }}
     runs-on: *hosted-runner
     strategy:
       fail-fast: false
@@ -870,6 +971,11 @@ jobs:
           if-no-files-found: error
 
   required-ci:
+    outputs:
+      ids: ${{ steps.verified-cache.outputs.ids }}
+      attempt: ${{ steps.verified-cache.outputs.attempt }}
+      roots: ${{ steps.verified-cache.outputs.roots }}
+      rewind: ${{ steps.verified-cache.outputs.rewind }}
     permissions:
       actions: read
       contents: read
@@ -882,6 +988,7 @@ jobs:
       - runtime
       - linux
       - bootstrap-darwin-builder
+      - packages
       - build
       - darwin-build
       - native-applications
@@ -919,6 +1026,7 @@ jobs:
                   and $event != "pull_request")
                 or (.key == "darwin-build" and $jobs["bootstrap-darwin-builder"].outputs.dispatch != "true")
                 or (.key == "bootstrap-darwin-builder" and ($jobs.plan.outputs.topology | fromjson | .darwin | not))
+                or (.key == "packages" and $jobs.plan.outputs["publish-nimbus"] != "true")
                 or (.key == "build" and $jobs.inventory.outputs.build == "false")
                 or (.key == "native-applications" and $jobs.inventory.outputs.native == "false")
                 then "skipped" else "success" end))' <<< "$RESULTS"
@@ -941,6 +1049,7 @@ jobs:
           pattern: runtime-batch-${{ github.run_id }}-*
           path: ${{ runner.temp }}/batches
       - name: Reject missing platforms executions or checked report bytes
+        id: verified-cache
         if: >-
           success() || (!cancelled() && steps.roles.outcome == 'failure' &&
           steps.failures.outcome == 'success' && needs.workflow-security.result == 'success')
@@ -949,6 +1058,7 @@ jobs:
           TOPOLOGY: ${{ needs.plan.outputs.topology }}
           PYTHONPATH: modules/tests/kubernetes/_kubernetes-api
           ROLES: ${{ steps.roles.outcome }}
+          PUBLISH_NIMBUS: ${{ needs.plan.outputs.publish-nimbus }}
         run: |
           if [[ "$ROLES" == failure ]]; then
             python3 .github/ci/verify.py "$RUNNER_TEMP" --observations

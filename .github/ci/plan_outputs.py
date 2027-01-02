@@ -129,11 +129,17 @@ def build_outputs(root, system, batch):
         raise SystemExit(f'{len(failed)} declared builds failed')
 
 
-def darwin_plan(groups, graph, builder, proofs):
+def package_batches():
+    return {row['system']: row['group'] for row in json.loads(os.getenv('PACKAGE_GROUPS', '[]'))}
+
+
+def darwin_plan(groups, graph, builder, proofs, delegated=None):
     bundle = dict(receipts=[], artifacts=[], inventories={})
     rows = []
     transfer = {}
     for name, members in groups.items():
+        if name == delegated:
+            continue
         if members is None:
             rows.append(group_row(DARWIN, name))
             continue
@@ -206,7 +212,7 @@ def darwin(root):
         groups['checks'] = {'checks': graph['fast']}
     builder = dict(system='aarch64-linux', role='bootstrap', group='darwinLinuxBuilder', check='',
                    artifact=topology['builder'])
-    bundle, rows, transfer = darwin_plan(groups, graph, builder, proofs)
+    bundle, rows, transfer = darwin_plan(groups, graph, builder, proofs, package_batches().get(DARWIN))
     if transfer:
         if 'checks' in transfer:
             transfer['checks']['inventory'] = graph['inventory']
@@ -226,7 +232,7 @@ def check_row(system, entry):
                 artifact=quote(entry['name'], safe=''), requirements=entry['requirements'])
 
 
-def partition(plan, event, proofs=(), environments=()):
+def partition(plan, event, proofs=(), environments=(), delegated=None):
     rows, applications, reuse = [], [], {}
     for system, platform in plan.items():
         for application in platform['nativeApplications']:
@@ -247,14 +253,14 @@ def partition(plan, event, proofs=(), environments=()):
             rows.append(check_row(system, entry))
         if event != 'pull_request':
             rows.extend(group_row(system, group) for group in platform['groups']
-                        if system != DARWIN or group == 'checks')
+                        if (system != DARWIN or group == 'checks') and group != (delegated or {}).get(system))
     return rows, applications, reuse
 
 
 def inventory(root):
     plan = json.loads((root / 'check-inventory.json').read_bytes())
     proofs = load(root)
-    rows, apps, reuse = partition(plan, os.environ['GITHUB_EVENT_NAME'], proofs, runners(root))
+    rows, apps, reuse = partition(plan, os.environ['GITHUB_EVENT_NAME'], proofs, runners(root), package_batches())
     if check := os.environ.get('CHECK'):
         system, = plan
         rows = [check_row(system, e) for e in plan[system]['inventory']['inventory'] if e['name'] == check]
