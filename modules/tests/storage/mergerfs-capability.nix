@@ -6,7 +6,7 @@
   perSystem =
     { pkgs, system, ... }:
     let
-      mergerfsLib = import ../den/aspects/services/_mergerfs.nix { inherit lib; };
+      mergerfsLib = import ../../den/aspects/services/_mergerfs.nix { inherit lib; };
       poolUnit = mergerfsLib.unitNameFor "/srv/media/data";
       mediaRoot = {
         group = "media";
@@ -61,12 +61,13 @@
         den = { };
         inherit lib pkgs;
       };
-      mergerfs = (import ../den/aspects/services/mergerfs.nix aspectArgs).den.aspects.services.mergerfs;
+      mergerfs =
+        (import ../../den/aspects/services/mergerfs.nix aspectArgs).den.aspects.services.mergerfs;
       mediaNamespace =
-        (import ../den/aspects/services/media-namespace.nix aspectArgs)
+        (import ../../den/aspects/services/media-namespace.nix aspectArgs)
         .den.aspects.services.media-namespace;
       storageRoots =
-        (import ../den/aspects/services/storage-roots.nix aspectArgs).den.aspects.services.storage-roots;
+        (import ../../den/aspects/services/storage-roots.nix aspectArgs).den.aspects.services.storage-roots;
       test = pkgs.testers.runNixOSTest {
         name = "mergerfs-capability";
         requiredFeatures.kvm = true;

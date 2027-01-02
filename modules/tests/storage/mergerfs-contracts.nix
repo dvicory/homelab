@@ -3,7 +3,7 @@
   ...
 }:
 let
-  mergerfs = import ../den/aspects/services/_mergerfs.nix { inherit lib; };
+  mergerfs = import ../../den/aspects/services/_mergerfs.nix { inherit lib; };
 
   valid = {
     "/srv/media/data".branches = [

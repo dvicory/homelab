@@ -1,6 +1,4 @@
-# Runs modules/tests/classify-legacy-media.sh as root in a VM with the media
-# group, against the real prepare-luks-storage readers. The build sandbox
-# cannot set setgid bits, so the test needs a VM.
+# The build sandbox cannot set the setgid bits needed to classify media.
 {
   lib,
   ...
@@ -15,18 +13,18 @@
         nodes.machine =
           { pkgs, ... }:
           {
-          system.stateVersion = "26.05";
-          users.groups.media.gid = 505;
-          environment.systemPackages = [
-            pkgs.acl
-            pkgs.python3
-          ];
-        };
+            system.stateVersion = "26.05";
+            users.groups.media.gid = 505;
+            environment.systemPackages = [
+              pkgs.acl
+              pkgs.python3
+            ];
+          };
         testScript = ''
           start_all()
           machine.succeed(
-              "PREPARE_LUKS_STORAGE=${../../pkgs/by-name/prepare-luks-storage/prepare-luks-storage.sh} "
-              "CLASSIFY_LEGACY_MEDIA=${../../pkgs/by-name/classify-legacy-media/classify-legacy-media.sh} "
+              "PREPARE_LUKS_STORAGE=${../../../pkgs/by-name/prepare-luks-storage/prepare-luks-storage.sh} "
+              "CLASSIFY_LEGACY_MEDIA=${../../../pkgs/by-name/classify-legacy-media/classify-legacy-media.sh} "
               "bash ${./classify-legacy-media.sh} >&2"
           )
         '';
