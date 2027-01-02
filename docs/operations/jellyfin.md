@@ -364,8 +364,8 @@ producer first, then select it only after normal main publication verifies it:
    the normal main workflow to publish and anonymously verify the new release.
 4. In the consumer PR, select that verified record as above and update the
    reviewed release in `modules/den/aspects/kubernetes/services/jellyfin.nix`,
-   the expected release in `modules/tests/jellyfin-contracts.nix`, and stock
-   image constants in `modules/tests/prod-home-replacement.py`. Selected
+   the expected release in `modules/tests/media/jellyfin-contracts.nix`, and stock
+   image constants in `modules/tests/compute/prod-home-replacement.py`. Selected
    source, patch and stock runtime metadata come from the same immutable
    release; changing an unselected producer must not change the running one.
 5. Run `nix run .#sync-prod-home-manifests`, commit the generated changes

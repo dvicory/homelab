@@ -8,8 +8,8 @@
   perSystem =
     { pkgs, system, ... }:
     let
-      environment = ../../generated/manifests/prod-home;
-      policyDirectory = ../../assets/media-policy;
+      environment = ../../../generated/manifests/prod-home;
+      policyDirectory = ../../../assets/media-policy;
       cluster = config.den.clusters.prod-home // {
         routes = config.flake.clusterRoutes.prod-home.routes;
       };
@@ -1180,7 +1180,7 @@
             touch "$out"
           '';
       checks.seerr-credential-boundary = pkgs.runCommand "seerr-credential-boundary" { } ''
-        ${pkgs.nodejs_22}/bin/node ${./seerr-credential-boundary.mjs} ${../den/aspects/kubernetes/services/seerr.mjs}
+        ${pkgs.nodejs_22}/bin/node ${./seerr-credential-boundary.mjs} ${../../den/aspects/kubernetes/services/seerr.mjs}
         touch "$out"
       '';
     };

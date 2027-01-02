@@ -50,7 +50,7 @@ let
   };
 
   # Refuses partial /config before anything can write to it. The script is a
-  # separate file so modules/tests/jellyfin-contracts.nix can run it against
+  # separate file so modules/tests/media/jellyfin-contracts.nix can run it against
   # empty, partial and initialized fixtures on any system.
   preflight = writeShellApplication {
     name = "jellyfin-provision-preflight";
