@@ -42,7 +42,7 @@ with tempfile.TemporaryDirectory(prefix='media-oracle-') as tmp:
     near[0] += 1
     actual = out / 'near.yuv'
     actual.write_bytes(near)
-    assert gate.validate(out, 'near-lossy', ref, actual, 'yuv420p', False) > 30
+    assert 30 < gate.validate(out, 'near-lossy', ref, actual, 'yuv420p', False) < float('inf')
     try:
         gate.validate(out, 'near-exact', ref, actual, 'yuv420p', True)
     except ValueError:
@@ -63,6 +63,7 @@ with tempfile.TemporaryDirectory(prefix='media-oracle-') as tmp:
     samples = gate.struct.unpack(f'<{len(ten) // 2}H', ten)
     widened8 = gate.pack10([v & ~3 for v in samples])
     regenerated = gate.pack10([(v & ~3) | (i % 4) for i, v in enumerate(samples)])
+    frozen = gate.pack10([(v & ~3) | (samples[i % gate.FRAME] & 3) for i, v in enumerate(samples)])
     chroma8 = gate.pack10([v & ~3 if gate.W * gate.H <= i % gate.FRAME < gate.W * gate.H * 5 // 4
                           else v for i, v in enumerate(samples)])
     tied = list(samples)
@@ -70,12 +71,13 @@ with tempfile.TemporaryDirectory(prefix='media-oracle-') as tmp:
         start = y * gate.W + 16
         tied[start:start + 16] = [samples[start] - 1] * 16
     gate.precision_oracle(ten, gate.pack10(tied))
-    for name, bad in [('widened8', widened8), ('regenerated-residues', regenerated), ('chroma8', chroma8)]:
+    for name, bad in [('widened8', widened8), ('regenerated-residues', regenerated),
+                      ('frozen-residues', frozen), ('chroma8', chroma8)]:
         actual = out / (name + '.yuv')
         actual.write_bytes(bad)
         # High PSNR does not prove retained source low-bit information.
-        assert gate.validate(out, name + '-lossy', ref10, actual,
-                             'yuv420p10le', False, 'yuv420p10le') > 30
+        assert 30 < gate.validate(out, name + '-lossy', ref10, actual,
+                                  'yuv420p10le', False, 'yuv420p10le') < float('inf')
         try:
             gate.precision_oracle(ten, bad)
         except ValueError:

@@ -21,8 +21,11 @@ static bool check(const char *ir, bool assembly, bool expected) {
   std::ostringstream output;
   std::string error;
   bool translated = llvm::writeSpirv(module.get(), options, output, error);
+  const auto binary = output.str();
   if (translated != expected ||
-      (translated && !SPIRV::isSpirvBinary(output.str()))) {
+      (translated && !SPIRV::isSpirvBinary(binary)) ||
+      (translated && assembly &&
+       binary.find("SPV_INTEL_inline_assembly") == std::string::npos)) {
     std::cerr << "Unexpected library translation result: " << error << '\n';
     return false;
   }

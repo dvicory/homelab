@@ -101,10 +101,10 @@ pkgs.writeShellApplication {
         shift
         if [[ "$gate" == ffmpeg-opencl ]]; then
           exec timeout --kill-after=5s 150s ${pkgs.python3}/bin/python \
-            ${./gates}/ffmpeg_opencl_checked.py --ffmpeg ${ffmpeg}/bin/ffmpeg "$@"
+            ${./gates}/ffmpeg-opencl-check.py --ffmpeg ${ffmpeg}/bin/ffmpeg "$@"
         elif [[ "$gate" == openvino ]]; then
           exec timeout --kill-after=5s 180s ${python}/bin/python \
-            ${./gates}/official_openvino_checked.py \
+            ${./gates}/openvino-check.py \
             --model ${model} --sample ${sample} --image ${image} "$@"
         else
           exec timeout --kill-after=5s 60s ${apiChecks}/bin/"$gate" \
@@ -114,7 +114,7 @@ pkgs.writeShellApplication {
       self-test)
         # CPU-only corruption-rejecting oracles; not hardware acceptance.
         ${pkgs.python3}/bin/python ${./gates}/test-media-gate.py
-        exec ${python}/bin/python ${./gates}/official_openvino_checked.py --self-test
+        exec ${python}/bin/python ${./gates}/openvino-check.py --self-test
         ;;
       -h|--help)
         printf '%s\n' \

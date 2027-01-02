@@ -168,6 +168,7 @@ main(int argc, char **argv)
    for (unsigned phase = 0; phase < 4; phase++) {
       struct release source = attach_busy_fence(argv[3], prime.fd);
       struct drm_i915_gem_wait wait = { .bo_handle = create.handle };
+      errno = 0;
       int ret = media_ioctl(gpu_fd, DRM_IOCTL_I915_GEM_WAIT, &wait);
       int error = errno;
       check(ret == -1 && error == ETIME && wait.timeout_ns == 0,
@@ -181,17 +182,20 @@ main(int argc, char **argv)
       const int64_t requested = phase == 0 ? 20000000 : phase == 1 ? -7 : 1000000000;
       wait.timeout_ns = requested;
       int64_t start = now_ns();
+      errno = 0;
       ret = media_ioctl(gpu_fd, DRM_IOCTL_I915_GEM_WAIT, &wait);
       error = errno;
       int64_t elapsed = now_ns() - start;
-      if (phase != 0)
+      if (phase != 0) {
          require(pthread_join(releaser, NULL) == 0, "join wait observer");
-      check(source.error == 0, "VGEM signal/close and interrupt operations succeed");
+         check(source.error == 0, "VGEM signal/close and interrupt operations succeed");
+      }
       if (phase == 0) {
          check(ret == -1 && error == ETIME && wait.timeout_ns == 0 &&
                elapsed >= requested,
                "finite busy wait honors its deadline before fence signal");
          struct drm_i915_gem_wait probe = { .bo_handle = create.handle };
+         errno = 0;
          check(media_ioctl(gpu_fd, DRM_IOCTL_I915_GEM_WAIT, &probe) == -1 && errno == ETIME,
                "reservation remains busy after finite timeout");
       } else if (phase == 1) {

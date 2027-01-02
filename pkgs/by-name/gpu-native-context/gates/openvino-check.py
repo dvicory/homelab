@@ -24,14 +24,21 @@ def require_gpu(devices):
         raise RuntimeError(f"Expected GPU.0 execution only: {devices!r}")
 
 
-def check(gpu, cpu, devices):
-    require_gpu(devices)
-    if gpu.size != 1000 or gpu.shape != cpu.shape or not np.isfinite(gpu).all() or not np.isfinite(cpu).all():
-        raise RuntimeError("Invalid public-model output")
+def check_reference(cpu):
+    if cpu.size != 1000 or not np.isfinite(cpu).all():
+        raise RuntimeError("Invalid public-model reference")
     if np.ptp(cpu) < 0.1:
         raise RuntimeError("Degenerate classification reference")
+    if int(np.argmax(cpu)) != 258:
+        raise RuntimeError("CPU reference does not classify the public dog as Samoyed")
+
+
+def check(gpu, cpu, devices):
+    require_gpu(devices)
+    if gpu.shape != cpu.shape or not np.isfinite(gpu).all():
+        raise RuntimeError("Invalid public-model output")
     np.testing.assert_allclose(gpu, cpu, rtol=0.05, atol=0.01)
-    if int(np.argmax(gpu)) != 258 or int(np.argmax(cpu)) != 258:
+    if int(np.argmax(gpu)) != 258:
         raise RuntimeError("Public dog image must classify as ImageNet class 258 (Samoyed)")
 
 
@@ -116,9 +123,8 @@ def run(args):
     cpu, cpu_devices = execute_sample(args.sample, prepared_model, image_path, "CPU")
     if cpu_devices != ["CPU"]:
         raise RuntimeError(f"Unexpected reference execution devices: {cpu_devices!r}")
+    check_reference(cpu)
     np.save(args.output_dir / "cpu-output.npy", cpu)
-    if int(np.argmax(cpu)) != 258:
-        raise RuntimeError("CPU reference does not classify the public dog as Samoyed")
     if args.reference_only:
         print(f"CPU REFERENCE ONLY top1={int(np.argmax(cpu))}; GPU acceptance NOT RUN", flush=True)
         return
@@ -141,6 +147,15 @@ if __name__ == "__main__":
     if args.self_test:
         values = np.arange(1000, dtype=np.float32)
         values[258] = 2000
+        invalid = values.copy()
+        invalid[258] = np.nan  # argmax still reports the expected class.
+        try:
+            check_reference(invalid)
+        except RuntimeError:
+            pass
+        else:
+            raise RuntimeError("Reference oracle accepted a nonfinite score")
+        check_reference(values)
         check(values * .99, values, ["GPU.0"])
         for devices in ([], ["CPU"], ["GPU.0", "CPU"]):
             try:

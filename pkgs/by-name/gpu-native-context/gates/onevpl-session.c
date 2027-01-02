@@ -55,7 +55,6 @@ int main(int argc, char **argv)
     MFX(MFXQueryVersion(session, &version));
     memset(&platform, 0, sizeof(platform));
     MFX(MFXVideoCORE_QueryPlatform(session, &platform));
-    printf("PASS hardware oneVPL session impl=%#x API=%u.%u adapter=%u device=%#x; codec gates still required\n", implementation, version.Major, version.Minor, platform.MediaAdapterType, platform.DeviceId);
     result = 0;
 done:
     if (session) { mfxStatus s = MFXClose(session); if (s != MFX_ERR_NONE) result = 1; }
@@ -63,5 +62,7 @@ done:
     if (loader) MFXUnload(loader);
     if (initialized && vaTerminate(display) != VA_STATUS_SUCCESS) result = 1;
     if (fd >= 0 && close(fd)) result = 1;
+    if (result == 0)
+        printf("PASS hardware oneVPL session impl=%#x API=%u.%u adapter=%u device=%#x; codec gates still required\n", implementation, version.Major, version.Minor, platform.MediaAdapterType, platform.DeviceId);
     return result;
 }

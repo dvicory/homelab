@@ -163,7 +163,7 @@ def fixture10():
                     # Their low-bit order changes spatially and temporally,
                     # so quantizing to 8-bit then inventing residues fails.
                     base = 64 + 4 * ((43 * plane + 31 * row + 61 * group + 7 * t) % 200)
-                    planes.append(base + (col % 4 + t + row + plane) % 4)
+                    planes.append(base + (col + row + plane) % 4)
         frames.append(pack10(planes))
     return b''.join(frames)
 
