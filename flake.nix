@@ -83,6 +83,10 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
     llm-agents.url = "github:numtide/llm-agents.nix/c4fe91eee512d8278f2593fc8f544829c76c84f8";
+    nimbus = {
+      url = "github:kclejeune/nimbus/v0.10.2";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
     nix-darwin = {
       url = "github:LnL7/nix-darwin";
       inputs.nixpkgs.follows = "nixpkgs";

@@ -1631,6 +1631,27 @@
         "type": "github"
       }
     },
+    "nimbus": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1792864583,
+        "narHash": "sha256-ps93Wa03NrJ2suVWj75xACvdZU70ZDXcejV6ZErBzQo=",
+        "owner": "kclejeune",
+        "repo": "nimbus",
+        "rev": "c01b80605bab76077531d86fdb42534028f863ac",
+        "type": "github"
+      },
+      "original": {
+        "owner": "kclejeune",
+        "ref": "v0.10.2",
+        "repo": "nimbus",
+        "type": "github"
+      }
+    },
     "nix-darwin": {
       "inputs": {
         "nixpkgs": [
@@ -2207,6 +2228,7 @@
         "import-tree": "import-tree_2",
         "lanzaboote": "lanzaboote",
         "llm-agents": "llm-agents",
+        "nimbus": "nimbus",
         "nix-darwin": "nix-darwin",
         "nixhelm": "nixhelm",
         "nixidy": "nixidy",
