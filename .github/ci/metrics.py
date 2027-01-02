@@ -62,6 +62,7 @@ def pull(pr):
                     result[field] = elapsed
     result['ci'] = bool(result['merged'] and any(path.startswith((
         '.github/ci/', '.github/workflows/ci.yml', '.github/workflows/runtime.yml',
+        '.github/workflows/cache-packages.yml',
         'modules/flake/ci.nix', 'modules/den/policies/verification.nix')) for path in changed_paths(pr)))
     if result['ci']:
         result['title'] = pr['title'][:120]

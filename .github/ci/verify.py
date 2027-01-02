@@ -411,6 +411,31 @@ def coverage_summary(base, current):
     return "\n".join(lines)
 
 
+def cache_transfers(inputs, run, attempt):
+    """Only fresh, accepted workers can send a closure to the publisher."""
+    rewind = json.loads((inputs / f"check-inventory-x86_64-linux-checks-{run}/rewind-inputs.json").read_bytes())
+    transfers = {}
+    for path in inputs.glob(f"ci-receipt-*-{run}/cache-id"):
+        receipts = json.loads(path.with_name("groups.json").read_bytes())["receipts"]
+        if not receipts or any(r["attempt"] != attempt for r in receipts):
+            continue
+        require(all(r["role"] == "build" and not r.get("reusedFrom") for r in receipts), "not a fresh build")
+        if all(r["system"] == "aarch64-darwin" and r["group"] == "checks" for r in receipts):
+            allowed = (inputs / f"check-inventory-aarch64-darwin-checks-{run}/evaluation-paths").read_text().splitlines()
+        else:
+            receipt, = receipts
+            require(receipt["group"] == "runtime", "unexpected cache publisher")
+            build, = receipt["build"]
+            allowed = set(build["outputs"].values())
+        roots = (path.parent / "candidate/roots").read_text()
+        require(roots and all(p in allowed and re.fullmatch(r"/nix/store/[0-9a-z]{32}-[A-Za-z0-9+._?=-]+", p)
+                              and not p.endswith(".drv") for p in roots.splitlines()), "undeclared cache root")
+        artifact = path.read_text().strip()
+        require(artifact.isdecimal() and artifact not in transfers, "invalid cache artifact ID")
+        transfers[artifact] = roots
+    return transfers, rewind
+
+
 if __name__ == "__main__":
     if sys.argv[1] == "--compare":
         base, current = sys.argv[2:]
@@ -457,5 +482,12 @@ if __name__ == "__main__":
             require(not proofs and not reuse, "main proof must be independent")
             fresh = fresh_results(receipts, verified, int(os.environ["GITHUB_RUN_ATTEMPT"]))
             (root / "proof.json").write_text(json.dumps(fresh | {"plan": plan, "partial": observations}))
+            if not observations and os.getenv("PUBLISH_NIMBUS") == "true":
+                transfers, rewind = cache_transfers(inputs, run_id, int(os.environ["GITHUB_RUN_ATTEMPT"]))
+                with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+                    print("ids=" + ",".join(transfers), file=out)
+                    print("roots=" + json.dumps(list(transfers.values())), file=out)
+                    print("rewind=" + json.dumps(rewind), file=out)
+                    print("attempt=" + os.environ["GITHUB_RUN_ATTEMPT"], file=out)
         print("Independent observations verified; missing work still fails CI." if observations else
               "all required platforms, output groups, runtime/native executions, bootstrap and checked report bytes accounted for")

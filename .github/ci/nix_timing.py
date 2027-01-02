@@ -110,7 +110,7 @@ def homelab_inputs(substitutions):
         ["nix", "path-info", "--offline", "--json", "--stdin"], input="\n".join(paths) + "\n", text=True
     ))
     return {p for p in paths if info.get(p) and info[p].get("deriver")
-            and any(sig.startswith(("dvicory-homelab.cachix.org-1:", "homelab-r2-1:"))
+            and any(sig.startswith(("dvicory-homelab.cachix.org-1:", "homelab:"))
                     for sig in info[p].get("signatures", []))}
 
 

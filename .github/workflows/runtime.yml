@@ -40,7 +40,7 @@ jobs:
       - name: Configure shared public caches
         env:
           CACHIX_CACHE: ${{ vars.CACHIX_CACHE }}
-          R2_CACHE: ${{ vars.R2_CACHE }}
+          NIMBUS_PUBLIC_KEY: ${{ vars.NIMBUS_PUBLIC_KEY }}
         run: bash .github/ci/worker.sh
       - name: Verify main receipts and signed substitutes
         id: runtime
@@ -84,7 +84,7 @@ jobs:
       - name: Configure caches and builder capabilities
         env:
           CACHIX_CACHE: ${{ vars.CACHIX_CACHE }}
-          R2_CACHE: ${{ vars.R2_CACHE }}
+          NIMBUS_PUBLIC_KEY: ${{ vars.NIMBUS_PUBLIC_KEY }}
           REQUIRE_KVM: ${{ matrix.requirements.kvm || false }}
           REQUIRE_UID_RANGE: ${{ matrix.requirements.uidRange || false }}
           REQUIRE_CGROUPS: ${{ matrix.requirements.cgroups || false }}

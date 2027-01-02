@@ -28,6 +28,12 @@ let
       inherit darwin;
       linux = lib.filter (lib.hasSuffix "-linux") ciSystems;
       runners = lib.getAttrs ciSystems runners;
+      # Apply the executor's grouping rule without opening any platform's outputs.
+      packageGroups = map (system: {
+        inherit system;
+        runner = runners.${system};
+        group = batchFor system "packages";
+      }) ciSystems;
     };
 
   grouped =
@@ -263,10 +269,9 @@ let
       if lib.hasSuffix "Configurations" group then entries else lib.listToAttrs (flatten [ ] entries)
     ) (builtins.removeAttrs ciEntries.${system} [ "checks" ]);
 
-  batchesFor =
-    system:
+  batchFor =
+    system: category:
     let
-      members = outputMembers.${system};
       dedicated =
         if system == "aarch64-darwin" then
           [ "darwinConfigurations" ]
@@ -276,8 +281,12 @@ let
             "packages"
           ];
     in
-    lib.groupBy (name: if lib.elem name dedicated then name else "development") (
-      builtins.attrNames (lib.filterAttrs (_: group: group != { }) members)
+    if lib.elem category dedicated then category else "development";
+
+  batchesFor =
+    system:
+    lib.groupBy (batchFor system) (
+      builtins.attrNames (lib.filterAttrs (_: group: group != { }) outputMembers.${system})
     );
 
   nativeApplicationsFor =
@@ -372,6 +381,11 @@ let
     );
   };
 
+  nativeArtifact =
+    system: package:
+    assert lib.assertMsg (package.system == system) "Expected a native ${system} cache input: ${package.name}";
+    artifactFor package;
+
   # Build and VM derivations stay lazy until their executor selects them.
   hostedArtifactsFor =
     system:
@@ -431,6 +445,17 @@ in
   perSystem =
     { pkgs, config, ... }:
     {
+      options.hostedPublicPackages = lib.mkOption {
+        type = lib.types.lazyAttrsOf lib.types.package;
+        default = { };
+        description = "Standalone packages whose complete runtime closures may be published before verification.";
+      };
+      config.packages = config.hostedPublicPackages;
+      options.hostedSharedInputs = lib.mkOption {
+        type = lib.types.listOf lib.types.package;
+        default = [ ];
+        description = "Public software shared by hosted builds, independent of test results.";
+      };
       # Only explicit, identical repository checks can share an executor.
       # Keep each native package runnable for local diagnosis.
       options.portableChecks = lib.mkOption {
@@ -529,6 +554,27 @@ in
       ) "No capable hosted executor for: ${lib.concatStringsSep ", " uncovered}";
       lib.genAttrs (builtins.attrNames topology.runners) hostedPlanFor;
     hostedCiArtifacts = lib.genAttrs ciSystems hostedArtifactsFor;
+    hostedCacheInputs = {
+      packages = lib.genAttrs ciSystems (
+        system:
+        withSystem system (
+          { config, ... }:
+          lib.mapAttrs (_: nativeArtifact system) (lib.listToAttrs (flatten [ ] config.hostedPublicPackages))
+        )
+      );
+      shared = withSystem "x86_64-linux" (
+        { config, system, ... }:
+        lib.listToAttrs (
+          map (
+            package:
+            lib.nameValuePair (builtins.unsafeDiscardStringContext package.drvPath) (
+              nativeArtifact system package
+            )
+          ) config.hostedSharedInputs
+        )
+      );
+      rewind = map (experiment: experiment.qualified.outputs.out) (lib.attrValues self.hostedRewind);
+    };
     # Keep the fast checks and the whole VM fleet out of the same evaluator.
     # Bound each heap even as more independent guest graphs are registered.
     hostedRuntime =

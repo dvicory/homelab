@@ -17,7 +17,7 @@ from evidence import (DAY, FORMAT, HISTORY, REPO, failures, _proof, _select, _tr
 from nix_timing import consume
 from plan_outputs import build_outputs, check_members, darwin_plan, declared, partition, record_builds, resolve_outputs
 from plan_runtime import batches, dispatch, join, resolve
-from verify import account, coverage_summary, current_observations, fresh_results, key, load, matches, selected_prior
+from verify import account, cache_transfers, coverage_summary, current_observations, fresh_results, key, load, matches, selected_prior
 
 
 def metadata_path_self_test():
@@ -332,6 +332,24 @@ def test_verification():
     combined = groups(mac)
     combined["tools"] = combined.pop("packages") | combined.pop("futureOutputGroup")
     graph = {"inventory": inventories[mac]}
+    # On main, checks run independently. Delegate the entire tools batch
+    # whether ARM can transfer the other recipes or the Mac must evaluate.
+    outputs = {name: members for name, members in combined.items() if name != "checks"}
+    for projection in (outputs, dict.fromkeys(outputs)):
+        _, ordinary, _ = darwin_plan(projection, {}, builder, [])
+        assert {r["group"] for r in ordinary} == {"tools", "darwinConfigurations"}
+        _, separate, staged = darwin_plan(projection, {}, builder, [], "tools")
+        assert [r["group"] for r in separate] == ["darwinConfigurations"]
+        if projection["darwinConfigurations"] is None:
+            assert not staged
+        else:
+            assert set(staged) == {"darwinConfigurations"}
+            assert staged["darwinConfigurations"]["members"] == outputs["darwinConfigurations"]
+    pushed = {s: p | {"priority": []} for s, p in plan.items()}
+    normal = partition(pushed, "push")[0]
+    dedicated = partition(pushed, "push", delegated={arm: "packages", x86: "packages", mac: "tools"})[0]
+    assert {r["system"] for r in normal if r["group"] == "packages"} == {arm, x86}
+    assert dedicated == [r for r in normal if r["group"] != "packages"]
     _, rows, transfer = darwin_plan(combined, graph, builder, history)
     assert not rows and not transfer
     changed_check = build("changed-check")
@@ -754,8 +772,35 @@ def test_timing():
     assert not builds
 
 
+def test_cache_transfers():
+    with TemporaryDirectory() as tmp:
+        inputs = Path(tmp)
+        inventory = inputs / "check-inventory-x86_64-linux-checks-7"
+        inventory.mkdir()
+        path = "/nix/store/" + "a" * 32 + "-client"
+        (inventory / "rewind-inputs.json").write_text("[]")
+        worker = inputs / "ci-receipt-vm-7"
+        worker.mkdir()
+        (worker / "cache-id").write_text("42")
+        receipt = dict(role="build", attempt=1, group="runtime", system="x86_64-linux", check="vm",
+                       build=[{"outputs": {"out": path}}])
+        (worker / "groups.json").write_text(json.dumps({"receipts": [receipt]}))
+        (worker / "candidate").mkdir()
+        (worker / "candidate/roots").write_text(path + "\n")
+        assert cache_transfers(inputs, "7", 1)[0] == {"42": path + "\n"}
+        assert not cache_transfers(inputs, "7", 2)[0]
+        (worker / "candidate/roots").write_text(path + "\n" + path + "-undeclared\n")
+        try:
+            cache_transfers(inputs, "7", 1)
+        except ValueError as error:
+            assert str(error) == "undeclared cache root"
+        else:
+            raise AssertionError("unrelated output authorized for fleet publication")
+
+
 if __name__ == "__main__":
     test_verification()
     test_evidence()
     test_mixed_batch()
     test_timing()
+    test_cache_transfers()

@@ -200,8 +200,8 @@ def observe(run, artifacts, read, jobs=None, *, coverage=None):
                 return
         add(key, 'executed', row.get('attempt'), row.get('reusedFrom'), row.get('fresh'))
 
-    failures = (fr'ci-(?:metrics-)?failure-(?:build|linux|darwin-build|native-applications|'
-                fr'bootstrap-darwin-builder|execute-[0-9]+)-[0-9]*-{rid}-([1-9][0-9]{{0,3}})')
+    failures = (fr'ci-(?:metrics-)?failure-(?:(?:build|linux|darwin-build|native-applications|'
+                fr'bootstrap-darwin-builder|execute-[0-9]+)-[0-9]*|packages-{SYSTEM})-{rid}-([1-9][0-9]{{0,3}})')
     receipts = fr'ci-receipt-(?:bootstrap|native-[\w.-]+|[\w.-]+-(?:group|runtime-[\w.%+-]+))-{rid}'
     # Limit optional downloads independently of the artifact-list page size.
     for n in limited([n for n in artifacts if re.fullmatch(failures, n)], 16):
