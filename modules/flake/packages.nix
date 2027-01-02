@@ -12,13 +12,26 @@
     })
   ];
 
-  # Every local recipe is available to aspects. Only public outputs belong in CI.
   perSystem =
     { pkgs, ... }:
+    let
+      linux = pkgs.stdenv.hostPlatform.isLinux;
+    in
     {
+      # These outputs and their runtime dependencies may be published to the public cache.
+      hostedPublicPackages = {
+        inherit (pkgs.local) compute-runtime;
+      }
+      // lib.optionalAttrs linux {
+        inherit (pkgs.local)
+          agenix-restart-guard
+          jellyfin-ldap-plugin
+          prepare-luks-storage
+          ;
+      };
+
       packages = {
         inherit (pkgs.local)
-          compute-runtime
           generate-secrets
           helper-release
           install
@@ -27,17 +40,14 @@
           rekey
           ;
       }
-      // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+      // lib.optionalAttrs linux {
         inherit (pkgs.local)
-          agenix-restart-guard
           initrd-show-ip
           initrd-zfs-rollback
           initrd-zfs-setup
           jellarr-image
-          jellyfin-ldap-plugin
           jellyfin-provisioner-image
           kanidm-provision-image
-          prepare-luks-storage
           retained-directories-image
           ;
       };
