@@ -1,6 +1,5 @@
 {
   config,
-  inputs,
   lib,
   ...
 }:
@@ -17,13 +16,7 @@
       computeResources = config.flake.clusterResources.prod-home // {
         inherit (compute) instance retainedPaths;
       };
-      identity =
-        (import ../den/aspects/kubernetes/services/identity.nix {
-          inherit config inputs lib;
-        }).den.aspects.kubernetes.services.identity;
-      argocdAspect =
-        (import ../den/aspects/kubernetes/services/argocd.nix { inherit lib; })
-        .den.aspects.kubernetes.services.argocd;
+      inherit (config.den.aspects.kubernetes.services) argocd gateway identity;
       withPhase =
         phase:
         lib.recursiveUpdate cluster {
@@ -31,7 +24,7 @@
         };
       renderArgocd =
         inventory:
-        argocdAspect.k8s-manifests {
+        argocd.k8s-manifests {
           cluster = inventory;
           routes = inventory.routes;
           config = { inherit oidcClients; };
@@ -48,8 +41,6 @@
           config = { inherit oidcClients; };
           inherit computeResources lib;
         };
-      gateway =
-        (import ../den/aspects/kubernetes/services/gateway.nix { }).den.aspects.kubernetes.services.gateway;
       renderGateway =
         inventory:
         gateway.k8s-manifests {

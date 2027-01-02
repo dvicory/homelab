@@ -35,18 +35,18 @@ let
     hostname: "https://${hostname}/oauth2/callback"
   ) cluster.routes.argocd.hostnames;
   manifests = lib.fileset.toSource {
-    root = ../../generated/manifests/prod-home;
+    root = ../../../generated/manifests/prod-home;
     fileset = lib.fileset.unions [
-      ../../generated/manifests/prod-home/identity
-      ../../generated/manifests/prod-home/identity-retained
-      ../../generated/manifests/prod-home/argocd/ConfigMap-argocd-cm.yaml
-      ../../generated/manifests/prod-home/cluster-dns/ConfigMap-coredns-custom.yaml
-      ../../generated/manifests/prod-home/homarr/StatefulSet-homarr.yaml
-      ../../generated/manifests/prod-home/homarr-retained/Namespace-portal.yaml
-      ../../generated/manifests/prod-home/identity-gateway/SecurityPolicy-argocd-admin.yaml
-      ../../generated/manifests/prod-home/identity-gateway/SecurityPolicy-grafana-admin.yaml
-      ../../generated/manifests/prod-home/monitoring/ConfigMap-grafana.yaml
-      ../../generated/manifests/prod-home/monitoring/Deployment-grafana.yaml
+      ../../../generated/manifests/prod-home/identity
+      ../../../generated/manifests/prod-home/identity-retained
+      ../../../generated/manifests/prod-home/argocd/ConfigMap-argocd-cm.yaml
+      ../../../generated/manifests/prod-home/cluster-dns/ConfigMap-coredns-custom.yaml
+      ../../../generated/manifests/prod-home/homarr/StatefulSet-homarr.yaml
+      ../../../generated/manifests/prod-home/homarr-retained/Namespace-portal.yaml
+      ../../../generated/manifests/prod-home/identity-gateway/SecurityPolicy-argocd-admin.yaml
+      ../../../generated/manifests/prod-home/identity-gateway/SecurityPolicy-grafana-admin.yaml
+      ../../../generated/manifests/prod-home/monitoring/ConfigMap-grafana.yaml
+      ../../../generated/manifests/prod-home/monitoring/Deployment-grafana.yaml
     ];
   };
   k3sPackage = self.nixosConfigurations.${instance}.config.services.k3s.package;
@@ -56,14 +56,9 @@ in
     { pkgs, system, ... }:
     lib.optionalAttrs (system == "x86_64-linux") (
       let
-        identityAspect =
-          (import ../den/aspects/kubernetes/services/identity.nix {
-            inherit config lib;
-            inputs.self = self;
-          }).den.aspects.kubernetes.services.identity;
         renderIdentity =
           inventory:
-          (identityAspect.k8s-manifests {
+          (config.den.aspects.kubernetes.services.identity.k8s-manifests {
             cluster = inventory;
             inherit lib;
             inherit (inventory) routes;

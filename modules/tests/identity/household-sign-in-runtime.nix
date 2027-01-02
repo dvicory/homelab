@@ -17,7 +17,7 @@ in
           let
             domain = builtins.head config.flake.clusterRoutes.${cluster}.routes.idm.hostnames;
             supplied = config.flake.verification.clusters.${cluster}.artifacts;
-            root = ../../generated/manifests + "/${cluster}";
+            root = ../../../generated/manifests + "/${cluster}";
             inputs =
               lib.concatMap (role: supplied.${role} or (throw "${suite}: ${cluster} does not supply ${role}"))
                 [
