@@ -37,9 +37,20 @@ den.infrastructure = {
 
 The [resolver](plant.nix) follows each numbered pair of faces and its patch cord to the active port. Model a keystone as a one-port panel. Either or both ends can have passive connections. Leave the AP end alone for a direct plug. Each patch cord must participate in a complete path. Unused panel positions need no cable.
 
-Use `equipment.omada.sockets.ap` to record a verified faceplate number as a string. The catalog currently describes the [V2 copper ports](https://static.tp-link.com/upload/product-overview/2026/202605/20260519/SG3218XP-M2%28UN%29%202.0_datasheet.pdf#page=3). The two SFP+ cages are counted separately. An unknown mapping leaves the exported socket null. These records do not authorize switch writes.
-
 **Power** follows the supplier and the specific drop for each AP. The local supply assumption still covers the other equipment. The existing alternate garage feed is hypothetical. The five runs in the office-to-garage bundle share a failure scenario. Neither AP drop belongs to that bundle.
+
+## Plan switch ports
+
+In **Physical**, choose a switch and candidate model. Select a link to highlight suitable sockets or select a socket to see which links it could carry. **Trace cable** follows the physical peer, even where a VLAN ends in a VM.
+
+The [planner](ports.nix) combines the [catalog](catalog.nix), [link requirements](../network/links.nix), resolved cabling, AP power inputs and recorded assignments. It checks whether all links fit at once without reusing a socket. Individual highlights show local compatibility. A successful fit does not reserve a socket or verify a transceiver, license, link speed or forwarding state.
+
+- The [Omada V2](https://www.omadanetworks.com/us/business-networking/omada-switch-access-pro/sg3218xp-m2/v2/) has two uplink cages. A and B are placeholders. Home reserves PoE++ on ports 1–4 for the two AP drops. The [EAP787](https://www.omadanetworks.com/us/business-networking/omada-wifi-ceiling-mount/eap787/) also accepts PoE+. The sum of device ratings excludes cable losses.
+- The [CRS305](https://mikrotik.com/product/crs305_1g_4s_in) and [CRS309](https://mikrotik.com/product/crs309_1g_8s_in) have four and eight SFP+ cages respectively. The T730 copper trunk needs a compatible module. The PoE input is separate from the switch power budget.
+- The [ICX 7250 variants](https://docs.ruckusnetworks.com/prod/ruckus-docs/icx7250-installguide/%24/RuckusICX7250SwitchTechnicalSpecificationsGUID-A333FDA4-68CA-46D1-BB78-4A2B7F1DA37C5en-US) have different uplinks. The 24G lacks 10 Gb/s uplinks. Check the stack unit and enabled speeds before using any port names.
+- NETGEAR SFP use varies by [older](https://www.downloads.netgear.com/files/GDC/GS716TV2/GS716T_GS724T%20HIG%20august2012.pdf#page=7) and [newer](https://www.downloads.netgear.com/files/GDC/GS716TV3/GS716Tv3_DS.pdf#page=3) revisions. The copper-only option assumes media conversion on fiber 4.
+
+After verifying hardware, set the equipment model to a concrete catalog key. Record a socket as a string in `equipment.omada.sockets.ap`, for example. Until then the exported socket stays null. No switch writer consumes these records.
 
 ## Fleet and connectivity
 
@@ -50,6 +61,20 @@ In **Segments**, choose a network to see why each endpoint needs it. The [member
 The [fleet resolver](fleet.nix) accepts independent sites, local VLAN numbers and multiple overlays. VPN membership and an exit offer are inventory facts. They cannot approve a route, grant access or change a client’s default gateway. The personal overlay currently records only the host identity included by the hypervisor configuration. It excludes boot and workload identities. Switch plans, application traces and the failover checks remain specific to home.
 
 The [isolated sites check](../../tests/infrastructure-sites.nix) uses the same schemas for a three-site example. It exercises shared Tailscale membership, an optional second VPN, and an exit offer. The fixture never enters the fleet export. It tests declarations only.
+
+## Explore a possible expansion
+
+Build the [remote sites example](../../../examples/infrastructure/remote-sites.nix) separately. Select **Declared only** to hide the additions. Select a machine to inspect its local attachments and exit offer.
+
+```sh
+nix build "path:$PWD#infrastructure-explorer-remote-sites" --out-link result-plan
+open result-plan/index.html
+nix eval --json "path:$PWD#infrastructurePlans.remote-sites.added" | jq
+```
+
+The [plan evaluator](planning.nix) uses the same Den schemas in a separate evaluation. It resolves only the new sites first. It can add members to an existing VPN with the same provider. It rejects reused IDs, references to existing hosts, and remote endpoints on local segments. The result contains the combined fleet and a separate list of additions. In this example the provider and local network names are illustrative. Addresses, prefixes and routes remain unspecified.
+
+The normal explorer, inventory, host definitions and home router do not import this example. To adopt a site, move the confirmed declarations into the relevant modules below, remove them from the example and check both builds. Adding a managed host and configuring its VPN are separate steps.
 
 ## Try three paths
 
@@ -66,7 +91,7 @@ Use **Save JSON** in one revision, then **Compare JSON** in another. The compari
 | Hardware capabilities | [Model catalog](catalog.nix) |
 | Room, power source or physical asset | [Equipment](equipment.nix) |
 | Patch cable or inter-room run | [Cabling](cabling.nix) |
-| Cable profile and port VLANs | [Links](../network/links.nix) |
+| Cable profile, port requirements and VLANs | [Links](../network/links.nix) |
 | Subnet and VLAN number | [Segments](../network/segments.nix) |
 | Gateway providers, SSIDs, local attachments, guest placement and VPN participants | [Services](../network/services.nix) |
 | Host addresses and compute devices | [Host configuration](../hosts/hvn-hyp1/default.nix) |
@@ -85,7 +110,7 @@ nix eval --json "path:$PWD#infrastructure.fleet.sites.home.requirements" | jq
 nix eval --json "path:$PWD#infrastructure.inventory.hosts.hvn-hyp1" | jq
 nix eval --json "path:$PWD#infrastructure.switches.mikrotik.primary" | jq
 system=$(nix eval --impure --raw --expr builtins.currentSystem)
-nix build --no-link "path:$PWD#checks.$system.infrastructure-plant" "path:$PWD#checks.$system.infrastructure-sites" "path:$PWD#checks.$system.infrastructure-export" "path:$PWD#checks.$system.home-network-graph"
+nix build --no-link "path:$PWD#checks.$system.infrastructure-plant" "path:$PWD#checks.$system.infrastructure-sites" "path:$PWD#checks.$system.infrastructure-planning" "path:$PWD#checks.$system.infrastructure-export" "path:$PWD#checks.$system.home-network-graph"
 ```
 
 The full file is `infrastructure.json`. Each section also has its own JSON file with a version and the named section. The package uses store links. Dereference them when copying outside the store.
@@ -98,7 +123,8 @@ The full file is `infrastructure.json`. Each section also has its own JSON file 
 | dependencies | Power and placement relationships, directed from supplier to consumer |
 | network | Segments, SSIDs, gateway roles, port profiles by cable and endpoint policy |
 | addressing | Subnets, host interfaces and guest addresses |
-| switches | Physical peer, logical peer and eligible VLANs per port |
+| switches | Physical peer, logical peer, recorded socket and eligible VLANs per port |
+| portPlans | Requirements, candidate sockets, simultaneous fit and PoE budget checks |
 
 Only physical cables have two physical socket names. A virtual interface, traffic forwarding, placement and power supply have different meanings. The explorer follows each relationship according to the selected view. Switch membership describes eligibility and grants no router permission to forward.
 

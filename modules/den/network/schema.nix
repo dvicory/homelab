@@ -32,6 +32,23 @@ in
       gateways = registry den.schema.networkGateway "Gateway providers in preference order";
       attachments = optional (types.attrsOf ids) { };
       portProfiles = registry den.schema.portProfile "VLAN membership on a link";
+      portRequirements = optional (types.attrsOf (
+        types.submodule {
+          options = {
+            medium = field (
+              types.enum [
+                "rj45"
+                "sfp+"
+                "sfp"
+              ]
+            );
+            minMbps = field types.ints.positive;
+            management = optional types.bool false;
+            reservePoePlusPlus = optional types.bool false;
+            note = optional (types.nullOr types.str) null;
+          };
+        }
+      )) { };
       cableProfiles = optional (types.attrsOf id) { };
       wanTransit = optional (types.nullOr vlan) null;
     };

@@ -53,11 +53,31 @@ in
         types.submodule {
           options = {
             label = field types.str;
+            variants = mkOption {
+              type = types.listOf id;
+              default = [ ];
+            };
+            note = optional types.str;
+            poeRequired = optional (
+              types.enum [
+                "at"
+                "bt"
+              ]
+            );
             ports = registry {
+              management = mkOption {
+                type = types.bool;
+                default = false;
+              };
+              poeIn = mkOption {
+                type = types.bool;
+                default = false;
+              };
               medium = field (
                 types.enum [
                   "rj45"
                   "sfp+"
+                  "sfp"
                 ]
               );
               mbps = field types.ints.positive;

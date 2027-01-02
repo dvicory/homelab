@@ -297,6 +297,10 @@ let
     };
     inherit topology dependencies fleet;
     inherit switches;
+    portPlans = den.lib.infrastructure.planPorts {
+      inherit inventory switches;
+      requirements = site.portRequirements;
+    };
     network = {
       inherit (network)
         segments

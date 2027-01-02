@@ -1,0 +1,326 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Remote sites · Planning example</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --ink: var(--foreground, light-dark(#192d3a, #e4ecf4));
+        --line: color-mix(in srgb, var(--ink) 24%, transparent);
+        --quiet: color-mix(in srgb, var(--ink) 72%, transparent);
+        --base: var(--chart-2, light-dark(#026b59, #67dcca));
+        --new: color-mix(in srgb, var(--chart-1, light-dark(#4651ba, #abaeff)) 74%, var(--ink));
+        --turn: var(--warning, light-dark(#995515, #f8bf76));
+        --r: var(--radius, 12px);
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        color: var(--ink);
+        font: 14px/1.45 var(--font-sans, system-ui, sans-serif);
+      }
+      main {
+        max-width: 910px;
+        margin: 20px auto;
+      }
+      header,
+      nav,
+      .bus,
+      .detail {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+      header,
+      .bus {
+        justify-content: space-between;
+      }
+      button {
+        cursor: pointer;
+        color: inherit;
+        font: inherit;
+        background: none;
+        border: 1px solid var(--line);
+        border-radius: var(--r);
+        padding: 7px 12px;
+      }
+      nav button[aria-pressed="true"] {
+        background: color-mix(in srgb, var(--new) 12%, transparent);
+        color: var(--new);
+        border-color: var(--new);
+      }
+      button:hover,
+      button:focus-visible {
+        outline: 2px solid var(--new);
+        outline-offset: 2px;
+      }
+      small,
+      p {
+        color: var(--quiet);
+      }
+      header strong {
+        font-size: 17px;
+        letter-spacing: -0.3px;
+      }
+      #sites {
+        display: flex;
+        gap: 14px;
+        margin-top: 22px;
+      }
+      .branch {
+        flex: 1;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: stretch;
+        --tone: var(--base);
+      }
+      .add {
+        --tone: var(--new);
+      }
+      .node {
+        display: flex;
+        align-items: flex-start;
+        flex-direction: column;
+        flex: 1;
+        gap: 3px;
+        padding: 15px;
+        text-align: left;
+        overflow-wrap: anywhere;
+      }
+      .add .node {
+        border-style: dashed;
+      }
+      .node[aria-pressed="true"] {
+        border-color: var(--tone);
+        background: color-mix(in srgb, var(--tone) 7%, transparent);
+      }
+      .tag {
+        color: var(--tone);
+        font-size: 10px;
+        text-transform: uppercase;
+        font-weight: 700;
+        letter-spacing: 1.3px;
+      }
+      h2 {
+        font-size: 19px;
+        margin: 1px 0 9px;
+        letter-spacing: -0.6px;
+      }
+      code {
+        font: 600 14px var(--font-mono, monospace);
+      }
+      .role {
+        margin-top: auto;
+        padding-top: 15px;
+        color: var(--tone);
+        font-weight: 550;
+        font-size: 13px;
+      }
+      .exit {
+        color: var(--turn);
+      }
+      .wire {
+        margin: auto;
+        height: 32px;
+        border-left: 2px solid var(--tone);
+        position: relative;
+      }
+      .add .wire {
+        border-left-style: dashed;
+      }
+      .wire::after {
+        content: "";
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: var(--tone);
+        position: absolute;
+        bottom: -5px;
+        left: -5px;
+      }
+      .bus {
+        padding: 16px;
+        border: 1px solid var(--line);
+        border-radius: var(--r);
+        background: color-mix(in srgb, var(--base) 6%, transparent);
+      }
+      .bus b {
+        text-transform: capitalize;
+      }
+      .detail {
+        margin-top: 18px;
+        align-items: baseline;
+        gap: 6px 14px;
+      }
+      .detail p {
+        flex-basis: 100%;
+        margin: 0;
+      }
+      footer {
+        margin-top: 16px;
+        border-top: 1px solid var(--line);
+        padding-top: 12px;
+        font-size: 13px;
+        color: var(--quiet);
+      }
+      @media (max-width: 560px) {
+        main {
+          margin: 8px auto;
+        }
+        #sites {
+          flex-direction: column;
+          gap: 9px;
+          border-left: 2px solid var(--base);
+          padding: 0 0 14px;
+          margin-left: 10px;
+        }
+        .branch {
+          flex-direction: row-reverse;
+        }
+        .wire {
+          height: 0;
+          width: 16px;
+          border: 0;
+          border-top: 2px solid var(--tone);
+        }
+        .add .wire {
+          border-top-style: dashed;
+        }
+        .node {
+          padding: 12px;
+          display: grid;
+          grid-template-columns: 1fr auto;
+          align-items: center;
+        }
+        .node .tag,
+        .node h2 {
+          grid-column: 1;
+        }
+        .node .role {
+          grid-column: 2;
+          grid-row: 1/3;
+          margin: 0;
+          padding: 0;
+          font-size: 12px;
+        }
+        h2 {
+          margin: 0;
+          font-size: 16px;
+        }
+        code {
+          font-size: 13px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <strong>Personal network</strong>
+        <nav aria-label="Inventory scope">
+          <button id="base">Declared only</button><button id="both">With proposed sites</button>
+        </nav>
+      </header>
+      <div id="sites"></div>
+      <div class="bus"><b id="provider"></b><span id="summary"></span></div>
+      <div class="detail" aria-live="polite" id="detail"></div>
+      <footer>
+        Planning example · Only VPN members are shown. Membership alone grants no access. No routes are
+        approved or selected here.
+      </footer>
+    </main>
+    <script type="application/json" id="plan">
+      @PLAN@
+    </script>
+    <script>
+      const { combined, added } = JSON.parse(document.getElementById("plan").textContent);
+      const $ = (id) => document.getElementById(id);
+      const network = "personal";
+      const overlay = combined.overlays[network];
+      const members = Object.entries(overlay.members).sort(
+        ([a], [b]) => Number(!!added.machines[a]) - Number(!!added.machines[b]),
+      );
+      const append = (parent, tag, text, cls = "") => {
+        const child = document.createElement(tag);
+        child.className = cls;
+        child.textContent = text;
+        parent.append(child);
+        return child;
+      };
+      function draw(include) {
+        $("base").setAttribute("aria-pressed", !include);
+        $("both").setAttribute("aria-pressed", include);
+        $("sites").replaceChildren();
+        $("detail").replaceChildren();
+        const visible = members.filter(([id]) => include || !added.overlays[network].members[id]);
+        const exits = visible.filter(([, m]) => m.offerExit);
+        $("provider").textContent = overlay.provider + " · " + network;
+        $("summary").textContent =
+          visible.length +
+          " member" +
+          (visible.length === 1 ? "" : "s") +
+          " · " +
+          (exits.length
+            ? exits.length + " exit offer" + (exits.length === 1 ? "" : "s")
+            : "No exit offers");
+        for (const [id, member] of visible) {
+          const machine = combined.machines[id],
+            site = combined.sites[machine.site],
+            extra = added.machines[id];
+          const branch = append($("sites"), "div", "", "branch" + (extra ? " add" : ""));
+          const button = append(branch, "button", "", "node");
+          append(button, "span", extra ? "Proposed" : "Declared", "tag");
+          append(button, "h2", site.label);
+          append(button, "code", id);
+          append(
+            button,
+            "small",
+            added.equipment[id]?.label || [machine.kind, machine.environment].filter(Boolean).join(" · "),
+          );
+          append(
+            button,
+            "span",
+            member.offerExit ? "↗ Internet exit" : "VPN member",
+            "role" + (member.offerExit ? " exit" : ""),
+          );
+          append(branch, "div", "", "wire");
+          button.onclick = () => {
+            for (const b of document.querySelectorAll(".node"))
+              b.setAttribute("aria-pressed", b === button);
+            const networks = Object.entries(site.requirements)
+              .filter(([, r]) => r[id])
+              .map(([n]) => n);
+            const detail = $("detail");
+            detail.replaceChildren();
+            append(detail, "code", id);
+            append(
+              detail,
+              "small",
+              networks.length ? "Local networks · " + networks.join(", ") : "No local attachments declared",
+            );
+            append(
+              detail,
+              "p",
+              member.offerExit
+                ? "This machine would offer Internet access through " +
+                    site.label +
+                    ". A client would still need permission and would have to select the exit."
+                : "This machine joins the VPN. The plan advertises no routes to the networks attached to it.",
+            );
+          };
+        }
+        const selected = exits[0] || visible[0];
+        if (selected) document.querySelectorAll(".node")[visible.indexOf(selected)].click();
+      }
+      $("base").onclick = () => draw(false);
+      $("both").onclick = () => draw(true);
+      draw(true);
+    </script>
+  </body>
+</html>

@@ -406,48 +406,137 @@ function drawPhysical(panel, filters) {
     for (const [id, d] of at(panels, key))
       list.append("small").text([id, placement(d), d.ports.length + " ports"].filter(Boolean).join(" · "));
   }
-  for (const [id, d] of entries(equipment)) {
-    const ports = catalog[d.model].ports;
-    if (!count(ports)) continue;
-    const box = panel.append("section").attr("class", "machine faceplate");
-    box
-      .append("div")
-      .attr("class", "kicker")
-      .text(locations[d.location].label + " · " + id);
-    box.append("strong").text(d.label);
-    if (catalog[d.model].sfpPlus)
-      box.append("small").text(" · " + catalog[d.model].sfpPlus + " SFP+ cages not numbered here");
-    const strip = box.append("div").attr("class", "sockets");
-    const readout = box.append("div").attr("class", "port-info").attr("aria-live", "polite");
+  const box = panel.append("section").attr("class", "machine faceplate");
+  const controls = box.append("div").attr("class", "row");
+  controls.append("strong").text("Port planner");
+  const switches = controls.append("select").attr("aria-label", "Switch");
+  controls.append("small").text("Candidate model");
+  const models = controls.append("select").attr("aria-label", "Candidate model");
+  const body = box.append("div");
+  const ids = Object.keys(snapshot.portPlans).sort(
+    (a, b) =>
+      Number(!!catalog[equipment[a].model].variants.length) -
+      Number(!!catalog[equipment[b].model].variants.length),
+  );
+  for (const id of ids) option(switches, id, id + " · " + locations[equipment[id].location].label);
+  function change() {
+    models.html("");
+    const plan = snapshot.portPlans[switches.property("value")];
+    for (const key of Object.keys(plan.candidates)) option(models, key, catalog[key].label);
+    show();
+  }
+  function show() {
+    const id = switches.property("value"),
+      key = models.property("value");
+    const plan = snapshot.portPlans[id],
+      model = catalog[key],
+      result = plan.candidates[key];
+    const ports = snapshot.switches[id];
+    body.html("");
+    const status = [result.socketsFit ? "Enough compatible sockets" : "Cannot fit all links"];
+    if (plan.watts !== 0)
+      status.push((plan.watts ?? "?") + " W load / " + (model.poeBudgetW ?? "?") + " W budget");
+    if (result.powerFits === false) status.push("Over budget");
+    body
+      .append("p")
+      .text(status.join(" · "))
+      .style("color", result.socketsFit && result.powerFits !== false ? "var(--green)" : "var(--red)");
+    body.append("small").text(model.note);
+    const strip = body.append("div");
+    const groups = new Map();
+    const readout = body.append("div").attr("class", "port-info").attr("aria-live", "polite");
+    const rows = body.append("div").attr("class", "drops");
     const poe = { at: "PoE+", bt: "PoE++" };
-    for (const [number, spec] of entries(ports)) {
-      const alias = entries(d.sockets).find(([, n]) => n === number)?.[0];
+    const selectPorts = (numbers, alias) => {
+      strip.selectAll("button").each(function () {
+        active(select(this), numbers.includes(this.value));
+      });
+      rows.selectAll("button").each(function () {
+        active(select(this), this.value === alias);
+      });
+    };
+    for (const [number, spec] of entries(model.ports).sort(([a], [b]) =>
+      a.localeCompare(b, "en", { numeric: true }),
+    )) {
+      const assigned = entries(ports).find(([, p]) => p.socket === number)?.[0];
       const description = [
         spec.medium.toUpperCase(),
         spec.mbps / 1000 + " Gb/s",
         poe[spec.poe],
-        alias || "Socket assignment unknown",
+        spec.poeIn && "PoE input",
+        spec.management && "Management only",
+        assigned || "No recorded assignment",
       ]
         .filter(Boolean)
         .join(" · ");
-      const socket = button(strip, number, () => {
-        active(strip.selectAll("button"), false);
-        active(socket, true);
-        readout.text("Port " + number + " · " + description);
-        if (alias) {
-          const wire = cables.find((l) => [l.a, l.b].includes(id + "." + alias));
-          button(readout, "Inspect cable →", () => cable(wire.id));
-        }
+      const group = spec.management ? "Management" : spec.medium.toUpperCase();
+      if (!groups.has(group)) {
+        strip.append("small").text(group);
+        groups.set(group, strip.append("div").attr("class", "sockets"));
+      }
+      const socket = button(groups.get(group), number, () => {
+        selectPorts([number], assigned);
+        const options = entries(result.eligible)
+          .filter(([, ns]) => ns.includes(number))
+          .map(([a]) => a);
+        readout.text(
+          number +
+            " · " +
+            description +
+            " · " +
+            (options.length ? "Fits " + options.join(", ") : "No matching link"),
+        );
       })
+        .property("value", number)
         .attr("class", spec.poe || "")
+        .classed("long", number.length > 6)
         .attr("title", description)
-        .attr("aria-label", "Port " + number + " · " + description);
+        .attr("aria-label", number + " · " + description);
       active(socket, false);
     }
-    readout.text("Select a socket for its capabilities. Numbered ports show hardware capacity only.");
-    const pending = Object.keys(snapshot.switches[id] || {}).filter((alias) => !d.sockets[alias]);
-    if (pending.length) box.append("small").text("Awaiting socket numbers · " + pending.join(", "));
+    for (const [alias, p] of entries(ports)) {
+      const need = plan.needs[alias],
+        choices = result.eligible[alias];
+      const row = button(rows, "", () => {
+        selectPorts(choices, alias);
+        readout.text(
+          [
+            need.medium.toUpperCase(),
+            need.minMbps / 1000 + " Gb/s",
+            poe[need.poe],
+            need.watts && need.watts + " W",
+            need.note,
+            choices.length ? choices.length + " compatible" : "No compatible port",
+          ]
+            .filter(Boolean)
+            .join(" · "),
+        );
+        button(readout, "Trace cable →", () => cable("cable:" + need.cable));
+      }).property("value", alias);
+      active(row, false);
+      const peer = equipment[p.physicalPeer.split(".")[0]];
+      row.append("b").text(alias + " → " + p.physicalPeer + " · " + locations[peer.location].label);
+      const vlan = p.native ? "Native " + (p.pvid ?? p.native) : "Tagged only";
+      row
+        .append("small")
+        .text(
+          [
+            p.peer !== p.physicalPeer && p.peer,
+            vlan,
+            p.tagged.length && (p.native ? "Tagged " : "") + p.tagged.join(" / "),
+          ]
+            .filter(Boolean)
+            .join(" · "),
+        );
+      row
+        .append("span")
+        .text(!choices.length ? "No fit" : p.socket ? "Socket " + p.socket : choices.length + " possible");
+    }
+    readout.text("Select a link to highlight possible sockets, or a socket to see which links fit.");
   }
+  switches.on("change", change);
+  models.on("change", show);
+  if (ids.length) change();
 }
 // Placement, environment and VPN participation are independent.
 function drawFleet(panel, filters, fleet) {

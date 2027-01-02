@@ -12,7 +12,16 @@ const { infrastructure, compareSnapshots } = runInThisContext(
 );
 const g = infrastructure(data);
 
-for (const key of ["fleet", "inventory", "topology", "network", "dependencies", "switches", "addressing"]) {
+for (const key of [
+  "fleet",
+  "inventory",
+  "topology",
+  "network",
+  "dependencies",
+  "switches",
+  "portPlans",
+  "addressing",
+]) {
   const slice = JSON.parse(read(dir + "/" + key + ".json"));
   assert.deepEqual(slice, { version, [key]: data[key] });
 }
@@ -43,6 +52,17 @@ for (const e of g.cables) {
     if (inventory.equipment[device].kind !== "switch") continue;
     const p = switches[device][nic];
     assert.equal(p.physicalPeer, peer);
+    const plan = data.portPlans[device];
+    assert.equal(plan.needs[nic].cable, id);
+    for (const [model, candidate] of Object.entries(plan.candidates)) {
+      const sockets = candidate.eligible[nic];
+      for (const number of sockets) {
+        const socket = inventory.catalog[model].ports[number];
+        assert.equal(socket.medium, plan.needs[nic].medium);
+        assert.ok(socket.mbps >= plan.needs[nic].minMbps);
+        if (p.socket) assert.equal(number, p.socket);
+      }
+    }
     assert.deepEqual(
       p.tagged,
       e.tagged.map((s) => (s === "wan" ? network.wanTransit : network.segments[s].vlan)),

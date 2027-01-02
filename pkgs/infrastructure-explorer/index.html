@@ -238,14 +238,33 @@
       }
       .sockets {
         display: grid;
-        grid-template-columns: repeat(16, minmax(0, 1fr));
+        grid-template-columns: repeat(auto-fill, minmax(58px, 1fr));
         gap: 4px;
         margin: 14px 0;
       }
+      .drops {
+        display: grid;
+        gap: 5px;
+      }
+      .drops button {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 4px 14px;
+        text-align: left;
+      }
+      .drops button span {
+        margin-left: auto;
+        font-size: 12px;
+      }
       .sockets button {
+        overflow-wrap: anywhere;
         font: 12px var(--mono);
         padding: 5px 0;
         border-radius: 5px;
+      }
+      .sockets button.long {
+        grid-column: span 2;
       }
       .sockets button::before {
         content: "";
@@ -274,7 +293,7 @@
           grid-template-columns: 1fr;
         }
         .sockets {
-          grid-template-columns: repeat(8, minmax(0, 1fr));
+          grid-template-columns: repeat(auto-fill, minmax(52px, 1fr));
         }
       }
       #fleet > .machine + .machine,
