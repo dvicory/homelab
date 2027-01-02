@@ -45,7 +45,6 @@
         imports = [
           inputs.agenix.nixosModules.default
           inputs.agenix-rekey.nixosModules.default
-          (import ./_generators.nix)
         ];
 
         options.secretRequests = mkOption {
@@ -180,7 +179,6 @@
         imports = [
           inputs.agenix.darwinModules.default
           inputs.agenix-rekey.darwinModules.default
-          (import ./_generators.nix)
         ];
 
         age = {
