@@ -35,11 +35,11 @@ in
         };
         # Read generated resources at build time, after the parent regenerates
         # them. Expected callers never come from the policy being tested.
-        fixture = import ./_network-runtime-inputs.nix {
+        fixture = import ../_network-runtime-inputs.nix {
           inherit lib pkgs mkInputs;
-          root = ../../generated/manifests/prod-home;
+          root = ../../../generated/manifests/prod-home;
           name = "household-directory-runtime";
-          extra = [ ../../generated/manifests/prod-home/network-policy ];
+          extra = [ ../../../generated/manifests/prod-home/network-policy ];
           select =
             {
               kind,
