@@ -55,7 +55,7 @@ let
   devices = mapAttrs' (
     id: d:
     nameValuePair (asset id) (
-      node d.kind id "${source}/equipment.nix" {
+      node (if hosts ? ${id} then "host" else d.kind) id "${source}/equipment.nix" {
         model = d.label;
         location = locations.${d.location}.label;
         power =
@@ -188,9 +188,13 @@ let
     }
     // concatMapAttrs (
       id: host:
-      mapAttrs' (
-        name: _: nameValuePair "placement:${name}" (relation "placement" (asset id) "guest:${name}" "Hosts")
-      ) host.guests
+      concatMapAttrs (name: g: {
+        "placement:${name}" = relation "placement" (asset id) "guest:${name}" "Hosts";
+        # The Incus bridge belongs to the host even without a forwarding rule.
+        "placement:bridge:${id}.${g.network}" =
+          relation "placement" (asset id) "bridge:${id}.${g.network}"
+            "Hosts";
+      }) host.guests
     ) hosts;
   edges = wiring // compute // dependencies;
   version = 1;

@@ -55,6 +55,46 @@ for (const links of [g.cables, g.virtual, g.power]) {
   assert.deepEqual(keys.sort(), g.ids(links).sort());
 }
 const vm = "guest:" + network.primary;
+// Check containment against the inventory, independent of traffic and cable direction.
+for (const [id, host] of Object.entries(inventory.hosts)) {
+  const machine = "device:" + id;
+  assert.equal(g.owner(machine), undefined);
+  for (const port of Object.keys(host.ports))
+    assert.deepEqual(g.ancestors("port:" + id + "." + port), [machine]);
+  for (const [name, guest] of Object.entries(host.guests)) {
+    const child = "guest:" + name;
+    assert.equal(g.owner(child), machine);
+    assert.equal(g.owner("bridge:" + id + "." + guest.network), machine);
+    for (const nic of Object.keys(guest.interfaces))
+      assert.deepEqual(g.ancestors("nic:" + name + "." + nic), [machine, child]);
+  }
+}
+const onlyOwnership = structuredClone(data);
+for (const [id, e] of Object.entries(onlyOwnership.topology.edges)) {
+  if (e.kind === "interface") [e.from, e.to] = [e.to, e.from];
+  else if (e.kind !== "placement") delete onlyOwnership.topology.edges[id];
+}
+const reversed = infrastructure(onlyOwnership);
+for (const id of Object.keys(topology.nodes)) assert.deepEqual(reversed.ancestors(id), g.ancestors(id));
+
+// Move just the relationship. Names, address, bridge membership and other facts stay fixed.
+const nicLink = g.virtual.find(
+  (e) => e.kind === "interface" && topology.nodes[e.from].kind === "virtual NIC",
+);
+const changed = structuredClone(data);
+const edges = changed.topology.edges;
+edges[nicLink.id].to = vm;
+const moved = infrastructure(changed);
+assert.deepEqual(moved.ancestors(nicLink.from), [g.owner(vm), vm]);
+assert.ok(moved.children(vm).includes(nicLink.from));
+assert.ok(!moved.children(nicLink.to).includes(nicLink.from));
+edges.conflict = topology.edges[nicLink.id];
+assert.throws(() => infrastructure(changed), /Multiple owners/);
+delete edges.conflict;
+edges[nicLink.id].to = g.virtual.find((e) => e.kind === "member" && e.to === nicLink.from).from;
+assert.throws(() => infrastructure(changed), /Invalid interface owner/);
+delete edges[nicLink.id];
+assert.throws(() => infrastructure(changed), /Missing owner/);
 const attachment = g.virtual.find((e) => e.to === vm);
 assert.equal(attachment.kind, "unresolved");
 assert.ok(g.cables.some((e) => e.profile === "router" && [e.a, e.b].includes(attachment.from.slice(5))));

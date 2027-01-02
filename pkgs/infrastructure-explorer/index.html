@@ -164,6 +164,153 @@
         border-radius: 12px;
         overflow: hidden;
       }
+      #machines {
+        padding: 16px;
+      }
+      .machine {
+        padding: 15px;
+        border-radius: 12px;
+        border: 1px solid color-mix(in srgb, var(--green) 38%, var(--line));
+        background: color-mix(in srgb, var(--green) 4%, transparent);
+      }
+      .machine + .machine {
+        margin-top: 14px;
+      }
+      .component {
+        display: flex;
+        align-items: center;
+        text-align: left;
+        gap: 8px;
+        width: 100%;
+        background: var(--panel);
+        overflow-wrap: anywhere;
+      }
+      .component b {
+        font-size: 14px;
+        letter-spacing: -0.15px;
+      }
+      .component small {
+        font-size: 12px;
+        margin-left: auto;
+      }
+      .component.machine-name {
+        border: none;
+        padding: 0 1px 11px;
+        border-radius: 0;
+        border-bottom: 1px solid var(--line);
+        background: transparent;
+      }
+      .component.machine-name b {
+        font-size: 22px;
+        letter-spacing: -0.8px;
+      }
+      .machine h3,
+      #machines > h3 {
+        margin: 15px 0 7px;
+      }
+      .port-grid,
+      .guest-grid,
+      .stack {
+        display: grid;
+        gap: 8px;
+      }
+      .port-grid {
+        grid-template-columns: repeat(auto-fit, minmax(min(128px, 100%), 1fr));
+      }
+      .guest-grid {
+        grid-template-columns: repeat(auto-fit, minmax(min(246px, 100%), 1fr));
+      }
+      .socket {
+        display: block;
+        padding: 10px;
+      }
+      .socket small,
+      .socket .peer {
+        display: block;
+        margin-top: 3px;
+        font-size: 12px;
+      }
+      .socket .peer {
+        font-family: var(--mono);
+        font-size: 11px;
+      }
+      .guest {
+        border: 1px solid var(--line);
+        background: var(--panel);
+        padding: 8px;
+        border-radius: 10px;
+      }
+      .guest-name {
+        border-color: transparent;
+        padding: 4px 6px;
+      }
+      .guest-name small {
+        font-family: var(--mono);
+        font-size: 11px;
+      }
+      .vnic,
+      .gap {
+        margin: 7px 0 0 9px;
+        width: calc(100% - 9px);
+        background: color-mix(in srgb, var(--dim) 5%, transparent);
+        padding: 7px 9px;
+      }
+      .vnic small {
+        font-size: 11px;
+      }
+      .gap {
+        border: 1px dashed var(--gold);
+        color: var(--gold);
+        font: 12px/1.5 var(--mono);
+        text-align: left;
+      }
+      .trail {
+        display: flex;
+        align-items: center;
+        gap: 5px;
+        margin-bottom: 6px;
+      }
+      .trail button {
+        padding: 2px 0;
+        background: none;
+        border: 0;
+        color: var(--green);
+        font-size: 13px;
+      }
+      .route-trail {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px;
+        align-items: center;
+        margin-bottom: 12px;
+      }
+      .route-trail button {
+        font: 12px var(--mono);
+        padding: 4px;
+        color: var(--green);
+      }
+      .component.on-path {
+        border-color: var(--green);
+      }
+      @media (max-width: 580px) {
+        #machines,
+        .machine {
+          padding: 9px;
+        }
+        .component.machine-name small {
+          max-width: 110px;
+          text-align: right;
+        }
+        .component small {
+          font-size: 11px;
+        }
+        .port-grid {
+          grid-template-columns: 1fr 1fr;
+        }
+        .socket {
+          padding: 7px;
+        }
+      }
       .scroll {
         overflow: auto;
         background-image: radial-gradient(var(--line) 0.7px, transparent 0.9px);
@@ -394,6 +541,7 @@
       <div class="layout">
         <div>
           <div class="map">
+            <div id="machines" hidden></div>
             <div class="scroll"><svg role="group" aria-label="Infrastructure graph"></svg></div>
             <div class="legend"></div>
           </div>

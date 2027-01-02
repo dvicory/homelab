@@ -4,11 +4,14 @@ const { nodes, cables, routes, virtual, power, ids } = graph;
 const { segments, wanTransit } = snapshot.network;
 const select = d3.select;
 const entries = Object.entries;
-const views = ["Wiring", "Inside hosts", "Power", "Segments"];
+const views = ["Inside hosts", "Wiring", "Power", "Segments"];
 const roomIds = Object.keys(nodes).filter((id) => nodes[id].kind === "power");
 const isMgmt = (e) => e.native === "oob";
 const ports = (id) => cables.filter((e) => [e.a, e.b].includes(id.slice(5)));
 const title = (id) => nodes[id].label;
+const hosts = Object.keys(nodes).filter((id) => nodes[id].kind === "host");
+const short = (id) => (nodes[id].kind === "virtual NIC" ? nodes[id].facts.name : title(id));
+const ownerPath = (id) => [...graph.ancestors(id), id].map(short).join(" › ");
 const pretty = (s) =>
   ({
     ipv4: "IPv4",
@@ -47,12 +50,13 @@ function pick(id) {
     state.route = id;
     return jump(id, "Inside hosts");
   }
-  if (ids(cables).includes(id)) {
-    state.wiring = ids(cables.filter((e) => !isMgmt(e))).includes(id) ? "Data" : "Management";
-    return jump(id, "Wiring");
-  }
+  if (kind !== "host" && ids(cables).includes(id)) return goWiring(id);
   state.route = "";
   jump(id, "Inside hosts");
+}
+function goWiring(id) {
+  state.wiring = ids(cables.filter((e) => !isMgmt(e))).includes(id) ? "Data" : "Management";
+  jump(id, "Wiring");
 }
 function cable(id) {
   const link = graph.edges[id];
@@ -79,6 +83,13 @@ function details(id) {
             }
           : { relation: e.kind }),
       };
+  if (graph.owner(id)) {
+    const trail = left.append("div").attr("class", "trail");
+    for (const key of graph.ancestors(id)) {
+      button(trail, title(key), () => jump(key, "Inside hosts"));
+      trail.append("span").text("›");
+    }
+  }
   left
     .append("div")
     .attr("class", "kicker")
@@ -87,15 +98,27 @@ function details(id) {
   if (dark.has(id)) left.append("p").attr("class", "alert").text("Unavailable in this simulation");
   const dl = left.append("dl");
   for (const [k, v] of entries(fields)) {
-    if (v == null || (Array.isArray(v) && !v.length)) continue;
+    if ((k === "host" && graph.owner(id)) || v == null || (Array.isArray(v) && !v.length)) continue;
     dl.append("dt").text(pretty(k));
     dl.append("dd").text(Array.isArray(v) ? v.join(", ") : typeof v === "boolean" ? (v ? "Yes" : "No") : v);
   }
   const related = (label, hint, fn) =>
     button(right, label, fn).attr("class", "related").append("small").text(hint);
-  right.append("h3").text(obj ? "Connections" : "Endpoints");
+  const connected = (
+    state.view === "Inside hosts" ? [...virtual, ...routes.filter((r) => r.to === state.route)] : links
+  ).filter(
+    (l) => (l.from === id || l.to === id) && !(state.view === "Inside hosts" && l.kind === "interface"),
+  );
+  if (
+    !obj ||
+    connected.length ||
+    ids(power).includes(id) ||
+    (obj.kind === "nic" && ports(id).length) ||
+    obj.kind === "gateway"
+  )
+    right.append("h3").text(obj ? "Connections" : "Endpoints");
   if (obj) {
-    for (const item of links.filter((l) => l.from === id || l.to === id)) {
+    for (const item of connected) {
       const peer = item.from === id ? item.to : item.from;
       related(title(peer), name(item), () => jump(item.id));
     }
@@ -110,7 +133,7 @@ function details(id) {
         jump(id, "Inside hosts");
       });
     if (ids(cables).includes(id) && state.view !== "Wiring")
-      related("Physical wiring", "Ports →", () => pick(id));
+      related("Physical wiring", "Ports →", () => goWiring(id));
     if (ids(power).includes(id) && state.view !== "Power")
       related("Power supply", "Dependencies →", () => jump(id, "Power"));
   } else for (const key of [e.from, e.to]) related(title(key), nodes[key].kind, () => jump(key));
@@ -138,6 +161,93 @@ function details(id) {
   }
   right.append("h3").text("Declared in");
   for (const file of new Set(sources)) right.append("code").attr("class", "source").text(file);
+}
+
+// Keep the machine intact during a trace. Only the route markers change.
+function drawHosts() {
+  const panel = select("#machines");
+  const path = state.route ? ids(links).filter((id) => nodes[id].kind !== "host") : [];
+  if (path.length) {
+    const ribbon = panel.append("div").attr("class", "route-trail");
+    path.forEach((key, index) => {
+      if (index) ribbon.append("span").text("→");
+      button(ribbon, short(key), () => jump(key));
+    });
+  }
+  function component(parent, id, style, label = short(id)) {
+    const item = active(
+      button(parent, "", () => jump(id)),
+      state.selected === id,
+    )
+      .attr("class", "component " + style)
+      .attr("data-id", id)
+      .attr("aria-label", ownerPath(id));
+    item.classed("on-path", path.includes(id));
+    item.append("b").text(label);
+    return item;
+  }
+  function group(parent, label, style) {
+    parent.append("h3").text(label);
+    return parent.append("div").attr("class", style);
+  }
+  for (const id of hosts) {
+    const hardware = graph.children(id);
+    const host = panel.append("section").attr("class", "machine").attr("data-owner", id);
+    const heading = component(host, id, "machine-name");
+    heading.append("small").text("Physical host · " + nodes[id].facts.location);
+    const grid = group(host, "Physical interfaces", "port-grid");
+    for (const nic of hardware.filter((key) => nodes[key].kind === "nic")) {
+      const { gbps, driver } = nodes[nic].facts;
+      const card = component(grid, nic, "socket");
+      card.append("small").text(gbps ? gbps + " Gb/s · " + driver : driver);
+      const wire = ports(nic)[0];
+      card
+        .append("span")
+        .attr("class", "peer")
+        .text(wire ? (wire.a === nic.slice(5) ? wire.b : wire.a) : "No cable declared");
+    }
+    const bridges = hardware.filter((key) => nodes[key].kind === "bridge");
+    if (bridges.length) {
+      const fabrics = group(host, "Virtual networking", "stack");
+      for (const bridge of bridges) {
+        const line = component(fabrics, bridge, "bridge");
+        const via = virtual.find((e) => e.kind === "forward" && e.to === bridge);
+        line.append("small").text(via ? title(via.from) + " → " + via.label : "Host bridge");
+      }
+    }
+    const guests = hardware.filter((key) => !["nic", "bridge"].includes(nodes[key].kind));
+    if (!guests.length) continue;
+    const gridGuests = group(host, "Guests", "guest-grid");
+    for (const guest of guests) {
+      const card = gridGuests.append("section").attr("data-owner", guest).attr("class", "guest");
+      const label = component(card, guest, "guest-name");
+      label.append("small").text(pretty(nodes[guest].kind));
+      for (const iface of graph.children(guest)) {
+        const { network, ipv4 } = nodes[iface].facts;
+        const nic = component(card, iface, "vnic");
+        nic.append("small").text([network, ipv4].filter(Boolean).join(" · "));
+      }
+      const gap = virtual.find((e) => e.kind === "unresolved" && e.to === guest);
+      if (gap)
+        button(card, title(gap.from) + " → " + nodes[guest].facts.interface + " · Unresolved", () =>
+          jump(gap.id),
+        )
+          .attr("class", "gap")
+          .attr("data-id", gap.id);
+    }
+  }
+  const gateways = ids(virtual).filter((key) => nodes[key].kind === "gateway");
+  if (gateways.length) {
+    const apps = group(panel, "Application ingress", "stack");
+    for (const gateway of gateways) {
+      const ingress = virtual.find((e) => e.kind === "ingress" && e.to === gateway);
+      const line = component(apps, gateway, "gateway");
+      line.append("small").text(title(ingress.from) + " · " + ingress.label);
+      if (state.route && routes.some((e) => e.from === gateway && e.to === state.route)) {
+        component(apps, state.route, "service").append("small").text(nodes[state.route].facts.exposure);
+      }
+    }
+  }
 }
 
 function draw() {
@@ -168,24 +278,12 @@ function draw() {
   const values = [...points.values()];
   const [x0, x1] = d3.extent(values, (p) => p.x),
     [y0, y1] = d3.extent(values, (p) => p.y);
-  const traceOnly = state.view === "Inside hosts" && !!state.route;
-  const w = x1 - x0 + 176 + (traceOnly ? 188 : 0),
+  const w = x1 - x0 + 176,
     h = y1 - y0 + 112;
   svg
     .attr("viewBox", [x0 - 88, y0 - 56, w, h].join(" "))
-    .style("min-width", Math.min(w, Math.round(w * 0.85)) + "px")
+    .style("min-width", Math.round(w * 0.85) + "px")
     .style("max-width", w * 1.3 + "px");
-  if (traceOnly) {
-    for (const e of links) {
-      const point = points.get(e.from);
-      svg
-        .append("text")
-        .attr("x", point.x + 89)
-        .attr("y", point.y + 49)
-        .attr("class", "detail")
-        .text(e.label);
-    }
-  }
   const focus = state.selected;
   const line = vertical ? d3.linkVertical() : d3.linkHorizontal();
   const action = (g, id, label) =>
@@ -200,11 +298,10 @@ function draw() {
           jump(id);
         }
       });
-  const path = new Set(state.view === "Inside hosts" ? graph.upstream(state.route).map((e) => e.id) : []);
   for (const e of links) {
     const a = points.get(e.from),
       b = points.get(e.to);
-    const selected = focus === e.id || path.has(e.id);
+    const selected = focus === e.id;
     const lost =
       dark.has(e.from) || dark.has(e.to) || (state.view === "Power" && state.removed.has(e.cable));
     const color = lost ? "red" : tone(e);
@@ -253,11 +350,6 @@ function draw() {
       .attr("r", 3.5)
       .attr("fill", "var(--" + hue + ")");
     g.append("text").attr("x", -46).attr("y", -4).attr("font-weight", 650).text(n.label);
-    if (traceOnly) {
-      const hint =
-        n.facts.ipv4 || n.facts.address || n.facts.exposure || n.facts.network || n.facts.model || n.kind;
-      g.append("text").attr("x", 89).attr("y", 4).text(String(hint));
-    }
     const info = dark.has(id)
       ? "Unavailable"
       : n.facts.attachment || n.facts.location || (n.facts.gbps ? n.facts.gbps + " Gb · NIC" : n.kind);
@@ -334,20 +426,21 @@ function render() {
     roots = [(sources[0] || links[0]).from];
   } else if (state.view === "Inside hosts") {
     const menu = filters.append("select").attr("aria-label", "Trace a route");
-    option(menu, "", "All host interfaces");
+    option(menu, "", "Host overview");
     for (const e of routes) option(menu, e.to, "Trace " + title(e.to));
     menu.property("value", state.route).on("change", (event) => {
       state.route = event.target.value;
       jump(state.route || null);
     });
     links = state.route ? graph.upstream(state.route) : virtual;
-    roots = ids(links).filter((id) => !links.some((e) => e.to === id));
-    key("green", "Declared relationships");
-    if (!state.route) key("gold", "Unresolved handoff");
+    roots = hosts;
+    if (state.route) key("green", "Selected ingress path");
+    else key("gold", "Unresolved attachment");
+    legend.append("small").text("Select a component to inspect its connections");
     note(
       state.route
-        ? "This is the declared LAN ingress path. It does not verify DNS, firewall reachability or service health."
-        : "A physical interface and a virtual guest are different objects. The dashed link marks a handoff with no bridge or passthrough chosen.",
+        ? "Highlights follow declared LAN ingress. DNS, reachability and service health are not measured."
+        : "Select a guest interface to see its bridge. The router VM still needs a connection to the physical port.",
     );
   } else {
     links = power;
@@ -377,14 +470,27 @@ function render() {
       "A room outage assumes its UPS is exhausted. The dashed alternate PoE feed is an assumption. Toggle it off to compare. This view follows power and placement only. A powered router still needs a working path and authority to take over.",
     );
   }
-  if (!ids(links).includes(state.selected) && !links.some((e) => e.id === state.selected)) {
+  const inside = state.view === "Inside hosts";
+  const visible = inside
+    ? [
+        ...hosts,
+        ...Object.keys(nodes).filter(graph.owner),
+        ...ids(virtual),
+        ...virtual.map((e) => e.id),
+        state.route,
+      ]
+    : ids(links);
+  if (!visible.includes(state.selected) && !links.some((e) => e.id === state.selected)) {
     state.selected =
       links.find((e) => e.run && [e.a, e.b].some((end) => nodes["port:" + end]))?.id ||
       links.find((e) => e.run)?.id ||
       roots[0] ||
       links[0].from;
   }
-  draw();
+  select(".scroll").property("hidden", inside);
+  empty("#machines").property("hidden", !inside);
+  if (inside) drawHosts();
+  else draw();
   details(state.selected);
   select("#find").property("value", nodes[state.selected] ? state.selected : "");
   const table = empty("#connections");
@@ -405,8 +511,19 @@ select("#summary").text(
 );
 const find = select("#find");
 option(find, "", "Jump to an object…");
-for (const id of Object.keys(nodes).sort((a, b) => title(a).localeCompare(title(b))))
-  option(find, id, title(id) + " · " + nodes[id].kind);
+// Qualify ports by owner. Two machines can have the same interface name.
+const groups = d3.group(Object.keys(nodes), (id) => {
+  const host = graph.ancestors(id)[0];
+  if (host) return "Inside " + title(host);
+  if (nodes[id].kind === "route") return "Application routes";
+  if (nodes[id].kind === "power") return "Power";
+  return "Equipment and gateways";
+});
+for (const [label, keys] of groups) {
+  const group = find.append("optgroup").attr("label", label);
+  for (const id of keys.sort((a, b) => ownerPath(a).localeCompare(ownerPath(b))))
+    option(group, id, ownerPath(id));
+}
 find.on("change", (event) => {
   if (event.target.value) pick(event.target.value);
 });

@@ -9,6 +9,8 @@ open result-explorer/index.html  # macOS
 
 You can also copy `index.html` to a recovery laptop. It contains network addresses, placement and route names. Treat it like the configuration repository.
 
+**Inside hosts** derives the hierarchy from two relationships. Placement puts a bridge or guest on its host. An interface belongs to the machine at the other end of its interface relationship, whichever way traffic flows. For example, `compute-1` owns `eth0` even though the NIC connects to `incus-compute`. Changing the bridge or patch cable leaves ownership alone.
+
 ## Try three paths
 
 1. In **Wiring**, select Fiber 1. Follow the server NIC into **Inside hosts**. The signal path ends at the NIC until a physical or virtual attachment to the router VM is chosen. The logical VLAN graph already describes what the guest needs.
