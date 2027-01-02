@@ -1,15 +1,14 @@
 { lib, ... }:
 {
   den.aspects.core.nix = {
-    settings = {
-      gc.enable = lib.mkOption {
-        type = lib.types.bool;
-        default = true;
-        description = "Enable automatic nix store garbage collection";
-      };
-    };
+    settings.gc.enable = lib.mkEnableOption "automatic Nix store garbage collection on NixOS";
 
     os.nix.settings = {
+      connect-timeout = 5;
+      log-lines = 50;
+      min-free = 128000000;
+      max-free = 1000000000;
+      download-buffer-size = 524288000; # 500 MiB
       auto-optimise-store = true;
       builders-use-substitutes = true;
       fallback = true;
@@ -33,7 +32,8 @@
               allowed-users = users;
             };
 
-          gc = lib.mkIf (host.settings.core.nix.gc.enable or true) {
+          gc = lib.mkIf host.settings.core.nix.gc.enable {
+            automatic = true;
             dates = "05:00";
           };
           daemonCPUSchedPolicy = lib.mkDefault "batch";
