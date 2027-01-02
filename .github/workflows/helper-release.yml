@@ -79,7 +79,7 @@ jobs:
             printf 'NIX_CONFIG<<EOF\n%s\n' "${NIX_CONFIG:-}"
             nix eval --raw --file modules/nix/caches.nix --apply '
               module:
-              let settings = module.flake.modules.generic.nix-common.nix.settings;
+              let settings = module.flake-file.nixConfig;
               in "extra-substituters = ${builtins.concatStringsSep " " settings.extra-substituters}\n"
                 + "extra-trusted-public-keys = ${builtins.concatStringsSep " " settings.extra-trusted-public-keys}\n"
             '
