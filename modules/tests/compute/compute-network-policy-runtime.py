@@ -128,7 +128,7 @@ def self_check() -> None:
         def enforcer(self):
             return {"restarts": self.restarts, "ready": self.restarts == 2}
 
-        def now(self):
+        def now(self, sample=None):
             return self.clock
 
         def kill(self, *command):
@@ -231,8 +231,18 @@ class Guest:
                                         f"/1.0/instances/{self.instance}/state?project={self.project}"))
         return state["pid"]
 
-    def now(self) -> int:
-        return int(self.runtime.guest("date", "+%s"))
+    def now(self, sample: str | None = None) -> int:
+        if sample is None:
+            return int(self.runtime.guest("date", "+%s"))
+        # Use the existing clock exec, not a new wait or traffic probe. These
+        # are separate reads; a netlink port alone does not prove a queue bind.
+        stamp, _, snapshot = self.runtime.guest(
+            "sh", "-c", "date +%s || exit 1; { "
+            "readlink /proc/self/ns/net; echo nfqueue; cat /proc/net/netfilter/nfnetlink_queue; "
+            "echo netlink; awk 'NR == 1 || $2 == 12' /proc/net/netlink; } 2>&1 || :"
+        ).partition("\n")
+        observe(sample, {"at": int(stamp), "snapshot": snapshot})
+        return int(stamp)
 
     def journal(self, since: int) -> list[str]:
         return self.runtime.guest("journalctl", "-u", "k3s", f"--since=@{since}", "--no-pager", "-o", "cat",
@@ -694,11 +704,11 @@ def crash(lib, guest: Guest, label: str = "crash") -> None:
     lib.run("pkill", "-9", "-f", "/bin/netpol")
     lib.wait_for("enforcer back after the back-off", lambda: guest.enforcer()["ready"]
                  and guest.enforcer()["restarts"] >= before + 2, timeout=300)
-    ready = guest.now()
+    ready = guest.now(f"{label}.queue.ready")
     time.sleep(10)
-    recovery_started = guest.now()
+    recovery_started = guest.now(f"{label}.queue.before_probe")
     recovered = guest.reaches("gateway-proxy", "radarr", 7878)
-    recovery_completed = guest.now()
+    recovery_completed = guest.now(f"{label}.queue.after_probe")
     admitted = guest.watch_read("gateway-proxy", caller)
     refused = guest.watch_read("stranger", stranger)
     after_kill = [state for at, state in admitted if at >= killed]
