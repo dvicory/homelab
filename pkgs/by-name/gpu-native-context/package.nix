@@ -289,6 +289,7 @@ let
   };
 in
 {
+  neo = import ./neo.nix { inherit pkgs nativeSource nativeClient; };
   inherit
     qemu
     mesa

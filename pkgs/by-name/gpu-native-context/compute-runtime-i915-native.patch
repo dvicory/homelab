@@ -1,0 +1,785 @@
+diff -r before/opencl/source/api/api.cpp reviewed/opencl/source/api/api.cpp
+--- before/opencl/source/api/api.cpp	2026-09-14 02:28:44.000000000 -0700
++++ reviewed/opencl/source/api/api.cpp	2026-12-30 11:57:30.184657398 -0800
+@@ -21,6 +21,7 @@
+ #include "shared/source/os_interface/debug_env_reader.h"
+ #include "shared/source/os_interface/device_factory.h"
+ #include "shared/source/os_interface/leo_supported_exception.h"
++#include "shared/source/os_interface/os_interface.h"
+ #include "shared/source/utilities/buffer_pool_allocator.inl"
+ 
+ #include "opencl/source/api/additional_extensions.h"
+@@ -5511,9 +5512,15 @@
+ 
+     while (tokenValue != 0) {
+         switch (tokenValue) {
++        case CL_QUEUE_PRIORITY_KHR:
++            if (const auto &os = pDevice->getRootDeviceEnvironment().osInterface; os && !os->supportsQueuePriorityHints()) {
++                err.set(CL_INVALID_QUEUE_PROPERTIES);
++                TRACING_EXIT(ClCreateCommandQueueWithProperties, &commandQueue);
++                return commandQueue;
++            }
++            break;
+         case CL_QUEUE_PROPERTIES:
+         case CL_QUEUE_SIZE:
+-        case CL_QUEUE_PRIORITY_KHR:
+         case CL_QUEUE_THROTTLE_KHR:
+         case CL_QUEUE_SLICE_COUNT_INTEL:
+         case CL_QUEUE_FAMILY_INTEL:
+diff -r before/opencl/source/cl_device/cl_device_caps.cpp reviewed/opencl/source/cl_device/cl_device_caps.cpp
+--- before/opencl/source/cl_device/cl_device_caps.cpp	2026-09-14 02:28:44.000000000 -0700
++++ reviewed/opencl/source/cl_device/cl_device_caps.cpp	2026-12-30 11:57:30.190088297 -0800
+@@ -16,6 +16,7 @@
+ #include "shared/source/kernel/kernel_properties.h"
+ #include "shared/source/memory_manager/memory_manager.h"
+ #include "shared/source/os_interface/driver_info.h"
++#include "shared/source/os_interface/os_interface.h"
+ #include "shared/source/release_helpers/compiler_release_helper/compiler_release_helper.h"
+ #include "shared/source/utilities/buffer_pool_allocator.inl"
+ 
+@@ -92,6 +93,12 @@
+     auto &sharedDeviceInfo = getSharedDeviceInfo();
+     deviceExtensions.clear();
+     deviceExtensions.append(compilerProductHelper.getDeviceExtensions(hwInfo, compilerReleaseHelper));
++    if (const auto &os = rootDeviceEnvironment.osInterface; os && !os->supportsQueuePriorityHints()) {
++        constexpr char priorityHints[] = "cl_khr_priority_hints ";
++        if (auto pos = deviceExtensions.find(priorityHints); pos != std::string::npos) {
++            deviceExtensions.erase(pos, sizeof(priorityHints) - 1);
++        }
++    }
+ 
+     driverVersion = NEO_OCL_DRIVER_VERSION;
+ 
+diff -r before/opencl/source/command_queue/command_queue.cpp reviewed/opencl/source/command_queue/command_queue.cpp
+--- before/opencl/source/command_queue/command_queue.cpp	2026-09-14 02:28:44.000000000 -0700
++++ reviewed/opencl/source/command_queue/command_queue.cpp	2026-12-30 11:57:30.180594172 -0800
+@@ -32,6 +32,7 @@
+ #include "shared/source/memory_manager/memory_manager.h"
+ #include "shared/source/memory_manager/multi_graphics_allocation.h"
+ #include "shared/source/os_interface/os_context.h"
++#include "shared/source/os_interface/os_interface.h"
+ #include "shared/source/os_interface/performance_counters.h"
+ #include "shared/source/os_interface/product_helper.h"
+ #include "shared/source/release_helpers/release_helper/release_helper.h"
+@@ -779,7 +780,14 @@
+ }
+ 
+ void *CommandQueue::enqueueReadMemObjForMap(TransferProperties &transferProperties, EventsRequest &eventsRequest, cl_int &errcodeRet) {
+-    void *basePtr = transferProperties.memObj->getBasePtrForMap(getDevice().getRootDeviceIndex());
++    const auto rootDeviceIndex = getDevice().getRootDeviceIndex();
++    void *basePtr = transferProperties.memObj->getBasePtrForMap(rootDeviceIndex);
++    const auto &os = getDevice().getRootDeviceEnvironment().osInterface;
++    // Even WRITE_INVALIDATE needs a backing allocation for the later unmap.
++    if (!basePtr || (os && !os->supportsHostPtrImport() && !transferProperties.memObj->getMapAllocation(rootDeviceIndex))) {
++        errcodeRet = CL_MAP_FAILURE;
++        return nullptr;
++    }
+     size_t mapPtrOffset = transferProperties.memObj->calculateOffsetForMapping(transferProperties.offset) + transferProperties.mipPtrOffset;
+     if (transferProperties.memObj->peekClMemObjType() == CL_MEM_OBJECT_BUFFER) {
+         mapPtrOffset += transferProperties.memObj->getOffset();
+diff -r before/opencl/source/command_queue/command_queue_staging.cpp reviewed/opencl/source/command_queue/command_queue_staging.cpp
+--- before/opencl/source/command_queue/command_queue_staging.cpp	2026-09-14 02:28:44.000000000 -0700
++++ reviewed/opencl/source/command_queue/command_queue_staging.cpp	2026-12-30 11:57:30.193368562 -0800
+@@ -208,7 +208,8 @@
+     if (!stagingBufferManager) {
+         return false;
+     }
+-    auto isValidForStaging = stagingBufferManager->isValidForStagingTransfer(this->getDevice(), ptr, size, hasDependencies);
++    const bool isRead = commandType == CL_COMMAND_READ_BUFFER || commandType == CL_COMMAND_READ_IMAGE;
++    auto isValidForStaging = stagingBufferManager->isValidForStagingTransfer(this->getDevice(), ptr, size, hasDependencies, isRead);
+     switch (memObj->peekClMemObjType()) {
+     case CL_MEM_OBJECT_BUFFER:
+         return isValidForStaging && !this->bufferCpuCopyAllowed(castToObject<Buffer>(memObj), commandType, isBlocking, size, const_cast<void *>(ptr), 0, nullptr);
+diff -r before/opencl/source/mem_obj/mem_obj.cpp reviewed/opencl/source/mem_obj/mem_obj.cpp
+--- before/opencl/source/mem_obj/mem_obj.cpp	2026-09-14 02:28:44.000000000 -0700
++++ reviewed/opencl/source/mem_obj/mem_obj.cpp	2026-12-30 11:55:46.663310000 -0800
+@@ -7,12 +7,15 @@
+ 
+ #include "opencl/source/mem_obj/mem_obj.h"
+ 
++#include "shared/source/execution_environment/execution_environment.h"
++#include "shared/source/execution_environment/root_device_environment.h"
+ #include "shared/source/gmm_helper/gmm.h"
+ #include "shared/source/gmm_helper/resource_info.h"
+ #include "shared/source/helpers/bit_helpers.h"
+ #include "shared/source/helpers/get_info.h"
+ #include "shared/source/memory_manager/allocation_properties.h"
+ #include "shared/source/memory_manager/memory_manager.h"
++#include "shared/source/os_interface/os_interface.h"
+ #include "shared/source/utilities/buffer_pool_allocator.inl"
+ #include "shared/source/utilities/heap_allocator.h"
+ 
+@@ -401,6 +404,19 @@
+         TakeOwnershipWrapper<MemObj> memObjOwnership(*this);
+         if (getMapAllocation(rootDeviceIndex)) {
+             return getMapAllocation(rootDeviceIndex)->getUnderlyingBuffer();
++        } else if (const auto &os = memoryManager->peekExecutionEnvironment().rootDeviceEnvironments[rootDeviceIndex]->osInterface;
++                   os && !os->supportsHostPtrImport()) {
++            // The map allocation owns its own backing. Do not put this address
++            // in allocatedMapPtr: that field is released with freeSystemMemory.
++            AllocationProperties properties{rootDeviceIndex, getSize(), AllocationType::internalHostMemory,
++                                            context->getDeviceBitfieldForAllocation(rootDeviceIndex)};
++            properties.alignment = MemoryConstants::pageSize;
++            auto allocation = memoryManager->allocateGraphicsMemoryWithProperties(properties);
++            if (!allocation) {
++                return nullptr;
++            }
++            setMapAllocation(allocation);
++            return allocation->getUnderlyingBuffer();
+         } else {
+             auto memory = getAllocatedMapPtr();
+             if (!memory) {
+diff -r before/shared/source/CMakeLists.txt reviewed/shared/source/CMakeLists.txt
+--- before/shared/source/CMakeLists.txt	2026-09-14 02:28:44.000000000 -0700
++++ reviewed/shared/source/CMakeLists.txt	2026-12-30 11:55:46.000968000 -0800
+@@ -11,12 +11,22 @@
+ 
+ include(enable_cores.cmake)
+ 
++if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR BUILD_WITH_L0 OR NOT EXISTS "${INTEL_VIRTIO_LIBRARY}" OR
++   NOT EXISTS "${INTEL_VIRTIO_MESA_SOURCE}/src/virtio/virtio-gpu/drm_hw.h")
++  message(FATAL_ERROR "Native context requires Linux, BUILD_WITH_L0=OFF, INTEL_VIRTIO_MESA_SOURCE and INTEL_VIRTIO_LIBRARY")
++endif()
++add_library(intel_media_virtio SHARED IMPORTED GLOBAL)
++set_target_properties(intel_media_virtio PROPERTIES IMPORTED_LOCATION "${INTEL_VIRTIO_LIBRARY}" IMPORTED_NO_SONAME TRUE)
++
+ function(generate_shared_lib LIB_NAME MOCKABLE)
+   add_library(${LIB_NAME} STATIC
+               ${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt
+               ${CMAKE_CURRENT_SOURCE_DIR}/enable_cores.cmake
+               ${CORE_SOURCES}
+   )
++  target_sources(${LIB_NAME} PRIVATE os_interface/linux/neo_native.cpp)
++  target_include_directories(${LIB_NAME} PRIVATE "${INTEL_VIRTIO_MESA_SOURCE}")
++  target_link_libraries(${LIB_NAME} PRIVATE intel_media_virtio)
+   if(${MOCKABLE})
+     target_compile_definitions(${LIB_NAME} PUBLIC MOCKABLE_VIRTUAL=virtual MOCKABLE= DEFAULT_TEST_PLATFORM=${DEFAULT_TESTED_PLATFORM} ${TESTED_CORE_FLAGS_DEFINITONS})
+   else()
+@@ -204,6 +214,7 @@
+     generate_shared_lib(${NEO_SHARED_MOCKABLE_LIB_NAME} TRUE)
+   endif()
+ endif()
++target_compile_definitions(${NEO_SHARED_RELEASE_LIB_NAME} PRIVATE INTEL_VIRTIO_ICD)
+ 
+ set_property(GLOBAL APPEND PROPERTY NEO_CORE_SRCS_LINK ${CORE_SRCS_LINK})
+ 
+diff -r before/shared/source/os_interface/linux/drm_buffer_object.cpp reviewed/shared/source/os_interface/linux/drm_buffer_object.cpp
+--- before/shared/source/os_interface/linux/drm_buffer_object.cpp	2026-09-14 02:28:44.000000000 -0700
++++ reviewed/shared/source/os_interface/linux/drm_buffer_object.cpp	2026-12-30 11:55:46.204331000 -0800
+@@ -197,9 +197,10 @@
+         printExecutionBuffer(execbuf, residencyCount, execObjectsStorage, residency);
+     }
+ 
++    const bool guest = drm->isNativeContext();
+     int ret = ioctlHelper->execBuffer(&execbuf, completionGpuAddress, completionValue);
+ 
+-    if (!osContext->isDirectSubmissionLightActive()) {
++    if (!guest && !osContext->isDirectSubmissionLightActive()) {
+         if (ret != 0) {
+             int err = this->drm->getErrno();
+             if (err == EOPNOTSUPP) {
+diff -r before/shared/source/os_interface/linux/drm_command_stream.inl reviewed/shared/source/os_interface/linux/drm_command_stream.inl
+--- before/shared/source/os_interface/linux/drm_command_stream.inl	2026-09-14 02:28:44.000000000 -0700
++++ reviewed/shared/source/os_interface/linux/drm_command_stream.inl	2026-12-30 11:55:46.204678000 -0800
+@@ -26,6 +26,7 @@
+ #include "shared/source/os_interface/linux/os_context_linux.h"
+ #include "shared/source/os_interface/os_interface.h"
+ #include "shared/source/os_interface/sys_calls_common.h"
++#include <algorithm>
+ 
+ namespace NEO {
+ 
+@@ -233,6 +234,13 @@
+     auto osContextLinux = static_cast<OsContextLinux *>(this->osContext);
+     auto execFlags = osContextLinux->getEngineFlag() | drm->getIoctlHelper()->getDrmParamValue(DrmParam::execNoReloc);
+ 
++    if (drm->isNativeContext()) {
++        // BufferObject::exec always appends this exact BO as the batch.
++        // virtio_gpu must not lock its reservation twice in one submission.
++        auto &objects = this->residency;
++        objects.erase(std::remove(objects.begin(), objects.end(), bb), objects.end());
++    }
++
+     // requiredSize determinant:
+     // * vmBind UNAVAILABLE => residency holds all allocations except for the command buffer
+     // * vmBind AVAILABLE   => residency holds command buffer as well
+diff -r before/shared/source/os_interface/linux/drm_memory_manager.cpp reviewed/shared/source/os_interface/linux/drm_memory_manager.cpp
+--- before/shared/source/os_interface/linux/drm_memory_manager.cpp	2026-09-14 02:28:44.000000000 -0700
++++ reviewed/shared/source/os_interface/linux/drm_memory_manager.cpp	2026-12-30 11:57:30.173309431 -0800
+@@ -48,6 +48,7 @@
+ #include "shared/source/os_interface/product_helper.h"
+ #include "shared/source/release_helpers/release_helper/release_helper.h"
+ 
++#include <algorithm>
+ #include <array>
+ #include <cstring>
+ #include <fcntl.h>
+@@ -421,6 +422,10 @@
+ }
+ 
+ NEO::BufferObject *DrmMemoryManager::allocUserptr(uintptr_t address, size_t size, const AllocationType allocationType, uint32_t rootDeviceIndex) {
++    if (getDrm(rootDeviceIndex).isNativeContext()) {
++        return nullptr;
++    }
++
+     GemUserPtr userptr = {};
+     userptr.userPtr = address;
+     userptr.userSize = size;
+@@ -575,6 +580,8 @@
+     auto drmAllocation = createAllocWithAlignment(allocationData, cSize, mmapAlignment, alignedStorageSize, alignedGpuAddress);
+     if (drmAllocation != nullptr && gpuReservationAddress) {
+         drmAllocation->setReservedAddressRange(reinterpret_cast<void *>(gpuReservationAddress), alignedVirtualAddressRangeSize);
++    } else if (gpuReservationAddress) {
++        releaseGpuRange(reinterpret_cast<void *>(gpuReservationAddress), alignedVirtualAddressRangeSize, allocationData.rootDeviceIndex);
+     }
+     if (drmAllocation != nullptr) {
+         auto osContextLinux = static_cast<OsContextLinux *>(allocationData.osContext);
+@@ -2422,9 +2429,14 @@
+         validateHostPtr = debugManager.flags.EnableHostPtrValidation.get();
+     }
+ 
++    // The early pin/validation batch itself requires USERPTR.
++    const auto &roots = executionEnvironment.rootDeviceEnvironments;
++    const bool allowUserptr = std::all_of(roots.begin(), roots.end(), [](const auto &root) {
++        return !root->osInterface || root->osInterface->supportsHostPtrImport();
++    });
+     return std::make_unique<DrmMemoryManager>(GemCloseWorkerMode::gemCloseWorkerActive,
+-                                              debugManager.flags.EnableForcePin.get(),
+-                                              validateHostPtr,
++                                              allowUserptr && debugManager.flags.EnableForcePin.get(),
++                                              allowUserptr && validateHostPtr,
+                                               executionEnvironment);
+ }
+ 
+@@ -3198,6 +3210,9 @@
+             ioctlHelper->releaseGpuRange(*this, reinterpret_cast<void *>(preferredAddress), totalSizeToAlloc, allocationData.rootDeviceIndex, allocationData.type);
+             preferredAddress = 0;
+         }
++        if (cpuPointer == MAP_FAILED && drm.isNativeContext()) {
++            return nullptr;
++        }
+ 
+         auto cpuBasePointer = cpuPointer;
+         cpuPointer = alignUp(cpuPointer, alignment);
+@@ -3232,6 +3247,11 @@
+         makeAllocationResidentIfNeeded(allocation.get());
+ 
+         [[maybe_unused]] auto retPtr = ioctlHelper->mmapFunction(*this, cpuPointer, alignedSize, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, drm.getFileDescriptor(), static_cast<off_t>(offset));
++        if (retPtr != cpuPointer && drm.isNativeContext()) {
++            ioctlHelper->releaseGpuRange(*this, reinterpret_cast<void *>(preferredAddress), totalSizeToAlloc, allocationData.rootDeviceIndex, allocationData.type);
++            ioctlHelper->munmapFunction(*this, cpuBasePointer, totalSizeToAlloc);
++            return nullptr;
++        }
+         DEBUG_BREAK_IF(retPtr != cpuPointer);
+ 
+         allocation->setCpuPtrAndGpuAddress(cpuPointer, canonizedGpuAddress);
+diff -r before/shared/source/os_interface/linux/drm_neo.cpp reviewed/shared/source/os_interface/linux/drm_neo.cpp
+--- before/shared/source/os_interface/linux/drm_neo.cpp	2026-09-14 02:28:44.000000000 -0700
++++ reviewed/shared/source/os_interface/linux/drm_neo.cpp	2026-12-30 11:57:30.177893535 -0800
+@@ -37,6 +37,7 @@
+ #include "shared/source/os_interface/linux/hw_device_id.h"
+ #include "shared/source/os_interface/linux/ioctl_helper.h"
+ #include "shared/source/os_interface/linux/memory_info.h"
++#include "shared/source/os_interface/linux/neo_native.h"
+ #include "shared/source/os_interface/linux/os_context_linux.h"
+ #include "shared/source/os_interface/linux/os_inc.h"
+ #include "shared/source/os_interface/linux/pci_path.h"
+@@ -84,6 +85,7 @@
+ Drm::Drm(std::unique_ptr<HwDeviceIdDrm> &&hwDeviceIdIn, RootDeviceEnvironment &rootDeviceEnvironment)
+     : DriverModel(DriverModelType::drm),
+       hwDeviceId(std::move(hwDeviceIdIn)), rootDeviceEnvironment(rootDeviceEnvironment) {
++    nativeContext = hwDeviceId && hwDeviceId->isNativeContext();
+     pagingFence.fill(0u);
+     fenceVal.fill(0u);
+     minimalChunkingSize = MemoryConstants::pageSize2M;
+@@ -112,6 +114,11 @@
+ 
+ int Drm::ioctl(DrmIoctl request, void *arg) {
+     auto requestValue = getIoctlRequestValue(request, ioctlHelper.get());
++    // Only GEM_WAIT is restartable: Mesa updates its remaining timeout on EINTR.
++    // Never replay a request that the host may already have accepted.
++    if (isNativeContext() && request != DrmIoctl::gemWait) {
++        return nativeIoctl(getFileDescriptor(), requestValue, arg);
++    }
+     int ret;
+     int returnedErrno = 0;
+     SYSTEM_ENTER();
+@@ -129,7 +136,8 @@
+         if (measureTime) {
+             start = std::chrono::steady_clock::now();
+         }
+-        ret = SysCalls::ioctl(getFileDescriptor(), requestValue, arg);
++        ret = isNativeContext() ? nativeIoctl(getFileDescriptor(), requestValue, arg)
++                                : SysCalls::ioctl(getFileDescriptor(), requestValue, arg);
+ 
+         if (ret != 0) {
+             returnedErrno = getErrno();
+@@ -166,7 +174,7 @@
+             }
+         }
+ 
+-    } while (ret == -1 && checkIfIoctlReinvokeRequired(returnedErrno, request, ioctlHelper.get()));
++    } while (ret == -1 && (isNativeContext() ? returnedErrno == EINTR : checkIfIoctlReinvokeRequired(returnedErrno, request, ioctlHelper.get())));
+     SYSTEM_LEAVE(request);
+     return ret;
+ }
+@@ -580,6 +588,9 @@
+     }
+ 
+     if (!queryMemoryInfo()) {
++        if (isNativeContext()) {
++            return -1;
++        }
+         setPerContextVMRequired(true);
+         PRINT_STRING(debugManager.flags.PrintDebugMessages.get(), stderr, "%s", "WARNING: Failed to query memory info\n");
+     } else if (getMemoryInfo()->isSmallBarDetected()) {
+@@ -590,6 +601,9 @@
+     }
+ 
+     if (!queryEngineInfo()) {
++        if (isNativeContext()) {
++            return -1;
++        }
+         setPerContextVMRequired(true);
+         PRINT_STRING(debugManager.flags.PrintDebugMessages.get(), stderr, "%s", "WARNING: Failed to query engine info\n");
+     }
+@@ -718,9 +732,32 @@
+     return 0;
+ }
+ 
++namespace {
++#ifdef INTEL_VIRTIO_ICD
++constexpr bool nativeContextOnly = true;
++#else
++constexpr bool nativeContextOnly = false;
++#endif
++
++class NativeGuestDeviceId final : public HwDeviceIdDrm {
++  public:
++    using HwDeviceIdDrm::HwDeviceIdDrm;
++    bool isNativeContext() const override { return true; }
++    ~NativeGuestDeviceId() override {
++        nativeRelease(getFileDescriptor());
++    }
++};
++} // namespace
++
+ void appendHwDeviceId(std::vector<std::unique_ptr<HwDeviceId>> &hwDeviceIds, int fileDescriptor, const char *pciPath, const char *devNodePath) {
+     if (fileDescriptor >= 0) {
+-        if (Drm::isDrmSupported(fileDescriptor)) {
++        if (nativeContextOnly) {
++            if (nativeAcquire(fileDescriptor)) {
++                hwDeviceIds.push_back(std::make_unique<NativeGuestDeviceId>(fileDescriptor, pciPath, devNodePath));
++            } else {
++                SysCalls::close(fileDescriptor);
++            }
++        } else if (Drm::isDrmSupported(fileDescriptor)) {
+             hwDeviceIds.push_back(std::make_unique<HwDeviceIdDrm>(fileDescriptor, pciPath, devNodePath));
+         } else {
+             SysCalls::close(fileDescriptor);
+@@ -746,7 +783,9 @@
+     }
+ 
+     errno = 0;
+-    std::vector<std::string> files = Directory::getFiles(Os::pciDevicesDirectory);
++    // Virtio by-path names may include a virtio component after the PCI BDF.
++    constexpr bool guest = nativeContextOnly;
++    std::vector<std::string> files = guest ? std::vector<std::string>{} : Directory::getFiles(Os::pciDevicesDirectory);
+     int returnedErrno = errno;
+ 
+     if (files.size() == 0) {
+@@ -769,6 +808,23 @@
+                 }
+                 continue;
+             }
++            if (guest) {
++                auto link = getPciLinkPath(fileDescriptor);
++                auto pos = link ? link->rfind("/virtio") : std::string::npos;
++                std::string bdf;
++                if (pos != std::string::npos && pos >= 12) {
++                    bdf = link->substr(pos - 12, 12);
++                }
++                if (!osPciPath.empty() && osPciPath != bdf) {
++                    SysCalls::close(fileDescriptor);
++                    continue;
++                }
++                appendHwDeviceId(hwDeviceIds, fileDescriptor, bdf.c_str(), path.c_str());
++                if (!hwDeviceIds.empty()) {
++                    break;
++                }
++                continue;
++            }
+             auto pciPath = NEO::getPciPath(fileDescriptor);
+ 
+             appendHwDeviceId(hwDeviceIds, fileDescriptor, pciPath.value_or("0000:00:02.0").c_str(), path.c_str());
+@@ -1266,6 +1322,11 @@
+ 
+ void Drm::setupIoctlHelper(const PRODUCT_FAMILY productFamily) {
+     if (!this->ioctlHelper) {
++        if (isNativeContext()) {
++            this->ioctlHelper = std::make_unique<IoctlHelperUpstream>(*this);
++            this->ioctlHelper->initialize();
++            return;
++        }
+         auto drmVersion = Drm::getDrmVersion(getFileDescriptor());
+         auto productSpecificIoctlHelperCreator = ioctlHelperFactory[productFamily];
+         if (productSpecificIoctlHelperCreator && !debugManager.flags.IgnoreProductSpecificIoctlHelper.get()) {
+@@ -2126,6 +2187,9 @@
+ }
+ 
+ bool Drm::queryDeviceIdAndRevision() {
++    if (isNativeContext()) {
++        return IoctlHelperI915::queryDeviceIdAndRevision(*this);
++    }
+     auto drmVersion = Drm::getDrmVersion(getFileDescriptor());
+     if ("xe" == drmVersion) {
+         this->setPerContextVMRequired(false);
+diff -r before/shared/source/os_interface/linux/ioctl_helper.cpp reviewed/shared/source/os_interface/linux/ioctl_helper.cpp
+--- before/shared/source/os_interface/linux/ioctl_helper.cpp	2026-09-14 02:28:44.000000000 -0700
++++ reviewed/shared/source/os_interface/linux/ioctl_helper.cpp	2026-12-30 11:55:46.204845000 -0800
+@@ -23,6 +23,7 @@
+ 
+ #include "drm.h"
+ 
++#include <cerrno>
+ #include <fcntl.h>
+ #include <sstream>
+ 
+@@ -34,13 +35,20 @@
+ }
+ 
+ int IoctlHelper::ioctl(DrmIoctl request, void *arg) {
+-    if (externalCtx) {
++    if (externalCtx && !drm.isNativeContext()) {
+         return externalCtx->ioctl(externalCtx->handle, drm.getFileDescriptor(), getIoctlRequestValue(request), arg, false);
+     }
+     return drm.ioctl(request, arg);
+ }
+ 
+ int IoctlHelper::ioctl(int fd, DrmIoctl request, void *arg) {
++    if (drm.isNativeContext()) {
++        if (fd != drm.getFileDescriptor()) {
++            errno = EXDEV;
++            return -1;
++        }
++        return drm.ioctl(request, arg);
++    }
+     return NEO::SysCalls::ioctl(fd, getIoctlRequestValue(request), arg);
+ }
+ 
+diff -r before/shared/source/os_interface/linux/ioctl_helper_i915.cpp reviewed/shared/source/os_interface/linux/ioctl_helper_i915.cpp
+--- before/shared/source/os_interface/linux/ioctl_helper_i915.cpp	2026-09-14 02:28:44.000000000 -0700
++++ reviewed/shared/source/os_interface/linux/ioctl_helper_i915.cpp	2026-12-30 11:55:46.201874000 -0800
+@@ -20,6 +20,7 @@
+ #include "shared/source/os_interface/linux/i915.h"
+ #include "shared/source/os_interface/linux/ioctl_helper.h"
+ #include "shared/source/os_interface/linux/memory_info.h"
++#include "shared/source/os_interface/linux/neo_native.h"
+ #include "shared/source/os_interface/linux/os_context_linux.h"
+ #include "shared/source/os_interface/linux/sys_calls.h"
+ #include "shared/source/os_interface/os_time.h"
+@@ -27,6 +28,7 @@
+ #include "shared/source/utilities/directory.h"
+ #include "shared/source/utilities/logger.h"
+ 
++#include <cerrno>
+ #include <ios>
+ #include <ostream>
+ #include <sstream>
+@@ -50,7 +52,7 @@
+     if (isMarkedForCapture) {
+         drmExecObject.flags |= static_cast<decltype(drmExecObject.flags)>(EXEC_OBJECT_CAPTURE);
+     }
+-    drmExecObject.rsvd1 = drmContextId;
++    drmExecObject.rsvd1 = drm.isNativeContext() ? 0 : drmContextId;
+     drmExecObject.rsvd2 = 0;
+ 
+     if (bindInfo) {
+@@ -420,7 +422,53 @@
+ }
+ 
+ int IoctlHelperI915::createDrmContext(Drm &drm, OsContextLinux &osContext, uint32_t drmVmId, uint32_t deviceIndex) {
++    if (drm.isNativeContext()) {
++        auto *info = drm.getEngineInfo();
++        const auto *engine = info ? info->getEngineInstance(deviceIndex, osContext.getEngineType()) : nullptr;
++        if (!drmVmId || drm.isVmBindAvailable() || drm.getRootDeviceEnvironment().executionEnvironment.isDebuggingEnabled() ||
++            (!osContext.isRegular() && !osContext.isInternalEngine()) || !engine ||
++            (engine->engineClass != getDrmParamValue(DrmParam::engineClassCompute) &&
++             engine->engineClass != getDrmParamValue(DrmParam::engineClassCopy))) {
++            errno = EOPNOTSUPP;
++            return -1;
++        }
+ 
++        // Wire 3 carries ENGINES only at creation: null extension pointer, one physical engine.
++        alignas(uint64_t) uint16_t engines[] = {0, 0, 0, 0, engine->engineClass, engine->engineInstance};
++        GemContextCreateExtSetParam params[4]{};
++        params[0].param.param = I915_CONTEXT_PARAM_VM;
++        params[0].param.value = drmVmId;
++        params[1].param.param = I915_CONTEXT_PARAM_RECOVERABLE;
++        params[2].param.param = I915_CONTEXT_PARAM_PERSISTENCE;
++        params[3].param.param = I915_CONTEXT_PARAM_ENGINES;
++        params[3].param.size = sizeof(engines);
++        params[3].param.value = castToUint64(engines);
++        for (auto &param : params) {
++            param.base.name = I915_CONTEXT_CREATE_EXT_SETPARAM;
++            if (&param != &params[3]) {
++                param.base.nextExtension = castToUint64(&param + 1);
++            }
++        }
++
++        GemContextCreateExt create{};
++        create.flags = I915_CONTEXT_CREATE_FLAGS_USE_EXTENSIONS;
++        create.extensions = castToUint64(params);
++        if (ioctl(DrmIoctl::gemContextCreateExt, &create) != 0) {
++            return -1;
++        }
++        if (!create.contextId || create.contextId > 63) {
++            if (create.contextId) {
++                GemContextDestroy destroy{};
++                destroy.contextId = create.contextId;
++                ioctl(DrmIoctl::gemContextDestroy, &destroy);
++            }
++            errno = ENOSPC;
++            return -1;
++        }
++        osContext.setEngineFlag(I915_EXEC_DEFAULT);
++        return static_cast<int>(create.contextId);
++    }
++
+     const auto numberOfCCS = drm.getRootDeviceEnvironment().getHardwareInfo()->gtSystemInfo.CCSInfo.NumberOfCCSEnabled;
+     const bool debuggableContext = drm.isContextDebugSupported() && drm.getRootDeviceEnvironment().executionEnvironment.isDebuggingEnabled() && !osContext.isInternalEngine();
+     const bool debuggableContextCooperative = drm.getRootDeviceEnvironment().executionEnvironment.getDebuggingMode() == DebuggingMode::offline ? false : (debuggableContext && numberOfCCS > 0);
+@@ -790,7 +838,11 @@
+     getParam.param = I915_PARAM_CHIPSET_ID;
+     getParam.value = &param;
+ 
+-    int ret = SysCalls::ioctl(fileDescriptor, DRM_IOCTL_I915_GETPARAM, &getParam);
++    auto query = [&] {
++        return drm.isNativeContext() ? nativeIoctl(fileDescriptor, DRM_IOCTL_I915_GETPARAM, &getParam)
++                                     : SysCalls::ioctl(fileDescriptor, DRM_IOCTL_I915_GETPARAM, &getParam);
++    };
++    int ret = query();
+     if (ret) {
+         PRINT_STRING(debugManager.flags.PrintDebugMessages.get(), stderr, "%s", "FATAL: Cannot query device ID parameter!\n");
+         return false;
+@@ -799,7 +851,7 @@
+     hwInfo->platform.usDeviceID = param;
+ 
+     getParam.param = I915_PARAM_REVISION;
+-    ret = SysCalls::ioctl(fileDescriptor, DRM_IOCTL_I915_GETPARAM, &getParam);
++    ret = query();
+ 
+     if (ret != 0) {
+         PRINT_STRING(debugManager.flags.PrintDebugMessages.get(), stderr, "%s", "FATAL: Cannot query device Rev ID parameter!\n");
+diff -r before/shared/source/os_interface/linux/ioctl_helper_upstream.cpp reviewed/shared/source/os_interface/linux/ioctl_helper_upstream.cpp
+--- before/shared/source/os_interface/linux/ioctl_helper_upstream.cpp	2026-09-14 02:28:44.000000000 -0700
++++ reviewed/shared/source/os_interface/linux/ioctl_helper_upstream.cpp	2026-12-30 11:55:46.205021000 -0800
+@@ -9,6 +9,7 @@
+ #include "shared/source/helpers/common_types.h"
+ #include "shared/source/helpers/constants.h"
+ #include "shared/source/os_interface/linux/cache_info.h"
++#include "shared/source/os_interface/linux/drm_neo.h"
+ #include "shared/source/os_interface/linux/drm_wrappers.h"
+ #include "shared/source/os_interface/linux/i915.h"
+ #include "shared/source/os_interface/linux/ioctl_helper.h"
+@@ -16,7 +17,12 @@
+ namespace NEO {
+ 
+ bool IoctlHelperUpstream::initialize() {
+-    detectExtSetPatSupport();
++    // This guest profile keeps the allocation's original cache policy.
++    // A speculative SET_PAT failure can leave virtio waiting for a blob
++    // which was never created instead of returning the native ioctl error.
++    if (!drm.isNativeContext()) {
++        detectExtSetPatSupport();
++    }
+     initializeGetGpuTimeFunction();
+     return true;
+ }
+diff -r before/shared/source/os_interface/linux/neo_native.cpp reviewed/shared/source/os_interface/linux/neo_native.cpp
+--- before/shared/source/os_interface/linux/neo_native.cpp	1969-12-31 16:00:00.000000000 -0800
++++ reviewed/shared/source/os_interface/linux/neo_native.cpp	2026-12-30 11:55:46.214625000 -0800
+@@ -0,0 +1,70 @@
++// SPDX-License-Identifier: MIT
++#include "neo_native.h"
++#include "drm_wrappers.h"
++#include "shared/source/xe_hpg_core/dg2/device_ids_configs_dg2.h"
++
++#include <algorithm>
++#include <cerrno>
++#include <sys/ioctl.h>
++#include <include/drm-uapi/virtgpu_drm.h>
++#include <include/drm-uapi/i915_drm.h>
++#include <src/virtio/virtio-gpu/drm_hw.h>
++
++extern "C" {
++int mos_i915_virtio_probe(int fd, uint32_t *pciId);
++int mos_i915_virtio_acquire(int fd, bool *hasSetPat);
++void mos_i915_virtio_release(int fd);
++int mos_i915_virtio_ioctl(int fd, unsigned long command, void *arg);
++}
++
++namespace NEO {
++bool nativeAcquire(int fd) {
++    // Mesa verifies the virtio_gpu driver, but also accepts wire 2.
++    uint32_t id = 0;
++    if (mos_i915_virtio_probe(fd, &id) != 1 || std::find(dg2G11DeviceIds.begin(), dg2G11DeviceIds.end(), id) == dg2G11DeviceIds.end()) {
++        return false;
++    }
++    virgl_renderer_capset_drm caps{};
++    drm_virtgpu_get_caps request{};
++    request.cap_set_id = VIRTGPU_DRM_CAPSET_DRM;
++    request.addr = reinterpret_cast<uintptr_t>(&caps);
++    request.size = sizeof(caps);
++    if (ioctl(fd, DRM_IOCTL_VIRTGPU_GET_CAPS, &request) != 0 || caps.context_type != VIRTGPU_DRM_CONTEXT_I915 ||
++        caps.wire_format_version != 3 || caps.u.intel.pci_device_id != id) {
++        return false;
++    }
++    bool setPat = false;
++    return mos_i915_virtio_acquire(fd, &setPat) == 1;
++}
++
++void nativeRelease(int fd) {
++    mos_i915_virtio_release(fd);
++}
++
++int nativeIoctl(int fd, unsigned long command, void *arg) {
++    if (command == DRM_IOCTL_I915_GEM_USERPTR) {
++        errno = ENODEV;
++        return -1;
++    }
++    if (command != DRM_IOCTL_I915_GEM_MMAP_OFFSET) {
++        return mos_i915_virtio_ioctl(fd, command, arg);
++    }
++    // The host mapping offset is meaningless in this guest. Validate cache
++    // semantics with Mesa, then ask virtio_gpu for the guest's mmap token.
++    auto &offset = *static_cast<GemMmapOffset *>(arg);
++    if (offset.flags != I915_MMAP_OFFSET_FIXED || offset.extensions || offset.pad) {
++        errno = EOPNOTSUPP;
++        return -1;
++    }
++    if (mos_i915_virtio_ioctl(fd, command, arg) != 0) {
++        return -1;
++    }
++    drm_virtgpu_map map{};
++    map.handle = offset.handle;
++    if (ioctl(fd, DRM_IOCTL_VIRTGPU_MAP, &map) != 0) {
++        return -1;
++    }
++    offset.offset = map.offset;
++    return 0;
++}
++} // namespace NEO
+diff -r before/shared/source/os_interface/linux/neo_native.h reviewed/shared/source/os_interface/linux/neo_native.h
+--- before/shared/source/os_interface/linux/neo_native.h	1969-12-31 16:00:00.000000000 -0800
++++ reviewed/shared/source/os_interface/linux/neo_native.h	2026-12-30 11:55:46.209307000 -0800
+@@ -0,0 +1,8 @@
++// SPDX-License-Identifier: MIT
++#pragma once
++
++namespace NEO {
++bool nativeAcquire(int fd);
++void nativeRelease(int fd);
++int nativeIoctl(int fd, unsigned long command, void *arg);
++} // namespace NEO
+diff -r before/shared/source/os_interface/linux/os_context_linux.cpp reviewed/shared/source/os_interface/linux/os_context_linux.cpp
+--- before/shared/source/os_interface/linux/os_context_linux.cpp	2026-09-14 02:28:44.000000000 -0700
++++ reviewed/shared/source/os_interface/linux/os_context_linux.cpp	2026-12-30 11:55:46.221230000 -0800
+@@ -103,6 +103,9 @@
+ }
+ 
+ bool OsContextLinux::isDirectSubmissionSupported() const {
++    if (drm.isNativeContext()) {
++        return false;
++    }
+     auto &rootDeviceEnvironment = this->getDrm().getRootDeviceEnvironment();
+     auto &productHelper = rootDeviceEnvironment.getHelper<ProductHelper>();
+     const auto &releaseHelper = rootDeviceEnvironment.getReleaseHelper();
+diff -r before/shared/source/os_interface/os_interface.h reviewed/shared/source/os_interface/os_interface.h
+--- before/shared/source/os_interface/os_interface.h	2026-09-14 02:28:44.000000000 -0700
++++ reviewed/shared/source/os_interface/os_interface.h	2026-12-30 11:57:30.183110266 -0800
+@@ -29,6 +29,7 @@
+     }
+ 
+     virtual ~HwDeviceId() = default;
++    virtual bool isNativeContext() const { return false; }
+ 
+     DriverModelType getDriverModelType() const {
+         return driverModelType;
+@@ -57,6 +58,7 @@
+     }
+ 
+     virtual ~DriverModel() = default;
++    bool isNativeContext() const { return nativeContext; }
+ 
+     template <typename DerivedType>
+     DerivedType *as() {
+@@ -117,12 +119,15 @@
+     DriverModelType driverModelType;
+     TopologyMap topologyMap;
+     bool skipResourceCleanupVar = false;
++    bool nativeContext = false;
+ };
+ 
+ class OSInterface : public NonCopyableClass {
+   public:
+     virtual ~OSInterface();
+     DriverModel *getDriverModel() const;
++    bool supportsHostPtrImport() const { return !driverModel || !driverModel->isNativeContext(); }
++    bool supportsQueuePriorityHints() const { return !driverModel || !driverModel->isNativeContext(); }
+ 
+     void setDriverModel(std::unique_ptr<DriverModel> driverModel);
+ 
+diff -r before/shared/source/utilities/staging_buffer_manager.cpp reviewed/shared/source/utilities/staging_buffer_manager.cpp
+--- before/shared/source/utilities/staging_buffer_manager.cpp	2026-09-14 02:28:44.000000000 -0700
++++ reviewed/shared/source/utilities/staging_buffer_manager.cpp	2026-12-30 11:57:30.192104348 -0800
+@@ -412,13 +412,13 @@
+            (usmDstData == nullptr && this->isValidForStaging(device, dstPtr, size, hasDependencies));
+ }
+ 
+-bool StagingBufferManager::isValidForStagingTransfer(const Device &device, const void *ptr, size_t size, bool hasDependencies) {
++bool StagingBufferManager::isValidForStagingTransfer(const Device &device, const void *ptr, size_t size, bool hasDependencies, bool isRead) {
+     auto nonUsmPtr = ptr != nullptr && svmAllocsManager->getSVMAlloc(ptr) == nullptr;
+-    return nonUsmPtr && this->isValidForStaging(device, ptr, size, hasDependencies);
++    return nonUsmPtr && this->isValidForStaging(device, ptr, size, hasDependencies, isRead);
+ }
+ 
+ // Common checks for usm, buffers and images
+-bool StagingBufferManager::isValidForStaging(const Device &device, const void *ptr, size_t size, bool hasDependencies) {
++bool StagingBufferManager::isValidForStaging(const Device &device, const void *ptr, size_t size, bool hasDependencies, bool isRead) {
+     auto stagingCopyEnabled = device.getProductHelper().isStagingBuffersEnabled();
+     if (debugManager.flags.EnableCopyWithStagingBuffers.get() != -1) {
+         stagingCopyEnabled = debugManager.flags.EnableCopyWithStagingBuffers.get();
+@@ -426,7 +426,10 @@
+     auto isValidCpuVirtualAddress = isValidCpuVirtualAddressRange(ptr, size);
+     auto osInterface = device.getRootDeviceEnvironment().osInterface.get();
+     bool sizeWithinThreshold = osInterface ? osInterface->isSizeWithinThresholdForStaging(ptr, size) : true;
+-    return stagingCopyEnabled && isValidCpuVirtualAddress && !hasDependencies && sizeWithinThreshold && !this->registerHostPtr(ptr);
++    const bool requiresStaging = osInterface && !osInterface->supportsHostPtrImport();
++    // Reads drain a bounded queue before returning. Reused destinations cannot fall back to import.
++    return (stagingCopyEnabled || requiresStaging) && isValidCpuVirtualAddress && !hasDependencies && sizeWithinThreshold &&
++           ((isRead && requiresStaging) || !this->registerHostPtr(ptr));
+ }
+ 
+ void StagingBufferManager::clearTrackedChunks() {
+diff -r before/shared/source/utilities/staging_buffer_manager.h reviewed/shared/source/utilities/staging_buffer_manager.h
+--- before/shared/source/utilities/staging_buffer_manager.h	2026-09-14 02:28:44.000000000 -0700
++++ reviewed/shared/source/utilities/staging_buffer_manager.h	2026-12-30 11:57:30.191403511 -0800
+@@ -91,7 +91,7 @@
+     ~StagingBufferManager();
+ 
+     bool isValidForCopy(const Device &device, void *dstPtr, const void *srcPtr, size_t size, bool hasDependencies);
+-    bool isValidForStagingTransfer(const Device &device, const void *ptr, size_t size, bool hasDependencies);
++    bool isValidForStagingTransfer(const Device &device, const void *ptr, size_t size, bool hasDependencies, bool isRead = false);
+ 
+     StagingTransferStatus performCopy(void *dstPtr, const void *srcPtr, size_t size, ChunkCopyFunction &chunkCopyFunc, CommandStreamReceiver *csr, bool isRead);
+     StagingTransferStatus performImageTransfer(const void *ptr, const size_t *globalOrigin, const size_t *globalRegion, size_t rowPitch, size_t slicePitch, size_t bytesPerPixel, bool isMipMapped3DImage, ChunkTransferImageFunc &chunkTransferImageFunc, CommandStreamReceiver *csr, bool isRead);
+@@ -119,7 +119,7 @@
+     WaitStatus drainAndReleaseStagingQueue(bool isRead, const StagingQueue &stagingQueue, size_t numOfSubmittedTransfers) const;
+     void copyImageToHost(void *dst, const void *stagingBuffer, size_t size, const ImageMetadata &imageData) const;
+ 
+-    bool isValidForStaging(const Device &device, const void *ptr, size_t size, bool hasDependencies);
++    bool isValidForStaging(const Device &device, const void *ptr, size_t size, bool hasDependencies, bool isRead = false);
+ 
+     size_t chunkSize = 0;
+     std::mutex mtx;
