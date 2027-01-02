@@ -26,9 +26,9 @@ let
     );
   hostEntity = config.den.hosts.x86_64-linux.hvn-hyp1;
   compute = hostEntity.settings.virtualization.compute;
-  # The host's compute aspect and typed settings, evaluated with changed declarations.
+  # Read the base module's preseed directly, before Den merges compute-accelerator.
   computeDefinition =
-    (import ../den/aspects/virtualization/compute.nix {
+    (import ../../den/aspects/virtualization/compute.nix {
       inherit
         den
         lib

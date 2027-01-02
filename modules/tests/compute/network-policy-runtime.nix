@@ -43,7 +43,7 @@
   ...
 }:
 let
-  manifests = ../../generated/manifests/prod-home;
+  manifests = ../../../generated/manifests/prod-home;
 in
 {
   perSystem =
@@ -51,7 +51,7 @@ in
     lib.optionalAttrs (system == "x86_64-linux") (
       let
         inherit
-          (import ./_compute-configurations.nix {
+          (import ../_compute-configurations.nix {
             inherit self lib system;
             hostName = config.den.clusters.prod-home.hostName;
           })
@@ -116,7 +116,7 @@ in
             ExecStart=
             ExecStart=${builtins.unsafeDiscardStringContext withoutFlag}
           '';
-        cleanup = ../den/aspects/kubernetes/_kube-router-cleanup.sh;
+        cleanup = ../../den/aspects/kubernetes/_kube-router-cleanup.sh;
         # The contract is enforcement at the kernel's default send buffer, so
         # the fixture runs there even if the host ever raises it.
         kernelDefaultWmem = 212992;

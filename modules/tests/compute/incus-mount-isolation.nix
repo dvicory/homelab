@@ -1,4 +1,5 @@
 {
+  den,
   inputs,
   lib,
   ...
@@ -22,9 +23,6 @@
     { pkgs, system, ... }:
     lib.optionalAttrs (system == "x86_64-linux") (
       let
-        incus =
-          (import ../den/aspects/virtualization/incus.nix { inherit lib; }).den.aspects.virtualization.incus;
-
         # A unified Incus image: busybox and its store closure, with an init
         # that only waits.
         busybox = pkgs.busybox;
@@ -49,7 +47,7 @@
           { lib, ... }:
           {
             imports = [
-              incus.nixos
+              den.aspects.virtualization.incus.nixos
               inputs.impermanence.nixosModules.impermanence
             ];
             system.stateVersion = "26.05";

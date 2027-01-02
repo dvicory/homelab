@@ -5,7 +5,7 @@
     lib.optionalAttrs (system == "x86_64-linux") (
       let
         # Production's exact package set, independent of the candidate root.
-        baseline = import ./_security-baseline.nix { inherit system; };
+        baseline = import ../_security-baseline.nix { inherit system; };
         # Reproduce the deployed 7.4 adjacent-range fix, not a stock daemon
         # that cannot allocate the first isolated guest with the old raw map.
         legacy = baseline.incus.overrideAttrs (
