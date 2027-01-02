@@ -62,6 +62,7 @@ else:
     destination = pathlib.Path(req['destination'])
     content = destination / 'file'
     if operation == 'restore':
+        (root / 'restore-started').touch()
         destination.mkdir(mode=0o700)
         content.write_bytes(original)
         reply['receipt'] = {'file': 'file'}

@@ -273,7 +273,8 @@ in
                 for command in ("points ${state}", "status"):
                     observed = report(command, failed=True)
                     assert observed["local"]["status"] == "unavailable"
-                    assert first in observed["replica"]["points"]
+                    assert observed["replica"]["status"] == "ok"
+                    assert first["usable"] and first in observed["replica"]["points"]
                 restore = cli + f"restore ${state} replica {guid} "
                 sh(restore + "occupied", "zfs create -o mountpoint=none receiver/scratch/occupied")
                 machine.fail(restore + "occupied --execute")
@@ -308,14 +309,22 @@ in
         checks.preserve-zrepl-config =
           let
             inherit (module.services.zrepl.settings) jobs;
-            pull = builtins.elemAt jobs 1;
+            byType = type: lib.findSingle (entry: entry.type == type) null null;
+            source = byType "source" jobs;
+            pull = byType "pull" jobs;
+            retains =
+              rules: count:
+              let
+                recent = byType "last_n" rules;
+                unrelated = byType "regex" rules;
+              in
+              recent.count == count && unrelated.negate && unrelated.regex == recent.regex;
           in
-          assert (builtins.head jobs).filesystems == { "source/home" = true; };
-          assert (builtins.head jobs).type == "source" && pull.type == "pull";
+          assert source.filesystems == { "source/home" = true; };
           assert pull.root_fs == "receiver/copies" && pull.interval == "manual";
           assert module.systemd.timers.${capture}.timerConfig.OnCalendar == "daily";
-          assert (builtins.elemAt pull.pruning.keep_sender 1).count == 4;
-          assert (builtins.head pull.pruning.keep_receiver).count == 8;
+          assert lib.any (rule: rule.type == "not_replicated") pull.pruning.keep_sender;
+          assert retains pull.pruning.keep_sender 4 && retains pull.pruning.keep_receiver 8;
           assert lib.unique (map (job: job.domain) plan.jobs) == [ "lab" ];
           assert rejected { states.${state}.source.subpath = "private"; };
           assert rejected { states.${state}.source.dataset = "source/home<"; };

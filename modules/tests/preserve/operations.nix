@@ -106,6 +106,17 @@ in
       inventory = pkgs.writeText "test-inventory.json" (builtins.toJSON plan.inventory);
       scope =
         input: (builtins.head (builtins.head (compile input).inventory.states).copies).recoveryScope;
+      subsets = compile (
+        lib.recursiveUpdate example {
+          states.unclassified.source.path = "/data/db";
+          states.inactive.source = {
+            path = "/inactive";
+            subpath = 1;
+          };
+          policies.daily.copies.primary.subpath = "docs";
+          policies.daily.copies.sibling.subpath = "photos";
+        }
+      );
     in
     {
       checks.preserve-operations =
@@ -113,19 +124,12 @@ in
         assert
           scope example != scope (lib.recursiveUpdate example { targets.vault.path = "/replacement"; });
         assert
-          (builtins.head
-            (compile (
-              lib.recursiveUpdate example {
-                states.unclassified.source.path = "/data/db";
-                states.inactive.source = {
-                  path = "/inactive";
-                  subpath = 1;
-                };
-                policies.daily.copies.primary.subpath = "docs";
-                policies.daily.copies.sibling.subpath = "photos";
-              }
-            )).jobs
-          ).state == "production";
+          lib.sort builtins.lessThan (
+            map (job: "${job.state}/${job.copy}:${job.settings.subpath}") subsets.jobs
+          ) == [
+            "production/primary:docs"
+            "production/sibling:photos"
+          ];
         pkgs.runCommand "preserve-operations"
           {
             nativeBuildInputs = [

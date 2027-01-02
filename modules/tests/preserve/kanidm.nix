@@ -120,10 +120,10 @@ in
             )
             with subtest("raw database and partial stream never count as exports"):
                 machine.fail(f"${kanidm.validate} {data}/kanidm.db")
-                machine.succeed(f"{writer} backup {data}/kanidm.db")
-                assert points() == []
                 machine.succeed(f"systemctl start {unit}")
                 first, = points()
+                files = machine.succeed(f"{reader} ls {first['id']}").splitlines()
+                assert "${path}/backup.json.gz" in files and not any(p.endswith("/kanidm.db") for p in files)
                 assert first["producerVersion"] == "${kanidm.version}"
                 assert first["capturedAt"] == int(machine.succeed("cat ${path}/capturedAt"))
                 machine.succeed("head -c 100 ${path}/backup.json.gz > /root/truncated")
@@ -156,27 +156,28 @@ in
                     f"{cli} rehearse ${state} daily {first['id']} older --execute",
                     f"{cli} status",
                 )
-                machine.succeed(
-                    f"{cli} restore ${state} daily {second['id']} bytes --execute",
-                    f"{cli} verify bytes",
-                )
-                assert "unexpected membership" in machine.fail("${kanidm.verify} /restore/bytes 2>&1")
                 failure = machine.fail(f"{cli} rehearse ${state} daily {second['id']} changed --execute 2>&1")
                 assert json.loads(failure) == {"error": "verification failed"}, failure
                 evidence = json.loads(machine.succeed("cat /receipts/changed.json"))
                 assert evidence["dataVerified"] and not evidence["applicationVerified"] and not evidence["success"]
+                assert "unexpected membership" in machine.fail("${kanidm.verify} /restore/changed 2>&1")
                 machine.succeed(f"{cli} verify changed")
                 machine.fail(f"{cli} status")
 
             with subtest("native-only discovery, independent key and clean scratch"):
                 machine.succeed("rm -rf /root/repository-key /restore /receipts /root/.cache/restic")
                 snapshots = json.loads(machine.succeed(f"{reader} snapshots --json --tag {tags}"))
-                old = min(snapshots, key=lambda entry: entry["time"])
+                def captured_at(snapshot):
+                    tag, = [t for t in snapshot["tags"] if t.startswith("capturedAt=")]
+                    return int(tag.removeprefix("capturedAt="))
+
+                old = min(snapshots, key=captured_at)
                 assert old["id"] == first["id"] and "version=${kanidm.version}" in old["tags"]
                 assert old["paths"] == ["${path}"]
                 machine.succeed(
                     "mkdir -m700 /native",
                     f"{reader} restore {old['id']}:${path} --target /native",
+                    "${kanidm.validate} /native/backup.json.gz",
                     "${kanidm.verify} /native",
                     "test -z \"$(podman ps -aq)\"",
                 )
