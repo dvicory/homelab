@@ -11,8 +11,11 @@
   ...
 }:
 let
-  hvn = self.nixosConfigurations.hvn-hyp1.config.homelab.monitoring;
-  hostName = "hvn-hyp1";
+  cluster = config.den.clusters.prod-home;
+  inherit (cluster) hostName hostSystem;
+  hvn = self.nixosConfigurations.${hostName}.config.homelab.monitoring;
+  compute = config.den.hosts.${hostSystem}.${hostName}.settings.virtualization.compute;
+  enforcer = config.flake.clusterResources.prod-home.networkPolicyEnforcer;
   instance = builtins.head (map (target: target.address) hvn.scrapeTargets);
   # vmalert-tool starts every test at 2000-01-01T00:00:00Z.
   start = 946684800;
@@ -1753,7 +1756,12 @@ let
 in
 {
   perSystem =
-    { pkgs, system, ... }:
+    {
+      ciliumTrial,
+      pkgs,
+      system,
+      ...
+    }:
     let
       # Native rendering remains covered by prod-home-manifests-fresh.
       rulesManifest = ../../../generated/manifests/prod-home/monitoring/ConfigMap-vmalert-rules.yaml;
@@ -1764,11 +1772,69 @@ in
         (lib.findFirst (
           object: object.kind == "ConfigMap" && object.metadata.name == name
         ) (throw "monitoring ConfigMap ${name} is not rendered") objects).data;
+      ciliumRules =
+        pkgs.writeText "cilium-rules.json"
+          (data ciliumTrial.nixidyEnvs.${system}.prod-home.config.applications.monitoring.objects
+            "vmalert-rules"
+          )."rules.json";
+      enforcerTests = daemonset:
+        let
+          labels = {
+            namespace = "kube-system";
+            inherit daemonset;
+          };
+          desired = series "kube_daemonset_status_desired_number_scheduled";
+          ready = series "kube_daemonset_status_number_ready";
+          expectEnforcer = time: expect time "workloads" "NetworkPolicyEnforcerUnavailable";
+          unavailable = name: wanted: running: {
+            inherit name;
+            interval = "30s";
+            input_series = [
+              (series "up" ksm "1x20")
+              (desired (ksm // labels) "${wanted} 1x14")
+              (ready (ksm // labels) "${running} 1x14")
+            ]
+            ++
+              lib.concatMap
+                (other: [
+                  (desired other "1x20")
+                  (ready other "1x20")
+                ])
+                [
+                  (ksm // labels // { namespace = "other"; })
+                  (ksm // labels // {
+                    daemonset = if daemonset == "cilium" then "kube-network-policies" else "cilium";
+                  })
+                  (ksm // labels // { job = "other"; })
+                ];
+            metricsql_expr_test = [
+              (expectEnforcer "1m30s" [ ])
+              (expectEnforcer "2m" [ (labels // { severity = "critical"; }) ])
+              (expectEnforcer "6m" [ ])
+            ];
+          };
+        in
+        [
+          (unavailable "${daemonset} is missing" "_x7" "_x7")
+          (unavailable "${daemonset} readiness is missing" "1x7" "_x7")
+          (unavailable "${daemonset} desired count is missing" "_x7" "1x7")
+          (unavailable "${daemonset} has no scheduled target" "0x7" "0x7")
+          (unavailable "${daemonset} is not ready" "1x7" "0x7")
+          (unavailable "${daemonset} is only partially ready" "2x7" "1x7")
+        ];
+      ciliumTests =
+        pkgs.writeText "cilium-tests.json" (
+          builtins.toJSON {
+            rule_files = [ "rules.json" ];
+            evaluation_interval = "30s";
+            tests = enforcerTests "cilium";
+          }
+        );
       testFile = pkgs.writeText "tests.json" (
         builtins.toJSON {
           rule_files = [ "rules.json" ];
           evaluation_interval = "30s";
-          inherit tests;
+          tests = tests ++ enforcerTests enforcer.name;
         }
       );
       addedMount = "/srv/staged-mount";
@@ -1781,22 +1847,24 @@ in
             let
               # Render the production aspect with each rollout's host expectations.
               aspect = import ../../den/aspects/kubernetes/services/monitoring/alerting.nix {
-                inherit lib;
-                config = { };
+                inherit config lib;
                 inputs.self.nixosConfigurations.${hostName}.config.homelab.monitoring = hvn // {
                   requiredMounts = stage.expected;
                 };
               };
               stagedObjects =
                 (aspect.den.aspects.kubernetes.services.monitoring.alerting.k8s-manifests {
-                  cluster = config.den.clusters.prod-home;
+                  inherit cluster;
                   inherit ((config.den.aspects.kubernetes.services.media.k8s-manifests {
-                    cluster = config.den.clusters.prod-home;
+                    inherit cluster;
                     routes = config.flake.clusterRoutes.prod-home.routes;
                     computeResources = config.flake.clusterResources.prod-home;
                   })._module.args) mediaExporters;
                   routes = { };
-                  computeResources.instance = "compute-1";
+                  computeResources = {
+                    inherit (compute) instance;
+                    networkPolicyEnforcer = enforcer;
+                  };
                   # Only extract rules here; manifest checks render real charts.
                   charts = throw "mount-stage rules do not require Helm rendering";
                 }).applications.monitoring.objects;
@@ -1866,6 +1934,14 @@ in
           ];
     in
     {
+      checks.${if system == "x86_64-linux" then "monitoring-cilium" else null} =
+        pkgs.runCommand "monitoring-cilium" { nativeBuildInputs = [ pkgs.victoriametrics ]; }
+          ''
+            cp ${ciliumRules} rules.json
+            cp ${ciliumTests} tests.json
+            vmalert-tool unittest --files=tests.json
+            touch $out
+          '';
       checks.monitoring-rules =
         pkgs.runCommand "monitoring-rules"
           {

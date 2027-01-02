@@ -64,12 +64,13 @@ let
   };
 
   rulesFor =
-    host: exporters:
+    host: exporters: enforcer:
     let
       gib = n: toString (n * 1024 * 1024 * 1024);
       days = n: toString (n * 86400);
       node = ''job="host-node"'';
       ksm = ''job="kube-state-metrics"'';
+      agent = ''${ksm}, namespace=${quote enforcer.namespace}, daemonset=${quote enforcer.name}'';
       quote = builtins.toJSON;
       alert =
         name: severity: forDuration: expr: summary: extraLabels:
@@ -167,6 +168,20 @@ let
       # Event counters need an observed baseline, not increase()'s guessed zero.
 
       workloads = [
+        # Neither missing status nor zero scheduled agents means healthy.
+        (alert "NetworkPolicyEnforcerUnavailable" "critical" "2m"
+          ''
+            vector(1) unless on () (
+              kube_daemonset_status_number_ready{${agent}}
+              == (kube_daemonset_status_desired_number_scheduled{${agent}} > 0)
+            )
+          ''
+          "Cannot confirm network policy enforcement. Check kube-state-metrics and kubectl -n ${enforcer.namespace} describe ds/${enforcer.name}. Verify access changes with fresh connections."
+          {
+            inherit (enforcer) namespace;
+            daemonset = enforcer.name;
+          }
+        )
         (alert "KubeContainerOOMKilled" "critical" "0s"
           ''
             (
@@ -648,7 +663,7 @@ let
     in
     {
       groups = lib.mapAttrsToList (name: rules: { inherit name rules; }) {
-        workloads = workloads;
+        inherit workloads;
         gitops = gitops;
         host-storage = hostStorage;
         host-services = hostServices;
@@ -927,7 +942,7 @@ in
         grafanaUrl = if routes ? grafana then "https://${builtins.head routes.grafana.hostnames}" else null;
         grafanaPods = lib.optional (routes ? grafana) routes.grafana.backendPodSelector;
         nodeSelector."kubernetes.io/hostname" = computeResources.instance;
-        rulesConfig = builtins.toJSON (rulesFor host mediaExporters);
+        rulesConfig = builtins.toJSON (rulesFor host mediaExporters computeResources.networkPolicyEnforcer);
         alertmanager = alertmanagerFor grafanaUrl;
         alertmanagerConfig = builtins.toJSON alertmanager.config;
         victoriametrics = "http://victoriametrics.${namespace}.svc:8428";

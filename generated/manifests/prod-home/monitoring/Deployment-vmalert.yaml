@@ -23,7 +23,7 @@ spec:
   template:
     metadata:
       annotations:
-        homelab.danielvicory/config-sha256: 220e86facf8672380e767313b3127cf62dc745129074a7cab9e701fc54a6c995
+        homelab.danielvicory/config-sha256: 321ab0f0aa444e4f7b1aeb91cede384914e0d1493b9ce33ad91d7b695a196277
       labels:
         app.kubernetes.io/controller: main
         app.kubernetes.io/instance: vmalert
