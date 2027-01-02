@@ -1,9 +1,4 @@
-# Contracts of the host-owned storage roots aspect.
-#
-# The property under test is inherited access: the ACL is generated in Nix but
-# its effect only appears on a filesystem, so a regression here would silently
-# widen or narrow what content created inside a root can be reached by. These
-# assertions run at evaluation time and fail the build instead.
+# Check access ACLs and inherited ACLs independently: `d:g::` is not `g::`.
 {
   lib,
   ...
@@ -12,9 +7,10 @@ let
   aclOf = (import ../../den/aspects/services/_storage-roots.nix { inherit lib; }).aclOf;
   isCanonicalPath = import ../../den/aspects/services/_storage-path.nix { inherit lib; };
 
-  private = aclOf { mode = "0700"; };
-  shared = aclOf {
-    mode = "2770";
+  entries = root: lib.splitString "," (aclOf root);
+  private = entries { mode = "0700"; };
+  shared = entries {
+    mode = "2750";
     access = [
       {
         group = "wheel";
@@ -22,14 +18,9 @@ let
       }
     ];
   };
-  ungrouped = aclOf { mode = "0755"; };
+  ungrouped = entries { mode = "755"; };
 
-  hasEntry = acl: entry: lib.hasInfix entry acl;
-
-  noEmptyEntry =
-    acl:
-    builtins.all (entry: !(lib.hasSuffix "::" entry)) (lib.splitString "," acl)
-    && !(hasEntry acl "::,");
+  contains = acl: lib.all (entry: builtins.elem entry acl);
 
   assertions = {
     "canonical absolute paths are accepted" = builtins.all isCanonicalPath [
@@ -45,29 +36,30 @@ let
       "/srv/media/../other"
     ];
 
-    # A private root must not hand content created inside it to the group. Relying
-    # on tmpfiles to derive the default entries widens exactly this to the mask.
-    "private root keeps inherited group access closed" =
-      hasEntry private "g::---"
-      && hasEntry private "m::---"
-      && hasEntry private "d:g::---"
-      && hasEntry private "d:m::---";
-
-    "private root grants nothing to an undeclared group" = !(lib.hasInfix "g:wheel" private);
-
-    "declared group is inherited by content created inside the root" =
-      hasEntry shared "g:wheel:rwx" && hasEntry shared "d:g:wheel:rwx";
-
-    # A narrow group class must not silently limit a declared entry.
-    "mask covers the declared entry" = hasEntry shared "m::rwx" && hasEntry shared "d:m::rwx";
-
-    "default entries mirror the owning group" = hasEntry ungrouped "d:g::r-x";
-
-    "no generated entry is empty" = builtins.all noEmptyEntry [
-      private
-      shared
-      ungrouped
+    "private root keeps group access closed" = contains private [
+      "g::---"
+      "m::---"
+      "d:g::---"
+      "d:m::---"
     ];
+    "private root grants nothing to an undeclared group" =
+      !lib.any (entry: builtins.match "(d:)?g:[^:]+:.*" entry != null) private;
+
+    "named group can write without widening the owning group's permissions" = contains shared [
+      "g::r-x"
+      "g:wheel:rwx"
+      "m::rwx"
+      "d:g::r-x"
+      "d:g:wheel:rwx"
+      "d:m::rwx"
+    ];
+    "three-digit modes preserve group access" = contains ungrouped [
+      "g::r-x"
+      "d:g::r-x"
+    ];
+    "no generated entry is empty" = lib.all (entry: entry != "" && !(lib.hasSuffix ":" entry)) (
+      private ++ shared ++ ungrouped
+    );
   };
 
   failures = builtins.attrNames (lib.filterAttrs (_: passed: !passed) assertions);

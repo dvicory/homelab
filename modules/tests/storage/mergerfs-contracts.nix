@@ -60,13 +60,17 @@ let
   };
 
   assertions = {
-    "canonical pool paths remain distinct service names" =
-      mergerfs.serviceNameFor "/srv/a/b" != mergerfs.serviceNameFor "/srv/a-b"
-      && mergerfs.unitNameFor "/srv/a/b" != mergerfs.unitNameFor "/srv/a-b";
-    "configured service names are unique" = mergerfs.duplicateServiceNames valid == [ ];
+    "canonical pool paths remain distinct unit names" =
+      mergerfs.unitNameFor "/srv/a/b" != mergerfs.unitNameFor "/srv/a-b"
+      &&
+        mergerfs.duplicateServiceNames {
+          "/srv/a/b" = { };
+          "/srv/a-b" = { };
+        } == [ ];
     "non-canonical pool paths are rejected" =
       mergerfs.nonCanonicalPoolPaths {
         "/" = { };
+        "/srv/media" = { };
         "/srv//media" = { };
         "/srv/media/" = { };
         "/srv/media/../other" = { };

@@ -450,7 +450,8 @@
               machine.succeed("test -s /boot/update-sentinel && test -s /boot/boot_host_key")
               # A mounted but unrelated source must fail before any mirror copy.
               machine.succeed("mount -t tmpfs tmpfs /boot")
-              machine.fail("${pkgs.writeShellScript "root-esp-sync" config.boot.loader.systemd-boot.extraInstallCommands}")
+              refusal = machine.fail("${pkgs.writeShellScript "root-esp-sync" config.boot.loader.systemd-boot.extraInstallCommands} 2>&1")
+              assert "not a configured root ESP" in refusal, refusal
               machine.succeed("umount /boot")
               machine.shutdown()
 

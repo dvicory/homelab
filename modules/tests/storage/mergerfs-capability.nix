@@ -223,12 +223,14 @@
           # metadata, including ACLs, on existing directories.
           machine.succeed(f"chown root:root {pool}/library/tv && chmod 0751 {pool}/library/tv")
           machine.succeed(f"setfacl -b {pool}/library/tv && setfacl -m u:nobody:rX {pool}/library/tv")
-          machine.succeed(
-              f"before=$(stat -c '%u:%g:%a' {pool}/library/tv; getfacl -cp {pool}/library/tv); "
-              "systemctl restart media-namespace.service; systemd-tmpfiles --create; "
-              f"after=$(stat -c '%u:%g:%a' {pool}/library/tv; getfacl -cp {pool}/library/tv); "
-              "test \"$after\" = \"$before\" || { echo \"changed: $before -> $after\"; exit 1; }"
-          )
+          metadata = f"stat -c '%u:%g:%a' {pool}/library/tv && getfacl -cp {pool}/library/tv"
+          before = machine.succeed(metadata)
+          machine.succeed(f"rmdir {pool}/downloads/torrents")
+          machine.succeed("systemctl restart media-namespace.service")
+          assert mode("/srv/b0/pool/downloads/torrents") == "2770:505"
+          assert default_acl("/srv/b0/pool/downloads/torrents") == shared_default
+          machine.succeed("systemd-tmpfiles --create")
+          assert machine.succeed(metadata) == before
 
           # A read-only bind of the library is the same filesystem and refuses
           # writes.

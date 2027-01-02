@@ -150,11 +150,13 @@ mount /dev/mapper/crypt-pr44a /mnt/storage-clear/pr44a
 # replayed format stops before sgdisk or cryptsetup runs.
 run a-preflight-in-use 2 preflight --descriptor "$work/pr44a.descriptor" \
   --evidence /run/pr44a-preflight-in-use
+grep -Fq 'target disk or a child is mounted' "$work/a-preflight-in-use.out" || fail "preflight missed the mount"
 [[ ! -e /run/pr44a-preflight-in-use ]] || fail "refused preflight wrote evidence"
 luks_uuid=$(cryptsetup luksUUID "$a_part")
 mutators=$(mutator_calls)
 printf '%s\n' "$passphrase" | run a-format-in-use 1 format --descriptor "$work/pr44a.descriptor" \
   --evidence "$a_evidence" --confirm-target "$(field TARGET_TOKEN "$a_evidence")" --approve-format
+grep -Fq 'target has children' "$work/a-format-in-use.out" || fail "format did not reject existing children"
 [[ $(mutator_calls) == "$mutators" ]] || fail "refused format ran sgdisk or cryptsetup"
 [[ $(cryptsetup luksUUID "$a_part") == "$luks_uuid" ]] || fail "refused format changed the LUKS header"
 mountpoint -q /mnt/storage-clear/pr44a || fail "refused format disturbed the mount"
@@ -170,6 +172,7 @@ run a-verify 0 verify --descriptor "$work/pr44a.descriptor" --evidence "$a_evide
 
 # --- B: no WWN anywhere; preflight refuses ----------------------------------
 run b-preflight 2 preflight --descriptor "$work/pr44b.descriptor" --evidence /run/pr44b-preflight
+grep -Fq 'physical WWN is unavailable' "$work/b-preflight.out" || fail "preflight missed the absent WWN"
 [[ ! -e /run/pr44b-preflight ]] || fail "disk B preflight wrote evidence without a WWN"
 
 # --- C: whole-disk declaration; format locates the new partition -----------
