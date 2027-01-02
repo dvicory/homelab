@@ -280,20 +280,20 @@
         zfs.swap.enable = false;
       };
       poolModule =
-        (import ../den/aspects/disk/zfs/pool.nix {
+        (import ../../den/aspects/disk/zfs/pool.nix {
           inherit lib self;
         }).den.aspects.disk.zfs.provides.pool.nixos;
       impermanenceModule =
-        (import ../den/aspects/disk/impermanence.nix {
+        (import ../../den/aspects/disk/impermanence.nix {
           inherit den lib inputs;
         }).den.aspects.disk.impermanence.nixos;
       fixture = import "${pkgs.path}/nixos/lib/eval-config.nix" {
         inherit system;
         modules = [
-          ((import ../den/aspects/disk/default.nix { inherit lib inputs; }).den.aspects.disk.nixos { })
+          ((import ../../den/aspects/disk/default.nix { inherit lib inputs; }).den.aspects.disk.nixos { })
           inputs.disko-zfs.nixosModules.default
           ({ config, pkgs, ... }: poolModule { inherit host config pkgs; })
-          (import ../den/aspects/core/hoopsnake.nix { inherit inputs; }).den.aspects.core.hoopsnake.nixos
+          (import ../../den/aspects/core/hoopsnake.nix { inherit inputs; }).den.aspects.core.hoopsnake.nixos
           ({ config, ... }: impermanenceModule { inherit config pkgs host; })
           ({ config, pkgs, ... }: {
             system.stateVersion = "26.05";

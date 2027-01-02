@@ -9,8 +9,8 @@
   ...
 }:
 let
-  aclOf = (import ../den/aspects/services/_storage-roots.nix { inherit lib; }).aclOf;
-  isCanonicalPath = import ../den/aspects/services/_storage-path.nix { inherit lib; };
+  aclOf = (import ../../den/aspects/services/_storage-roots.nix { inherit lib; }).aclOf;
+  isCanonicalPath = import ../../den/aspects/services/_storage-path.nix { inherit lib; };
 
   private = aclOf { mode = "0700"; };
   shared = aclOf {
