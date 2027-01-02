@@ -92,7 +92,7 @@ function infrastructure(data) {
     const seen = new Set();
     while (id && !seen.has(id)) {
       seen.add(id);
-      const via = [...routes, ...virtual].find((e) => e.to === id);
+      const via = [...routes, ...virtual].find((e) => e.kind !== "unresolved" && e.to === id);
       if (!via) break;
       path.unshift(via);
       id = via.from;

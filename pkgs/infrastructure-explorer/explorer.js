@@ -4,7 +4,7 @@ const { nodes, cables, routes, virtual, power, ids } = graph;
 const { segments, wanTransit } = snapshot.network;
 const select = d3.select;
 const entries = Object.entries;
-const views = ["Inside hosts", "Wiring", "Power", "Segments"];
+const views = ["Inside hosts", "Fleet", "Wiring", "Power", "Segments"];
 const roomIds = Object.keys(nodes).filter((id) => nodes[id].kind === "power");
 const isMgmt = (e) => e.native === "oob";
 const ports = (id) => cables.filter((e) => [e.a, e.b].includes(id.slice(5)));
@@ -26,6 +26,7 @@ const tone = (e) =>
   e.kind === "unresolved" || e.cable ? "gold" : e.kind === "power" || isMgmt(e) ? "blue" : "green";
 const state = {
   view: views[0],
+  group: "Site",
   selected: null,
   wiring: "Data",
   segment: "home",
@@ -154,7 +155,7 @@ function details(id) {
   if (obj?.kind === "nic" && fields.ipv4) sources.push(obj.source.replace("facter.json", "default.nix"));
   if (e?.kind === "forward") sources.push("modules/den/aspects/virtualization/compute.nix");
   if (obj && id.startsWith("device:")) sources.push("modules/den/infrastructure/catalog.nix");
-  if (obj?.kind === "virtual machine")
+  if (obj && graph.children(id).some((key) => nodes[key].facts.attachment))
     left.append("p").text("Required connection only. No VM or port assignment has been activated.");
   if (e?.kind === "cable" && e.profile === "router" && [e.a, e.b].some((end) => nodes["port:" + end])) {
     left.append("p").text("The cable ends at the server. Inspect the NIC for the unresolved VM handoff.");
@@ -199,7 +200,7 @@ function drawHosts() {
     for (const nic of hardware.filter((key) => nodes[key].kind === "nic")) {
       const { gbps, driver } = nodes[nic].facts;
       const card = component(grid, nic, "socket");
-      card.append("small").text(gbps ? gbps + " Gb/s · " + driver : driver);
+      card.append("small").text([gbps && gbps + " Gb/s", driver].filter(Boolean).join(" · "));
       const wire = ports(nic)[0];
       card
         .append("span")
@@ -224,16 +225,15 @@ function drawHosts() {
       label.append("small").text(pretty(nodes[guest].kind));
       for (const iface of graph.children(guest)) {
         const { network, ipv4 } = nodes[iface].facts;
-        const nic = component(card, iface, "vnic");
-        nic.append("small").text([network, ipv4].filter(Boolean).join(" · "));
+        const gap = virtual.find((e) => e.kind === "unresolved" && e.to === iface);
+        if (gap) {
+          component(card, iface, "gap", title(gap.from) + " → " + short(iface))
+            .append("small")
+            .text("Unresolved");
+        } else {
+          component(card, iface, "vnic").append("small").text([network, ipv4].filter(Boolean).join(" · "));
+        }
       }
-      const gap = virtual.find((e) => e.kind === "unresolved" && e.to === guest);
-      if (gap)
-        button(card, title(gap.from) + " → " + nodes[guest].facts.interface + " · Unresolved", () =>
-          jump(gap.id),
-        )
-          .attr("class", "gap")
-          .attr("data-id", gap.id);
     }
   }
   const gateways = ids(virtual).filter((key) => nodes[key].kind === "gateway");
@@ -361,6 +361,119 @@ function toggle(id) {
   else state.removed.add(id);
   render();
 }
+// Group the same machines by independent relationships. Never infer VPN
+// reachability or active gateway ownership from a membership list.
+function drawFleet(panel, filters, fleet) {
+  const { sites, machines, overlays } = fleet;
+  filters.append("small").text("Group by");
+  for (const group of ["Site", "Environment", "VPN"])
+    active(
+      button(filters, group, () => {
+        state.group = group;
+        jump(null);
+      }),
+      state.group === group,
+    );
+  const groups = new Map();
+  function add(group, name) {
+    if (!groups.has(group)) groups.set(group, []);
+    if (name) groups.get(group).push(name);
+  }
+  if (state.group === "Site") for (const id of Object.keys(sites)) add(id);
+  if (state.group === "VPN") for (const id of Object.keys(overlays)) add(id);
+  for (const [name, machine] of entries(machines)) {
+    if (state.group === "VPN") {
+      for (const [id, overlay] of entries(overlays)) if (overlay.members[name]) add(id, name);
+    } else add(state.group === "Site" ? machine.site : machine.environment, name);
+  }
+  for (const [id, names] of groups) {
+    const site = state.group === "Site" && sites[id];
+    const vpn = state.group === "VPN" && overlays[id];
+    const group = panel.append("section").attr("class", "machine");
+    group
+      .append("div")
+      .attr("class", "kicker")
+      .text(vpn ? vpn.provider : state.group);
+    group.append("h2").text(site ? site.label : id || "No environment declared");
+    const list = group.append("div").attr("class", "stack");
+    const parent = (name) => (names.includes(machines[name].host) ? machines[name].host : name);
+    names.sort(
+      (a, b) =>
+        parent(a).localeCompare(parent(b)) || Number(!!machines[a].host) - Number(!!machines[b].host),
+    );
+    for (const name of names) {
+      const m = machines[name];
+      const node = (m.host ? "guest:" : "device:") + name;
+      const row = nodes[node] ? button(list, "", () => pick(node)) : list.append("div");
+      row.attr("class", "component fleet-row").classed("fleet-child", parent(name) !== name);
+      row.append("b").text(name);
+      const context = [
+        m.host ? m.kind + " on " + m.host : nodes[node]?.facts.location || m.kind,
+        !site && sites[m.site].label,
+        state.group !== "Environment" && m.environment,
+      ];
+      row.append("small").text(context.filter(Boolean).join(" · "));
+      if (vpn && vpn.members[name].offerExit) row.append("mark").text("Offers exit");
+    }
+    if (site)
+      for (const [service, gateway] of entries(site.gateways)) {
+        group.append("h3").text(service + " gateway · preference order");
+        group.append("strong").text(gateway.members.join(" → "));
+        const nets = group.append("div").attr("class", "row");
+        for (const net of gateway.networks) {
+          if (id === "home" && segments[net])
+            button(nets, net, () => {
+              state.segment = net;
+              jump(null, "Segments");
+            });
+          else nets.append("small").text(net);
+        }
+      }
+  }
+  panel.append("p").text(
+    {
+      Site: "Placement determines the site. Gateway preference does not identify the active owner.",
+      Environment: "Den supplies each machine’s environment independently of its physical location.",
+      VPN: "Declared participants only. Exit offers, route approval and access permissions are separate.",
+    }[state.group],
+  );
+}
+
+function drawRequirements(network) {
+  const area = select("#requirements");
+  const required = snapshot.fleet.sites.home.requirements[network];
+  const labels = {
+    gateway: "Gateway",
+    sync: "Peer sync",
+    upstream: "Upstream",
+    ssid: "SSID",
+    attachment: "Local attachment",
+  };
+  const paths = snapshot.network.paths[network];
+  area.append("h3").text("Required endpoints");
+  const grid = area.append("div").attr("class", "guest-grid");
+  for (const [name, reasons] of entries(required)) {
+    const node = (snapshot.fleet.machines[name]?.host ? "guest:" : "device:") + name;
+    const card = button(grid, "", () => pick(node)).attr("class", "component");
+    card.append("b").text(name);
+    card
+      .append("small")
+      .text(
+        reasons.map(({ kind, source }) => [labels[kind], source].filter(Boolean).join(" · ")).join(", "),
+      );
+  }
+  const counts = d3.rollup(
+    paths,
+    (ps) => ps.length,
+    (path) => path.status,
+  );
+  area.append("h3").text("Endpoint pairs · " + [...counts].map(([k, n]) => n + " " + k).join(" · "));
+  for (const { src, dst, status } of paths.filter((p) => p.status !== "wired"))
+    area
+      .append("div")
+      .attr("class", status === "missing" ? "alert" : "conditional")
+      .text(src + " ↔ " + dst + " · " + status);
+}
 function render() {
   const nav = empty("nav"),
     filters = empty("#filters"),
@@ -377,6 +490,14 @@ function render() {
       button(nav, view, () => jump(null, view)),
       state.view === view,
     );
+  const fleetView = state.view === "Fleet";
+  const panel = empty("#fleet").property("hidden", !fleetView);
+  select(".layout").property("hidden", fleetView);
+  empty("#requirements");
+  if (fleetView) {
+    select("#find").property("value", "");
+    return drawFleet(panel, filters, snapshot.fleet);
+  }
   roots = [];
   dark = new Set();
   if (state.view === "Wiring" || state.view === "Segments") {
@@ -398,12 +519,16 @@ function render() {
       for (const [id, s] of entries(segments).sort((a, b) => a[1].vlan - b[1].vlan))
         option(choices, id, id + " · VLAN " + s.vlan);
       option(choices, "wan", "WAN · transit " + wanTransit);
+      option(choices, "oob", "Out of band");
+      drawRequirements(state.segment);
       choices.property("value", state.segment).on("change", (event) => {
         state.segment = event.target.value;
         jump(null);
       });
       const s = segments[state.segment];
-      links = cables.filter((e) => e.native === state.segment || e.tagged.includes(state.segment));
+      links = cables.filter(
+        (e) => e.site === "home" && (e.native === state.segment || e.tagged.includes(state.segment)),
+      );
       filters
         .append("span")
         .text(
@@ -411,10 +536,12 @@ function render() {
             ? [s.ipv4, s.ssid && "SSID " + s.ssid, s.internet ? "Internet allowed" : "No Internet"]
                 .filter(Boolean)
                 .join("  ·  ")
-            : "Untagged at the ONT",
+            : state.segment === "wan"
+              ? "Untagged at the ONT"
+              : "Management only",
         );
       note(
-        "These cables carry the selected network by design. The trunk ends at a physical NIC. VM attachment and firewall policy determine what can actually pass.",
+        "Wired pairs have a declared cable path. Conditional pairs need an unresolved VM attachment. Neither result measures live access or firewall permissions.",
       );
     }
     key(

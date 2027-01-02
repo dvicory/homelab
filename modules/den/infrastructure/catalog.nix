@@ -24,7 +24,7 @@ _: {
     };
     t730 = {
       label = "HP T730, quad GbE + onboard";
-      kind = "router";
+      kind = "machine";
     };
     server = {
       label = "Hypervisor / iDRAC";

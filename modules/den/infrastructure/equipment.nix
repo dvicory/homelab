@@ -3,10 +3,12 @@ _: {
     locations = {
       office = {
         label = "Office closet";
+        site = "home";
         ups = true;
       };
       garage = {
         label = "Garage";
+        site = "home";
         ups = true;
       };
     };

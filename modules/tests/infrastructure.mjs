@@ -12,7 +12,7 @@ const { infrastructure, compareSnapshots } = runInThisContext(
 );
 const g = infrastructure(data);
 
-for (const key of ["inventory", "topology", "network", "dependencies", "switches", "addressing"]) {
+for (const key of ["fleet", "inventory", "topology", "network", "dependencies", "switches", "addressing"]) {
   const slice = JSON.parse(read(dir + "/" + key + ".json"));
   assert.deepEqual(slice, { version, [key]: data[key] });
 }
@@ -79,7 +79,7 @@ for (const id of Object.keys(topology.nodes)) assert.deepEqual(reversed.ancestor
 
 // Move just the relationship. Names, address, bridge membership and other facts stay fixed.
 const nicLink = g.virtual.find(
-  (e) => e.kind === "interface" && topology.nodes[e.from].kind === "virtual NIC",
+  (e) => e.kind === "interface" && e.to !== vm && topology.nodes[e.from].kind === "virtual NIC",
 );
 const changed = structuredClone(data);
 const edges = changed.topology.edges;
@@ -95,9 +95,30 @@ edges[nicLink.id].to = g.virtual.find((e) => e.kind === "member" && e.to === nic
 assert.throws(() => infrastructure(changed), /Invalid interface owner/);
 delete edges[nicLink.id];
 assert.throws(() => infrastructure(changed), /Missing owner/);
-const attachment = g.virtual.find((e) => e.to === vm);
-assert.equal(attachment.kind, "unresolved");
-assert.ok(g.cables.some((e) => e.profile === "router" && [e.a, e.b].includes(attachment.from.slice(5))));
+const { machines, bindings, sites } = data.fleet;
+for (const [key, binding] of Object.entries(bindings)) {
+  const iface = "nic:" + key;
+  const guest = "guest:" + binding.guest;
+  assert.deepEqual(g.ancestors(iface), ["device:" + binding.host, guest]);
+  assert.equal(machines[binding.guest].site, machines[binding.host].site);
+  const attachment = g.virtual.find((e) => e.to === iface);
+  assert.equal(attachment.kind, "unresolved");
+  assert.deepEqual(g.upstream(iface), []);
+  assert.equal(attachment.from, "port:" + binding.host + "." + binding.port);
+  assert.ok(g.cables.some((e) => [e.a, e.b].includes(attachment.from.slice(5))));
+}
+const unbound = new Set(Object.values(bindings).map((b) => b.guest));
+assert.ok(unbound.has(network.primary));
+for (const [segment, required] of Object.entries(sites.home.requirements)) {
+  const endpoints = Object.keys(required);
+  assert.deepEqual(endpoints, network.terminals[segment]);
+  const paths = network.paths[segment];
+  assert.equal(paths.length, (endpoints.length * (endpoints.length - 1)) / 2);
+  for (const { src, dst, status } of paths) {
+    assert.ok(required[src] && required[dst]);
+    assert.equal(status, unbound.has(src) || unbound.has(dst) ? "conditional" : "wired");
+  }
+}
 assert.ok(!Object.hasOwn(inventory.equipment, network.primary));
 for (const route of g.routes) {
   const path = g.upstream(route.to);

@@ -1,5 +1,5 @@
 { den, ... }: {
-  den.lib.network.compile =
+  den.lib.network.compileHome =
     { lib, network }:
     let
       inherit (network)

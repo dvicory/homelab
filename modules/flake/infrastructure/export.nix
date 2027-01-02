@@ -5,12 +5,12 @@
   ...
 }:
 let
-  inherit (den.lib.infrastructure) inventory hosts;
+  inherit (den.lib.infrastructure) inventory hosts fleet;
   inherit (inventory) cables equipment locations;
   inherit (lib) concatMapAttrs mapAttrs' nameValuePair;
-  site = config.den.network;
+  site = config.den.sites.home;
   network = config.flake.homeNetwork;
-  vm = site.routerVM;
+  inherit (config.den.infrastructure) guests;
   owner = end: builtins.head (lib.splitString "." end);
   asset = id: "device:${id}";
   port = id: nic: "port:${id}.${nic}";
@@ -47,16 +47,32 @@ let
   bridge = "bridge:${ingressHost}.${guest.network}";
   gateway = "gateway:prod-home";
   direct = cluster.ingress.mode == "direct";
-  vmPort =
-    lib.findSingle (name: network.hostPorts.${name} == vm.uplink) (throw "Missing router port")
-      (throw "Multiple router ports")
-      (builtins.attrNames network.hostPorts);
-  router = "guest:${network.primary}";
+  serviceSource = "modules/den/network/services.nix";
+  placed = mapAttrs' (
+    name: g:
+    nameValuePair "guest:${name}" (
+      node "virtual machine" name serviceSource {
+        inherit (g) host;
+        inherit (fleet.machines.${name}) environment site;
+      }
+    )
+  ) guests;
+  requested = mapAttrs' (
+    key: b:
+    nameValuePair "nic:${key}" (
+      node "virtual NIC" "${b.guest} · ${b.interface}" serviceSource {
+        name = b.interface;
+        attachment = b.state;
+      }
+    )
+  ) fleet.bindings;
   devices = mapAttrs' (
     id: d:
     nameValuePair (asset id) (
       node (if hosts ? ${id} then "host" else d.kind) id "${source}/equipment.nix" {
         model = d.label;
+        site = locations.${d.location}.site;
+        environment = fleet.machines.${id}.environment or null;
         location = locations.${d.location}.label;
         power =
           if d.poweredBy != null then "PoE via ${d.poweredBy}" else lib.concatStringsSep " + " d.feeds;
@@ -74,13 +90,14 @@ let
       )
     ) host.ports
   ) hosts;
-  guests = concatMapAttrs (
+  imported = concatMapAttrs (
     id: host:
     concatMapAttrs (
       name: g:
       {
         "guest:${name}" = node g.backend name "${hostPath host.name}/default.nix" {
           inherit (g) address network;
+          inherit (fleet.machines.${name}) environment site;
           host = host.name;
         };
         "bridge:${id}.${g.network}" = node "bridge" g.network computePath { host = host.name; };
@@ -96,12 +113,10 @@ let
   nodes =
     devices
     // interfaces
-    // guests
+    // imported
+    // placed
+    // requested
     // {
-      ${router} = node "virtual machine" network.primary "modules/den/network/links.nix" {
-        inherit (vm) host interface uplink;
-        attachment = "Unresolved";
-      };
       ${gateway} = node "gateway" "prod-home" "modules/den/clusters/home.nix" {
         inherit (cluster.ingress) mode nodePort;
         inherit instance;
@@ -125,11 +140,11 @@ let
       relation "cable" (asset (owner c.a)) (asset (owner c.b)) (if c.run == null then id else c.run)
       // {
         inherit (c) a b run;
-        profile = site.cableProfiles.${id};
-        inherit (network.links.${id}) native tagged;
+        inherit (c) profile native tagged;
+        site = locations.${equipment.${owner c.a}.location}.site;
       }
     )
-  ) cables;
+  ) (lib.concatMapAttrs (_: s: s.links) fleet.sites);
   compute =
     concatMapAttrs (
       id: host:
@@ -152,8 +167,11 @@ let
         ) g.interfaces
       ) host.guests
     ) hosts
+    // concatMapAttrs (key: b: {
+      "virtual:${key}" = relation "interface" "nic:${key}" "guest:${b.guest}" b.interface;
+      "attachment:${key}" = relation b.state (port b.host b.port) "nic:${key}" "Undecided";
+    }) fleet.bindings
     // {
-      "attachment:${network.primary}" = relation "unresolved" (port vm.host vmPort) router "Undecided";
       "ingress:prod-home" =
         relation "ingress" "guest:${instance}" gateway
           "TCP ${toString cluster.ingress.nodePort}";
@@ -183,9 +201,10 @@ let
         };
       }
     ) equipment
-    // {
-      "placement:${network.primary}" = relation "placement" (asset vm.host) router "Hosts";
-    }
+    // mapAttrs' (
+      name: g:
+      nameValuePair "placement:${name}" (relation "placement" (asset g.host) "guest:${name}" "Hosts")
+    ) guests
     // concatMapAttrs (
       id: host:
       concatMapAttrs (name: g: {
@@ -215,7 +234,6 @@ let
     assert lib.assertMsg (lib.any (nic: nic.network == guest.network && nic.ipv4 == guest.address) (
       lib.attrValues guest.interfaces
     )) "Incus guest address and NIC disagree";
-    assert lib.assertMsg (!(guests ? ${router})) "Router guest shadows an existing instance";
     true;
   physicalPeers = concatMapAttrs (_: c: {
     ${c.a} = c.b;
@@ -231,7 +249,7 @@ let
     inventory = inventory // {
       inherit hosts;
     };
-    inherit topology dependencies;
+    inherit topology dependencies fleet;
     inherit switches;
     network = {
       inherit (network)
@@ -242,7 +260,8 @@ let
         standby
         ;
       inherit (site) cableProfiles;
-      inherit (den.lib.network.topology) terminals;
+      inherit (den.lib.network.home) terminals;
+      paths = den.lib.network.homePaths;
     };
     addressing = {
       subnets = lib.mapAttrs (_: s: s.ipv4) network.segments;

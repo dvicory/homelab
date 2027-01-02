@@ -1,4 +1,4 @@
-<!-- Generated from den.network. Regenerate with nix run .#write-files. -->
+<!-- Generated from den.sites.home. Regenerate with nix run .#write-files. -->
 # Home network
 
 [Offline wiring and failure map](home-network.html) · [Cutover and recovery](home-network-cutover.md) · [Isolated tests](../modules/tests/home-network/README.md)
@@ -18,6 +18,24 @@ Switch socket labels and some models still need confirmation.
 | lab | 60 | 10.77.60.0/24 | — | No | No |
 | services | 30 | 10.77.30.0/24 | — | No | No |
 | sync | 90 | 10.77.90.0/24 | — | No | No |
+
+## Required endpoints
+
+[Gateway, wireless and local attachment declarations](../modules/den/network/services.nix) determine which endpoints need each network. The port profiles determine what the cables carry.
+
+| Network | Required endpoints |
+| --- | --- |
+| guest | edge, t730, wifi, wifi2 |
+| home | edge, t730, wifi, wifi2 |
+| infra | edge, hvn-hyp1, t730, wifi, wifi2 |
+| iot | edge, t730, wifi, wifi2 |
+| lab | edge, hvn-hyp1, t730 |
+| oob | hvn-hyp1, icx, mikrotik, rescue, t730 |
+| services | edge, hvn-hyp1, t730 |
+| sync | edge, t730 |
+| wan | edge, frontier, t730 |
+
+Across these networks, 28 endpoint pairs have a declared cable path, 20 require an unresolved guest attachment and 0 lack a path even with that assumption. These counts describe the home design before any simulated failure. They do not establish firewall access or live connectivity.
 
 ## Office and garage
 

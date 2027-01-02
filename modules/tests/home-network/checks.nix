@@ -186,7 +186,7 @@ in
       reject =
         patch: error:
         let
-          changed = den.lib.network.compile {
+          changed = den.lib.network.compileHome {
             inherit lib;
             network = lib.recursiveUpdate network patch;
           };
@@ -198,7 +198,7 @@ in
         segment: patch:
         let
           changed = lib.recursiveUpdate network patch;
-          candidate = den.lib.network.compile {
+          candidate = den.lib.network.compileHome {
             inherit lib;
             network = changed;
           };

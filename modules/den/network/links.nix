@@ -1,11 +1,11 @@
 { config, lib, ... }:
 let
-  inherit (config.den.network) segments;
-  broadcast = lib.filterAttrs (_: s: s.ssid != null) segments;
+  inherit (config.den.sites.home) segments wireless;
+  broadcast = lib.unique (map (w: w.network) (lib.attrValues wireless));
 in
 {
 
-  den.network.portProfiles = {
+  den.sites.home.portProfiles = {
     handoff.native = "wan";
     management.native = "oob";
 
@@ -35,23 +35,11 @@ in
 
     wireless = {
       native = "infra";
-      tagged = lib.sort (a: b: segments.${a}.vlan < segments.${b}.vlan) (builtins.attrNames broadcast);
+      tagged = lib.sort (a: b: segments.${a}.vlan < segments.${b}.vlan) broadcast;
     };
   };
 
-  den.network.routers = {
-    primary = "edge";
-    standby = "t730";
-  };
-
-  # Placement and reachability intent only. The VM's attachment method is unresolved.
-  den.network.routerVM = {
-    host = "hvn-hyp1";
-    uplink = "primary-lan";
-    interface = "trunk";
-  };
-
-  den.network.cableProfiles = {
+  den.sites.home.cableProfiles = {
     handoff = "handoff";
     primary-lan = "router";
     backup-lan = "router";

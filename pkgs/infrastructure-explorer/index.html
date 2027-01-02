@@ -153,6 +153,35 @@
         color: var(--red);
         border-color: var(--red);
       }
+      .layout[hidden] {
+        display: none;
+      }
+      .layout > * {
+        min-width: 0;
+      }
+      .component.fleet-child {
+        margin-left: 22px;
+        width: calc(100% - 22px);
+        border-left: 2px solid var(--green);
+      }
+      #fleet .row,
+      #fleet p {
+        margin-top: 12px;
+      }
+      .fleet-row {
+        padding: 12px;
+        border-radius: 8px;
+      }
+      .fleet-row small {
+        text-align: right;
+      }
+      #requirements:not(:empty) {
+        padding: 0 16px 12px;
+      }
+      .conditional {
+        color: var(--gold);
+        font: 12px/1.8 var(--mono);
+      }
       .layout {
         display: grid;
         grid-template-columns: minmax(0, 1fr) 312px;
@@ -484,8 +513,8 @@
           display: block;
         }
         nav {
-          gap: 12px;
-          font-size: 13px;
+          gap: 10px;
+          font-size: 12px;
         }
         button,
         select {
@@ -538,11 +567,13 @@
         <small>Declared configuration · no live polling</small>
       </div>
       <div id="impact"></div>
+      <div id="fleet" hidden></div>
       <div class="layout">
         <div>
           <div class="map">
             <div id="machines" hidden></div>
             <div class="scroll"><svg role="group" aria-label="Infrastructure graph"></svg></div>
+            <div id="requirements"></div>
             <div class="legend"></div>
           </div>
           <p id="explain"></p>

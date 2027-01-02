@@ -2,7 +2,7 @@
 let
   site = config.den.infrastructure;
   inherit (site) catalog runs;
-  locations = lib.mapAttrs (_: l: { inherit (l) label ups; }) site.locations;
+  locations = lib.mapAttrs (_: l: { inherit (l) label ups site; }) site.locations;
   cables = lib.mapAttrs (_: c: { inherit (c) a b run; }) site.cables;
   ends = c: [
     c.a
@@ -56,6 +56,7 @@ let
       b = equipment.${owner c.b};
     in
     owner c.a != owner c.b
+    && locations.${a.location}.site == locations.${b.location}.site
     && (a.location != b.location) == (c.run != null)
     && (c.run == null || runs ? ${c.run});
   inventory =

@@ -10,60 +10,71 @@ let
   field = type: mkOption { inherit type; };
   optional = type: default: mkOption { inherit type default; };
   id = types.strMatching "[a-z][a-z0-9-]*";
+  ids = types.addCheck (types.nonEmptyListOf id) lib.allUnique;
   vlan = types.ints.between 1 4094;
-  # The router role allocates gateway, peer addresses and DHCP pools inside a /24.
-  subnet = types.addCheck (types.strMatching "([0-9]{1,3}[.]){3}0/24") (
-    cidr:
-    lib.all (octet: builtins.match "0|[1-9][0-9]*" octet != null && lib.toInt octet <= 255) (
-      lib.splitString "." (lib.removeSuffix "/24" cidr)
-    )
-  );
+  entity = options: {
+    isEntity = true;
+    imports = [ { inherit options; } ];
+  };
+  registry = kind: description: mkInstanceRegistry kind { inherit description; };
 in
 {
-  options.den.network = {
-    segments = mkInstanceRegistry den.schema.networkSegment {
-      description = "Routed VLANs and peer sync";
-    };
-    portProfiles = mkInstanceRegistry den.schema.portProfile {
-      description = "VLAN membership on a link";
-    };
-    cableProfiles = field (types.attrsOf id);
-    routerVM = {
-      host = field id;
-      uplink = field id;
-      interface = field id;
-    };
-    routers.primary = field id;
-    routers.standby = field id;
-    wanTransit = field vlan;
-    terminals = field (types.attrsOf (types.nonEmptyListOf id));
+  options.den = {
+    sites = registry den.schema.site "Local networks and their services";
+    infrastructure.guests = registry den.schema.guestPlacement "Guest placement and physical interface requirements";
+    overlays = registry den.schema.overlay "VPN participants independent of physical sites";
   };
-
   config.den.schema = {
-    networkSegment = {
-      isEntity = true;
-      imports = [
-        {
-          options = {
-            vlan = field vlan;
-            ipv4 = field subnet;
-            clients = optional types.bool false;
-            internet = optional types.bool false;
-            ssid = optional (types.nullOr types.str) null;
-          };
-        }
-      ];
+    site = entity {
+      label = field types.str;
+      segments = registry den.schema.networkSegment "Local broadcast domains";
+      wireless = registry den.schema.wirelessNetwork "SSID to segment bindings";
+      gateways = registry den.schema.networkGateway "Gateway providers in preference order";
+      attachments = optional (types.attrsOf ids) { };
+      portProfiles = registry den.schema.portProfile "VLAN membership on a link";
+      cableProfiles = optional (types.attrsOf id) { };
+      wanTransit = optional (types.nullOr vlan) null;
     };
-    portProfile = {
-      isEntity = true;
-      imports = [
-        {
+    networkSegment = entity {
+      vlan = optional (types.nullOr vlan) null;
+      ipv4 = optional (types.nullOr types.str) null;
+      clients = optional types.bool false;
+      internet = optional types.bool false;
+    };
+    portProfile = entity {
+      native = optional (types.nullOr id) null;
+      tagged = optional (types.listOf id) [ ];
+    };
+    wirelessNetwork = entity {
+      network = field id;
+      accessPoints = field ids;
+    };
+    networkGateway = entity {
+      members = field ids;
+      networks = field ids;
+      upstream = optional (types.nullOr (
+        types.submodule {
           options = {
-            native = optional (types.nullOr id) null;
-            tagged = optional (types.listOf id) [ ];
+            network = field id;
+            endpoint = field id;
           };
         }
-      ];
+      )) null;
+      sync = optional (types.nullOr id) null;
+    };
+    guestPlacement = entity {
+      host = field id;
+      interfaces = optional (types.attrsOf (types.submodule { options.requiresPort = field id; })) { };
+    };
+    overlay = entity {
+      provider = field id;
+      members = field (
+        types.attrsOf (
+          types.submodule {
+            options.offerExit = optional types.bool false;
+          }
+        )
+      );
     };
   };
 }

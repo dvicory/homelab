@@ -1,8 +1,10 @@
 _: {
   # Local tag between the MikroTik and the routers. The ONT is untagged.
-  den.network.wanTransit = 3900;
+  den.sites.home.wanTransit = 3900;
 
-  den.network.segments = {
+  den.sites.home.segments = {
+    wan = { };
+    oob = { };
     infra = {
       vlan = 10;
       ipv4 = "10.77.10.0/24";
@@ -11,7 +13,6 @@ _: {
     home = {
       vlan = 20;
       ipv4 = "10.77.20.0/24";
-      ssid = "household";
       clients = true;
       internet = true;
     };
@@ -24,7 +25,6 @@ _: {
     iot = {
       vlan = 40;
       ipv4 = "10.77.40.0/24";
-      ssid = "things";
       clients = true;
       internet = true;
     };
@@ -32,7 +32,6 @@ _: {
     guest = {
       vlan = 50;
       ipv4 = "10.77.50.0/24";
-      ssid = "visitors";
       clients = true;
       internet = true;
     };

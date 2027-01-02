@@ -5,7 +5,7 @@
   ...
 }:
 let
-  network = den.lib.network.topology;
+  network = den.lib.network.home;
   tests = den.lib.networkTests;
   inherit (tests.layouts { inherit lib network; })
     layouts

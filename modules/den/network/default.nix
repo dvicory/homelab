@@ -1,3 +1,5 @@
+# Adapt the home site to the two-peer NixOS router role and its isolated checks.
+# Other sites do not need a gateway pair, VLANs or a particular switch.
 {
   config,
   den,
@@ -5,31 +7,36 @@
   ...
 }:
 let
-  site = config.den.network;
-  inherit (den.lib.infrastructure) inventory hosts;
-  inherit (inventory) cables equipment catalog;
-  vm = site.routerVM;
-  hypervisor = equipment.${vm.host};
-  access = catalog.${equipment.omada.model};
-  ports = hosts.${vm.host}.ports;
+  inherit (den.lib.infrastructure) inventory hosts fleet;
+  site = config.den.sites.home;
+  home = fleet.sites.home;
+  local = device: inventory.locations.${device.location}.site == "home";
+  equipment = lib.filterAttrs (_: d: local d) inventory.equipment;
+  cables = home.links;
+  access = inventory.catalog.${equipment.omada.model};
+  peers = home.gateways.internet.members;
+  primary = builtins.head peers;
+  standby = builtins.elemAt peers 1;
+  bindings = lib.filterAttrs (_: b: fleet.machines.${b.guest}.site == "home") fleet.bindings;
+  required = lib.mapAttrs' (nic: b: lib.nameValuePair "${b.host}.${b.port}" nic) bindings;
+  # Physical cables stay unchanged. Only the conditional home plan assumes
+  # a dedicated attachment between each reserved port and its guest.
+  projected = end: required.${end} or end;
+  host = fleet.machines.${primary}.host;
   hostPorts = lib.concatMapAttrs (
     id: cable:
     lib.concatMapAttrs (
       port: _:
-      lib.optionalAttrs (lib.elem "${vm.host}.${port}" [
+      lib.optionalAttrs (lib.elem "${host}.${port}" [
         cable.a
         cable.b
       ]) { ${port} = id; }
-    ) ports
+    ) hosts.${host}.ports
   ) cables;
-  # Resolve the logical router endpoint separately from the physical socket.
-  logical =
-    id: end:
-    if id == vm.uplink && lib.hasPrefix "${vm.host}." end then
-      "${site.routers.primary}.${vm.interface}"
-    else
-      end;
-  wireless = lib.filterAttrs (_: s: s.ssid != null) site.segments;
+  ends = lib.concatMap (c: [
+    c.a
+    c.b
+  ]) (lib.attrValues cables);
   knownHostEnd =
     end:
     let
@@ -38,24 +45,64 @@ let
       port = lib.last parts;
     in
     !(hosts ? ${asset}) || port == "idrac" || hosts.${asset}.ports ? ${port};
+  ssids = lib.mapAttrs (_: w: w.network) home.wireless;
+  routed = removeAttrs site.segments [
+    "wan"
+    "oob"
+  ];
+  validSubnet =
+    cidr:
+    cidr != null
+    && builtins.match "([0-9]{1,3}[.]){3}0/24" cidr != null
+    && lib.all (octet: builtins.match "0|[1-9][0-9]*" octet != null && lib.toInt octet <= 255) (
+      lib.splitString "." (lib.removeSuffix "/24" cidr)
+    );
+  devices =
+    lib.mapAttrs (
+      id: d:
+      {
+        inherit (d) location feeds;
+        kind = if lib.elem id peers then "router" else d.kind;
+        model = d.label;
+        host = null;
+      }
+      // lib.optionalAttrs (d.kind == "ap") {
+        inherit (inventory.catalog.${d.model}) maxWatts;
+      }
+    ) equipment
+    //
+      lib.mapAttrs
+        (id: m: {
+          inherit (equipment.${m.host}) location feeds;
+          inherit (m) host;
+          kind = if lib.elem id peers then "router" else "endpoint";
+          model = "NixOS VM";
+        })
+        (lib.filterAttrs (id: _: lib.elem id (map (b: b.guest) (lib.attrValues bindings))) fleet.machines);
+  physical = lib.mapAttrs (_: c: removeAttrs c [ "profile" ]) cables;
   network =
-    assert lib.assertMsg (lib.all (c: knownHostEnd c.a && knownHostEnd c.b) (
-      lib.attrValues cables
-    )) "Cabling references an unknown physical host port";
+    assert lib.assertMsg (builtins.length peers == 2) "Home failover needs two gateway providers";
     assert lib.assertMsg (
-      builtins.attrNames cables == builtins.attrNames site.cableProfiles
-    ) "Each cable needs exactly one network profile";
-    assert lib.assertMsg (lib.elem vm.uplink (
-      lib.attrValues hostPorts
-    )) "Router VM uplink must terminate on a known host NIC";
-    assert lib.assertMsg (
-      !(equipment ? ${site.routers.primary})
-    ) "A VM cannot share a physical asset ID";
+      site.wanTransit != null && lib.all (s: s.vlan != null && validSubnet s.ipv4) (lib.attrValues routed)
+    ) "Home router needs tagged /24 segments";
+    assert lib.assertMsg (lib.allUnique (
+      lib.attrValues ssids
+    )) "Home router expects one SSID per wireless VLAN";
+    assert lib.assertMsg (lib.all knownHostEnd ends) "Cabling references an unknown physical host port";
+    assert lib.assertMsg (lib.all (port: lib.elem port ends) (
+      builtins.attrNames required
+    )) "Required guest port has no cable";
     {
-      inherit (site) terminals wanTransit;
-      inherit (site.routers) primary standby;
-      inherit hostPorts;
-      ups = builtins.attrNames (lib.filterAttrs (_: l: l.ups) inventory.locations);
+      inherit
+        primary
+        standby
+        hostPorts
+        devices
+        ssids
+        ;
+      inherit (site) wanTransit;
+      terminals = lib.mapAttrs (_: builtins.attrNames) home.requirements;
+      ups = builtins.attrNames (lib.filterAttrs (_: l: l.site == "home" && l.ups) inventory.locations);
       access = {
         inherit (access)
           sfpPlus
@@ -64,52 +111,30 @@ let
           copperMbps
           ;
       };
-      devices =
-        lib.mapAttrs (
-          _: d:
-          {
-            inherit (d) location kind feeds;
-            model = d.label;
-            host = null;
-          }
-          // lib.optionalAttrs (d.kind == "ap") {
-            inherit (catalog.${d.model}) maxWatts;
-          }
-        ) equipment
-        // {
-          ${site.routers.primary} = {
-            inherit (hypervisor) location feeds;
-            inherit (vm) host;
-            kind = "router";
-            model = "NixOS VM";
-          };
-        };
-      segments = lib.mapAttrs (_: s: {
+      segments = lib.mapAttrs (id: s: {
         inherit (s)
           vlan
           ipv4
           clients
           internet
-          ssid
           ;
-      }) site.segments;
-      ssids = lib.mapAttrs' (id: s: lib.nameValuePair s.ssid id) wireless;
+        ssid = lib.findFirst (name: ssids.${name} == id) null (builtins.attrNames ssids);
+      }) routed;
       links = lib.mapAttrs (
-        id: link:
-        let
-          profile = site.cableProfiles.${id};
-          membership = site.portProfiles.${profile} or (throw "Unknown port profile ${profile} on ${id}");
-        in
-        {
-          inherit (link) run;
-          a = logical id link.a;
-          b = logical id link.b;
-          inherit (membership) tagged native;
+        _: c:
+        c
+        // {
+          a = projected c.a;
+          b = projected c.b;
         }
-      ) cables;
+      ) physical;
     };
 in
 {
-  den.lib.network.topology = network;
-  flake.homeNetwork = (den.lib.network.compile { inherit lib network; }).plan;
+  den.lib.network.home = network;
+  den.lib.network.physical = {
+    inherit devices;
+    links = physical;
+  };
+  flake.homeNetwork = (den.lib.network.compileHome { inherit lib network; }).plan;
 }

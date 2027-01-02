@@ -22,13 +22,16 @@ let
               guests
               fenceGuests
               ;
-            inherit (config.den.lib.network.topology) ups;
+            inherit (config.den.lib.network.home) ups;
           }
         ))
       ]
       (builtins.readFile ./atlas.html);
   endpoint = p: builtins.head (lib.splitString "." p);
-  inherit (config.flake.infrastructure.inventory) cables;
+  home = config.flake.infrastructure.fleet.sites.home;
+  cables = home.links;
+  pairs = lib.concatLists (lib.attrValues config.flake.infrastructure.network.paths);
+  count = status: toString (lib.count (pair: pair.status == status) pairs);
   data = lib.filterAttrs (id: _: layout.links.${id}.native != "oob") cables;
   nodes = lib.unique (
     lib.concatMap (l: [
@@ -71,7 +74,7 @@ let
     )
   );
   reference = ''
-    <!-- Generated from den.network. Regenerate with nix run .#write-files. -->
+    <!-- Generated from den.sites.home. Regenerate with nix run .#write-files. -->
     # Home network
 
     [Offline wiring and failure map](home-network.html) · [Cutover and recovery](home-network-cutover.md) · [Isolated tests](../modules/tests/home-network/README.md)
@@ -85,6 +88,18 @@ let
     | Segment | VLAN | IPv4 | SSID | Client DHCP | Internet |
     | --- | ---: | --- | --- | --- | --- |
     ${segments}
+
+    ## Required endpoints
+
+    [Gateway, wireless and local attachment declarations](../modules/den/network/services.nix) determine which endpoints need each network. The port profiles determine what the cables carry.
+
+    | Network | Required endpoints |
+    | --- | --- |
+    ${rows home.requirements (
+      id: required: "| ${id} | ${lib.concatStringsSep ", " (builtins.attrNames required)} |"
+    )}
+
+    Across these networks, ${count "wired"} endpoint pairs have a declared cable path, ${count "conditional"} require an unresolved guest attachment and ${count "missing"} lack a path even with that assumption. These counts describe the home design before any simulated failure. They do not establish firewall access or live connectivity.
 
     ## Office and garage
 

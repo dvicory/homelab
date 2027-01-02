@@ -27,7 +27,7 @@ in
             kind = field (
               types.enum [
                 "switch"
-                "router"
+                "machine"
                 "ap"
                 "endpoint"
               ]
@@ -60,6 +60,7 @@ in
         {
           options = {
             label = field types.str;
+            site = field id;
             ups = field types.bool;
           };
         }

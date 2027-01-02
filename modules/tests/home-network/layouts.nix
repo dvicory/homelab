@@ -86,7 +86,7 @@
       compiled = lib.mapAttrs (
         id: variant:
         let
-          entry = den.lib.network.compile {
+          entry = den.lib.network.compileHome {
             inherit lib;
             network = variant // {
               hostPorts = bindings.${id};
