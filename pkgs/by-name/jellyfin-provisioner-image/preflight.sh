@@ -17,6 +17,18 @@ shopt -s dotglob nullglob
 entries=("$data_dir"/*)
 shopt -u dotglob nullglob
 
+# The retained-volume verifier ran first. Its receipt is not Jellyfin state.
+if [[ ${JELLYFIN_RETAINED_CONFIG:-} == 1 ]]; then
+  receipt="$data_dir/.homelab-receipt.json"
+  if [[ ! -s $receipt || ! -f $receipt || -L $receipt ]]; then
+    echo "jellyfin-provision: missing retained configuration receipt" >&2
+    exit 1
+  fi
+  if (( ${#entries[@]} == 1 )) && [[ ${entries[0]} == "$receipt" ]]; then
+    entries=()
+  fi
+fi
+
 if [ "${#entries[@]}" -eq 0 ]; then
   echo "jellyfin-provision: $data_dir is empty; provisioning fresh state"
   exit 0

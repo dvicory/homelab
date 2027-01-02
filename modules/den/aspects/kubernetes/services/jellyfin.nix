@@ -543,7 +543,11 @@ in
                           name = "JELLYFIN_ADMINISTRATOR";
                           value = administrator;
                         }
-                      ];
+                      ]
+                      ++ lib.optional (computeResources ? stateRoot.filesystemUUID) {
+                        name = "JELLYFIN_RETAINED_CONFIG";
+                        value = "1";
+                      };
                       resources = {
                         requests = {
                           cpu = "50m";

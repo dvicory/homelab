@@ -30,6 +30,9 @@ let
       provisioner ? provisionerPackage,
       producer ? inputs.self.packages.${releaseSystem}.jellyfin-provisioner-image,
       cluster ? releaseCluster,
+      stateRoot ? lib.optionalAttrs (releaseCompute.vmState != null) {
+        inherit (releaseCompute.vmState) filesystemUUID;
+      },
     }:
     (builtins.scopedImport
       {
@@ -66,7 +69,7 @@ let
       {
         inherit cluster;
         routes = cluster.routes;
-        computeResources = releaseComputeResources;
+        computeResources = releaseComputeResources // { inherit stateRoot; };
       };
   configurationFor =
     rendered:
@@ -317,6 +320,14 @@ in
       renderedImages = pkgs.writeText "jellyfin-release-render.json" (
         builtins.unsafeDiscardStringContext (builtins.toJSON conformantImages)
       );
+      retainedConfig =
+        stateRoot:
+        let
+          pod = podFor (renderJellyfinWith { inherit stateRoot; });
+          provision = lib.findSingle (c: c.name == "provision") null null pod.initContainers;
+          env = builtins.listToAttrs provision.env;
+        in
+        lib.escapeShellArg (env.JELLYFIN_RETAINED_CONFIG or "");
       python = pkgs.python3.withPackages (ps: [ ps.pyyaml ]);
     in
     {
@@ -404,11 +415,10 @@ in
 
             # Partial-state preflight: run the script the provisioner image runs
             # against empty, initialized and partial /config fixtures.
+            script=${selectedSource + "/pkgs/by-name/jellyfin-provisioner-image/preflight.sh"}
             preflight() {
               JELLYFIN_DATA_DIR="$1" JELLYFIN_CONFIG_DIR="$1/config" \
-                bash -o errexit -o nounset -o pipefail ${
-                  selectedSource + "/pkgs/by-name/jellyfin-provisioner-image/preflight.sh"
-                } \
+                bash -o errexit -o nounset -o pipefail "$script" \
                 >"$1.out" 2>"$1.err"
             }
             listing() {
@@ -441,6 +451,22 @@ in
             refuses cases/partial-log "refusing partial provisioning state"
             refuses cases/hidden-entry "refusing partial provisioning state"
             refuses cases/missing "is not a directory"
+
+            # Exercise the next producer image before selecting its signed release.
+            script=${../../../pkgs/by-name/jellyfin-provisioner-image/preflight.sh}
+            mkdir cases/guarded
+            guarded=${retainedConfig { filesystemUUID = "12345678-1234-1234-1234-123456789abc"; }}
+            export JELLYFIN_RETAINED_CONFIG="$guarded"
+            refuses cases/guarded "missing retained configuration receipt"
+            echo '{}' > cases/guarded/.homelab-receipt.json
+            export JELLYFIN_RETAINED_CONFIG=${retainedConfig { }}
+            refuses cases/guarded "refusing partial provisioning state"
+            export JELLYFIN_RETAINED_CONFIG="$guarded"
+            accepts cases/guarded "provisioning fresh state"
+            : > cases/guarded/.homelab-receipt.json.bak
+            refuses cases/guarded "refusing partial provisioning state"
+            mv cases/guarded/.homelab-receipt.json.bak cases/guarded/jellyfin.db
+            refuses cases/guarded "refusing partial provisioning state"
             touch "$out"
           '';
     };
