@@ -9,7 +9,16 @@
 let
   cluster = config.den.clusters.prod-home;
   environment = config.den.environments.${cluster.environment};
-  retainedStorageRenderer = den.aspects.kubernetes.services.retained-storage.k8s-manifests;
+  # Exercise both guest types independently of the selected host configuration.
+  rendererFor =
+    vmState:
+    (import ../../den/aspects/kubernetes/services/retained-storage.nix {
+      inherit inputs;
+      config.den.hosts.${cluster.hostSystem}.${cluster.hostName}.settings.virtualization.compute = {
+        inherit vmState;
+      };
+    }).den.aspects.kubernetes.services.retained-storage.k8s-manifests;
+  retainedStorageRenderer = rendererFor null;
   rendererFixture = {
     instance = "compute-1";
     retainedPaths.kubernetes-volumes = {
@@ -36,7 +45,7 @@ let
             retainedPaths.kubernetes-volumes = retained;
             unrelatedProjectedCapability = "ignored";
           };
-          inherit lib;
+          inherit cluster lib;
         };
       nodePaths =
         retained:
@@ -65,12 +74,44 @@ let
       computeResources = rendererFixture // {
         retainedPaths = rendererFixture.retainedPaths // paths;
       };
-      inherit lib;
+      inherit cluster lib;
     }).applications.retained-storage.objects;
   isHook = object: (object.metadata.annotations or { }) ? "argocd.argoproj.io/hook";
   directoriesJob = lib.findFirst (
     object: object.kind == "Job" && object.metadata.name == "retained-directories"
   ) null;
+  # Test the real VM parent without selecting an unpublished helper image.
+  vmParent =
+    filesystemUUID:
+    let
+      render = rendererFor { inherit filesystemUUID; };
+      parent =
+        (render {
+          inherit cluster lib;
+          computeResources = lib.recursiveUpdate rendererFixture {
+            stateRoot = { inherit filesystemUUID; };
+            retainedPaths.private = {
+              uid = 1000;
+              gid = 1000;
+              mode = "0700";
+            };
+          };
+        }).applications.retained-storage;
+      compared = lib.findSingle (o: o.kind == "ConfigMap") null null parent.objects;
+    in
+    assert parent.annotations."argocd.argoproj.io/sync-wave" == "-3";
+    assert builtins.fromJSON compared.data."directories.json" == {
+      kubernetes-volumes = {
+        uid = 0;
+        gid = 0;
+        mode = "0700";
+      };
+    };
+    assert compared.metadata.annotations."homelab.danielvicory/state-filesystem" == filesystemUUID;
+    {
+      args = (builtins.head (directoriesJob parent.objects).spec.template.spec.containers).args;
+      inherit filesystemUUID;
+    };
   # Argo CD does not compare hook resources with Git. A retained path added
   # only to the hook Job would never make the Application OutOfSync, so the
   # Job would never run again to create the directory.
@@ -87,10 +128,28 @@ let
           readOnly = false;
         };
       };
+      before = vmParent "12345678-1234-1234-1234-123456789abc";
+      after = vmParent "12345678-1234-1234-1234-123456789def";
+      containerArgs = (builtins.head (directoriesJob base).spec.template.spec.containers).args;
     in
     isHook (directoriesJob base)
     && lib.filter (object: !isHook object) base != lib.filter (object: !isHook object) extended
-    && (directoriesJob base).spec == (directoriesJob extended).spec;
+    && (directoriesJob base).spec == (directoriesJob extended).spec
+    && builtins.head containerArgs == rendererFixture.stateRoot.guestPath
+    &&
+      lib.all
+        (
+          parent:
+          parent.args == [
+            "guard"
+            parent.filesystemUUID
+          ]
+          ++ containerArgs
+        )
+        [
+          before
+          after
+        ];
   policiesFor =
     declared:
     (import ../../den/policies/clusters.nix {

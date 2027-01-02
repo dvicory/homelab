@@ -652,20 +652,20 @@ scenarios:
   fail: [jellyfin-cache, jellyfin-media, jellyfin-provisioner, jellyfin-runtime]
 - name: jellyfin-provisioner-same-runtime
   base: apps/v1/Deployment/jellyfin/jellyfin
-  mutate: .spec.template.spec.containers[0].image = "same-runtime-image" | .spec.template.spec.initContainers[0].image
-    = "same-runtime-image"
+  mutate: .spec.template.spec.containers[0].image = "same-runtime-image" |
+    (.spec.template.spec.initContainers[] | select(.name == "provision").image) = "same-runtime-image"
   fail: [jellyfin-provisioner]
 - name: jellyfin-provisioner-config-disconnected
   base: apps/v1/Deployment/jellyfin/jellyfin
-  mutate: .spec.template.spec.initContainers[0].volumeMounts[0].name = "cache"
+  mutate: (.spec.template.spec.initContainers[] | select(.name == "provision").volumeMounts[] | select(.mountPath == "/config").name) = "cache"
   fail: [jellyfin-provisioner]
 - name: jellyfin-provisioner-workspace-aliases-config
   base: apps/v1/Deployment/jellyfin/jellyfin
-  mutate: .spec.template.spec.initContainers[0].volumeMounts[2].name = "config"
+  mutate: (.spec.template.spec.initContainers[] | select(.name == "provision").volumeMounts[] | select(.mountPath == "/run/provision").name) = "config"
   fail: [jellyfin-provisioner]
 - name: jellyfin-provisioner-writable-password
   base: apps/v1/Deployment/jellyfin/jellyfin
-  mutate: .spec.template.spec.initContainers[0].volumeMounts[3].readOnly = false
+  mutate: (.spec.template.spec.initContainers[] | select(.name == "provision").volumeMounts[] | select(.mountPath == "/run/secrets/password").readOnly) = false
   fail: [jellyfin-provisioner]
 - name: jellyfin-provisioner-disk-workspace
   base: apps/v1/Deployment/jellyfin/jellyfin
@@ -673,15 +673,15 @@ scenarios:
   fail: [jellyfin-provisioner]
 - name: jellyfin-provisioner-runtime-probe
   base: apps/v1/Deployment/jellyfin/jellyfin
-  mutate: '.spec.template.spec.initContainers[0].readinessProbe = {"exec": {"command": ["true"]}}'
+  mutate: '(.spec.template.spec.initContainers[] | select(.name == "provision").readinessProbe) = {"exec": {"command": ["true"]}}'
   fail: [jellyfin-provisioner]
 - name: jellyfin-provisioner-declared-port
   base: apps/v1/Deployment/jellyfin/jellyfin
-  mutate: '.spec.template.spec.initContainers[0].ports = [{"containerPort": 8096}]'
+  mutate: '(.spec.template.spec.initContainers[] | select(.name == "provision").ports) = [{"containerPort": 8096}]'
   fail: [jellyfin-provisioner]
 - name: jellyfin-provisioner-distinct-image-accepted
   base: apps/v1/Deployment/jellyfin/jellyfin
-  mutate: .spec.template.spec.initContainers[0].image = "homelab/jellyfin-provisioner:fixture-distinct"
+  mutate: (.spec.template.spec.initContainers[] | select(.name == "provision").image) = "homelab/jellyfin-provisioner:fixture-distinct"
 - name: jellyfin-runtime-media-writable
   base: apps/v1/Deployment/jellyfin/jellyfin
   mutate: .spec.template.spec.containers[0].volumeMounts[2].readOnly = false
@@ -692,7 +692,7 @@ scenarios:
   fail: [jellyfin-media]
 - name: jellyfin-provisioner-media-access
   base: apps/v1/Deployment/jellyfin/jellyfin
-  mutate: '.spec.template.spec.initContainers[0].volumeMounts += [{"name": "media", "mountPath": "/media", "readOnly":
+  mutate: '(.spec.template.spec.initContainers[] | select(.name == "provision").volumeMounts) += [{"name": "media", "mountPath": "/media", "readOnly":
     true}]'
   fail: [jellyfin-media]
 - name: jellyfin-cache-request-above-capacity
@@ -913,7 +913,7 @@ scenarios:
   fail: [media-acquisition-mounts]
 - name: media-acquisition-init-read-only
   base: apps/v1/Deployment/media/sabnzbd
-  mutate: .spec.template.spec.initContainers[0].volumeMounts[1].readOnly = true
+  mutate: (.spec.template.spec.initContainers[] | select(.name == "config")).volumeMounts[1].readOnly = true
   fail: [media-acquisition-mounts]
 - name: media-acquisition-wrong-pgid
   base: apps/v1/Deployment/media/sabnzbd
@@ -925,11 +925,11 @@ scenarios:
   fail: [media-acquisition-identity]
 - name: media-acquisition-wrong-init-uid
   base: apps/v1/Deployment/media/sabnzbd
-  mutate: .spec.template.spec.initContainers[0].securityContext.runAsUser = 999
+  mutate: (.spec.template.spec.initContainers[] | select(.name == "config")).securityContext.runAsUser = 999
   fail: [media-acquisition-identity]
 - name: media-acquisition-wrong-init-gid
   base: apps/v1/Deployment/media/sabnzbd
-  mutate: .spec.template.spec.initContainers[0].securityContext.runAsGroup = 999
+  mutate: (.spec.template.spec.initContainers[] | select(.name == "config")).securityContext.runAsGroup = 999
   fail: [media-acquisition-identity]
 - name: media-job-seerr-state-writable
   variant: normal-initial-trustedEdges
