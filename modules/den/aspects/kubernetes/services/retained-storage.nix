@@ -201,7 +201,6 @@ in
           values = {
             image = {
               repository = "rancher/local-path-provisioner";
-              # v0.0.37 removes the base-image/toolchain and validates HelperPod templates.
               tag = "v0.0.37@sha256:e757967a5ec338f6a9b371c5a9688bedaa8c3578ea3dd4db329ea0084be0a86f";
               pullPolicy = "IfNotPresent";
             };

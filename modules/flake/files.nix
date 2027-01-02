@@ -19,6 +19,7 @@ in
           pkgs.writeShellApplication {
             name = exeFilename;
             runtimeInputs = [
+              pkgs.diffutils
               pkgs.gitMinimal
               pkgs.jujutsu
             ];
