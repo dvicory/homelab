@@ -1,6 +1,6 @@
 # Home network tests
 
-The [network](../../den/network) declares one topology. These checks exercise that design and compare three alternatives on isolated virtual networks. No fleet host imports the router role. The tests never contact a switch or the real ISP.
+The [physical inventory](../../den/infrastructure/README.md) and [network policy](../../den/network) declare one topology. These checks exercise that design and compare three alternatives on isolated virtual networks. No fleet host imports the router role. The tests never contact a switch or the real ISP.
 
 Start with the [generated reference](../../../docs/home-network.md) or open the [interactive map](../../../docs/home-network.html) locally. Its views accept `#wiring`, `#segments`, `#fencing` and `#verification`. The [cutover notes](../../../docs/home-network-cutover.md) describe the current VyOS gateway, migration decisions and recovery steps.
 
@@ -54,7 +54,7 @@ The amber warning marks loss of peer contact while both routers retain a physica
 
 ## What the model means
 
-- [The Den schema](../../den/network/schema.nix) defines typed devices, links, port profiles and segments. Names identify devices and their logical ports. A link declares both ends once. A VM endpoint stands for a dedicated connection through its host. No passthrough, bridge, NIC or actual port assignment is implied.
+- [The physical schema](../../den/infrastructure/schema.nix) defines equipment and cables. The [network schema](../../den/network/schema.nix) defines port profiles and segments. Each physical cable has two socket names. The logical graph projects the router VM onto its required uplink. The host attachment method remains unresolved.
 - [The plan](../../den/network/plan.nix) produces versioned JSON. Each switch port has a peer, plane, cable run, native segment, PVID and tagged VLAN IDs. On LAN trunks, null native means discard untagged data. The ONT and OOB endpoints occupy separate untagged networks. The MikroTik needs explicit separation between its WAN ports and management CPU. Never translate null PVID to a vendor default automatically.
 - Each scenario traces paths from either AP to the handoff through each router, between the peers, and from a garage laptop to management ports. A path says the relevant links exist. It says nothing about service health, ownership, throughput, actual optics or power negotiation. A stopped host leaves its management controller powered. Losing garage power also removes that controller. All inter-room runs share one failure domain.
 - In the paired layout Fiber 1 carries the router trunk, 2 carries the Omada uplink to the ICX, 3 is spare, and 4 reaches the standby management NIC through suitable conversion. The copper carries OOB data and a proposed independent feed through a garage injector. Confirm actual support before energizing. Quad ports 3 and 4 remain free. Sync shares the LAN trunk on its own VLAN.

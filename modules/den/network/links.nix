@@ -1,4 +1,10 @@
-_: {
+{ config, lib, ... }:
+let
+  inherit (config.den.network) segments;
+  broadcast = lib.filterAttrs (_: s: s.ssid != null) segments;
+in
+{
+
   den.network.portProfiles = {
     handoff.native = "wan";
     management.native = "oob";
@@ -29,97 +35,35 @@ _: {
 
     wireless = {
       native = "infra";
-      tagged = [
-        "home"
-        "iot"
-        "guest"
-      ];
+      tagged = lib.sort (a: b: segments.${a}.vlan < segments.${b}.vlan) (builtins.attrNames broadcast);
     };
   };
 
-  den.network.hostPorts.hvn-hyp1 = {
-    eno1 = "server";
-    eno2 = "primary-lan";
+  den.network.routers = {
+    primary = "edge";
+    standby = "t730";
   };
 
-  den.network.links = {
-    handoff = {
-      a = "frontier.ont";
-      b = "mikrotik.ont";
-      profile = "handoff";
-    };
+  # Placement and reachability intent only. The VM's attachment method is unresolved.
+  den.network.routerVM = {
+    host = "hvn-hyp1";
+    uplink = "primary-lan";
+    interface = "trunk";
+  };
 
-    primary-lan = {
-      a = "mikrotik.primary";
-      b = "edge.trunk";
-      profile = "router";
-      run = "fiber1";
-    };
-
-    backup-lan = {
-      a = "mikrotik.backup";
-      b = "t730.quad1";
-      profile = "router";
-    };
-
-    office-trunk = {
-      a = "mikrotik.lan";
-      b = "omada.primary";
-      profile = "distribution";
-    };
-
-    distribution = {
-      a = "omada.garage";
-      b = "icx.office";
-      profile = "distribution";
-      run = "fiber2";
-    };
-
-    server = {
-      a = "icx.server";
-      b = "hvn-hyp1.trunk";
-      profile = "server";
-    };
-
-    wireless = {
-      a = "omada.ap";
-      b = "wifi.uplink";
-      profile = "wireless";
-    };
-
-    wireless2 = {
-      a = "omada.ap2";
-      b = "wifi2.uplink";
-      profile = "wireless";
-    };
-
-    # Out-of-band wiring. Fiber 3 stays spare.
-    recovery = {
-      a = "rescue.nic";
-      b = "netgear.rescue";
-      profile = "management";
-    };
-    idrac = {
-      a = "netgear.server";
-      b = "hvn-hyp1.idrac";
-      profile = "management";
-    };
-    console = {
-      a = "netgear.icx";
-      b = "icx.mgmt";
-      profile = "management";
-    };
-    backup-mgmt = {
-      a = "netgear.backup";
-      b = "t730.onboard";
-      profile = "management";
-      run = "fiber4";
-    };
-    alternate-power = {
-      a = "netgear.office";
-      b = "mikrotik.ether1";
-      profile = "management";
-      run = "copper";
-    };
+  den.network.cableProfiles = {
+    handoff = "handoff";
+    primary-lan = "router";
+    backup-lan = "router";
+    office-trunk = "distribution";
+    distribution = "distribution";
+    server = "server";
+    wireless = "wireless";
+    wireless2 = "wireless";
+    recovery = "management";
+    idrac = "management";
+    console = "management";
+    backup-mgmt = "management";
+    alternate-power = "management";
   };
 }

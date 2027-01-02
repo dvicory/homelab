@@ -61,25 +61,7 @@
           };
         };
       };
-      inventory =
-        (builtins.fromJSON (builtins.readFile ../../den/hosts/hvn-hyp1/facter.json))
-        .hardware.network_controller;
-      physical = lib.filter (nic: lib.hasPrefix "eno" nic.unix_device_name) inventory;
-      ports = lib.listToAttrs (
-        map (
-          nic:
-          lib.nameValuePair nic.unix_device_name {
-            inherit (nic) driver;
-            pci = nic.device.hex;
-            gbps =
-              {
-                "10fb" = 10;
-                "1521" = 1;
-              }
-              .${nic.device.hex} or null;
-          }
-        ) physical
-      );
+      inherit (den.lib.infrastructure.hosts.${network.devices.${network.primary}.host}) ports;
       variants = {
         inherit dedicated stick;
         paired = network;

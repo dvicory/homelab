@@ -226,7 +226,7 @@ in
         oob = reject { links.console.native = "infra"; } "console: WAN or OOB boundary";
         wan = reject { links.handoff.tagged = [ "home" ]; } "handoff: WAN or OOB boundary";
         capacity = reject { access.sfpPlus = 1; } "Omada SFP+ capacity exceeded";
-        power = reject { access.poeBudgetW = network.access.apMaxW; } "AP power reservation exceeded";
+        power = reject { access.poeBudgetW = 1; } "AP power reservation exceeded";
         ap = reject {
           links.wireless.tagged = network.links.wireless.tagged ++ [ "services" ];
         } "unexpected AP membership";

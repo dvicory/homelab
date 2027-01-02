@@ -22,13 +22,14 @@ let
               guests
               fenceGuests
               ;
-            inherit (config.den.network) ups;
+            inherit (config.den.lib.network.topology) ups;
           }
         ))
       ]
       (builtins.readFile ./atlas.html);
   endpoint = p: builtins.head (lib.splitString "." p);
-  data = lib.filterAttrs (_: l: l.native != "oob") layout.links;
+  inherit (config.flake.infrastructure.inventory) cables;
+  data = lib.filterAttrs (id: _: layout.links.${id}.native != "oob") cables;
   nodes = lib.unique (
     lib.concatMap (l: [
       (endpoint l.a)
@@ -50,7 +51,7 @@ let
   hostBindings = rows layout.hostPorts (
     nic: link:
     let
-      l = layout.links.${link};
+      l = cables.${link};
     in
     "| ${nic} | ${link} | ${l.a} ↔ ${l.b} | ${display l.run} |"
   );
@@ -60,11 +61,11 @@ let
       if s.clients then "Yes" else "No"
     } | ${if s.internet then "Yes" else "No"} |"
   );
-  switchPorts = rows layout.switches (
+  switchPorts = rows config.flake.infrastructure.switches (
     device: ports:
     rows ports (
       port: p:
-      "| ${device}.${port} | ${p.peer} | ${display p.run} | ${display p.native} | ${display p.pvid} | ${
+      "| ${device}.${port} | ${p.physicalPeer} | ${p.peer} | ${display p.run} | ${display p.native} | ${display p.pvid} | ${
         lib.concatMapStringsSep ", " toString p.tagged
       } |"
     )
@@ -75,7 +76,9 @@ let
 
     [Offline wiring and failure map](home-network.html) · [Cutover and recovery](home-network-cutover.md) · [Isolated tests](../modules/tests/home-network/README.md)
 
-    This is the target architecture. The physical port labels and switch models still need confirmation.
+    This revision declares wiring and network intent. It does not report live device state.
+    Switch socket labels and some models still need confirmation.
+    [Explore the inventory, Incus guest and application paths](../modules/den/infrastructure/README.md).
 
     ## Segments
 
@@ -112,9 +115,12 @@ let
     traffic. The switch table lists eligible VLANs. A passive peer needs only state sync.
     The WAN tag ${toString layout.wanTransit} stays on the router trunks. The ONT receives untagged frames.
 
+    The router uplink ends at the hypervisor. The attachment to the VM is unresolved.
+    The logical peer column describes required connectivity only.
+
     ### Host connections
 
-    | NIC | Link | Logical endpoints | Inter-room run |
+    | NIC | Link | Physical endpoints | Inter-room run |
     | --- | --- | --- | --- |
     ${hostBindings}
 
@@ -124,11 +130,11 @@ let
     A dash means the model assigns no value. On a tagged-only trunk, drop untagged traffic.
     Keep the WAN and out-of-band networks isolated even where the plan has no numeric PVID.
 
-    | Port | Peer | Inter-room run | Untagged network | PVID | Tagged VLANs |
-    | --- | --- | --- | --- | ---: | --- |
+    | Port | Physical peer | Logical peer | Inter-room run | Untagged network | PVID | Tagged VLANs |
+    | --- | --- | --- | --- | --- | ---: | --- |
     ${switchPorts}
 
-    [Devices](../modules/den/network/devices.nix) · [Segments](../modules/den/network/segments.nix) · [Links and port profiles](../modules/den/network/links.nix)
+    [Wiring](../modules/den/infrastructure/cabling.nix) · [Devices](../modules/den/infrastructure/equipment.nix) · [Segments](../modules/den/network/segments.nix) · [Links and port profiles](../modules/den/network/links.nix)
   '';
 in
 {

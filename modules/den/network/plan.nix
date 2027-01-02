@@ -45,7 +45,7 @@
       apLinks = filter (l: lib.any (d: elem d aps) (nodes l)) (attrValues links);
       access = network.access // {
         inherit aps;
-        apLoadW = builtins.length aps * network.access.apMaxW;
+        apLoadW = lib.foldl' (sum: id: sum + devices.${id}.maxWatts) 0 aps;
         # The planned high-speed inter-switch and router links use SFP+.
         uplinks = attrNames (
           filterAttrs (

@@ -1,0 +1,254 @@
+{
+  config,
+  den,
+  lib,
+  ...
+}:
+let
+  inherit (den.lib.infrastructure) inventory hosts;
+  inherit (inventory) cables equipment locations;
+  inherit (lib) concatMapAttrs mapAttrs' nameValuePair;
+  site = config.den.network;
+  network = config.flake.homeNetwork;
+  vm = site.routerVM;
+  owner = end: builtins.head (lib.splitString "." end);
+  asset = id: "device:${id}";
+  port = id: nic: "port:${id}.${nic}";
+  node = kind: label: source: facts: {
+    inherit
+      kind
+      label
+      source
+      facts
+      ;
+  };
+  relation = kind: from: to: label: {
+    inherit
+      kind
+      from
+      to
+      label
+      ;
+  };
+  source = "modules/den/infrastructure";
+  hostPath = name: "modules/den/hosts/${name}";
+  computePath = "modules/den/aspects/virtualization/compute.nix";
+  cluster = config.den.clusters.prod-home;
+  # The cluster declares its compute host. Resolve that asset instead of
+  # maintaining a second guest, address or application route inventory.
+  ingressHost = lib.findSingle (
+    id: hosts.${id}.name == cluster.hostName
+  ) (throw "Missing cluster host") (throw "Ambiguous cluster host") (builtins.attrNames hosts);
+  server = hosts.${ingressHost};
+  instance =
+    config.den.hosts.${cluster.hostSystem}.${cluster.hostName}.settings.virtualization.compute.instance;
+  guest = server.guests.${instance};
+  uplinks = lib.filterAttrs (_: nic: nic.gateway != null) server.interfaces;
+  bridge = "bridge:${ingressHost}.${guest.network}";
+  gateway = "gateway:prod-home";
+  direct = cluster.ingress.mode == "direct";
+  vmPort =
+    lib.findSingle (name: network.hostPorts.${name} == vm.uplink) (throw "Missing router port")
+      (throw "Multiple router ports")
+      (builtins.attrNames network.hostPorts);
+  router = "guest:${network.primary}";
+  devices = mapAttrs' (
+    id: d:
+    nameValuePair (asset id) (
+      node d.kind id "${source}/equipment.nix" {
+        model = d.label;
+        location = locations.${d.location}.label;
+        power =
+          if d.poweredBy != null then "PoE via ${d.poweredBy}" else lib.concatStringsSep " + " d.feeds;
+      }
+    )
+  ) equipment;
+  interfaces = concatMapAttrs (
+    id: host:
+    mapAttrs' (
+      nic: hardware:
+      nameValuePair (port id nic) (
+        node "nic" nic "${hostPath host.name}/facter.json" (
+          hardware // (host.interfaces.${nic} or { }) // { host = host.name; }
+        )
+      )
+    ) host.ports
+  ) hosts;
+  guests = concatMapAttrs (
+    id: host:
+    concatMapAttrs (
+      name: g:
+      {
+        "guest:${name}" = node g.backend name "${hostPath host.name}/default.nix" {
+          inherit (g) address network;
+          host = host.name;
+        };
+        "bridge:${id}.${g.network}" = node "bridge" g.network computePath { host = host.name; };
+      }
+      // mapAttrs' (
+        nic: iface:
+        nameValuePair "nic:${name}.${nic}" (
+          node "virtual NIC" "${name} · ${iface.name}" "${hostPath host.name}/default.nix" iface
+        )
+      ) g.interfaces
+    ) host.guests
+  ) hosts;
+  nodes =
+    devices
+    // interfaces
+    // guests
+    // {
+      ${router} = node "virtual machine" network.primary "modules/den/network/links.nix" {
+        inherit (vm) host interface uplink;
+        attachment = "Unresolved";
+      };
+      ${gateway} = node "gateway" "prod-home" "modules/den/clusters/home.nix" {
+        inherit (cluster.ingress) mode nodePort;
+        inherit instance;
+      };
+    }
+    // mapAttrs' (
+      id: l:
+      nameValuePair "power:${id}" (node "power" l.label "${source}/equipment.nix" { inherit (l) ups; })
+    ) locations
+    // mapAttrs' (
+      id: r:
+      nameValuePair "route:${id}" (
+        node "route" id "modules/den/clusters/home.nix" {
+          inherit (r) exposure auth;
+        }
+      )
+    ) cluster.routes;
+  wiring = mapAttrs' (
+    id: c:
+    nameValuePair "cable:${id}" (
+      relation "cable" (asset (owner c.a)) (asset (owner c.b)) (if c.run == null then id else c.run)
+      // {
+        inherit (c) a b run;
+        profile = site.cableProfiles.${id};
+        inherit (network.links.${id}) native tagged;
+      }
+    )
+  ) cables;
+  compute =
+    concatMapAttrs (
+      id: host:
+      mapAttrs' (
+        nic: _: nameValuePair "physical:${id}.${nic}" (relation "interface" (asset id) (port id nic) "NIC")
+      ) host.ports
+      // concatMapAttrs (
+        name: g:
+        mapAttrs' (
+          nic: iface:
+          nameValuePair "virtual:${name}.${nic}" (
+            relation "interface" "nic:${name}.${nic}" "guest:${name}" iface.name
+          )
+        ) g.interfaces
+        // mapAttrs' (
+          nic: iface:
+          nameValuePair "member:${name}.${nic}" (
+            relation "member" "bridge:${id}.${iface.network}" "nic:${name}.${nic}" "Incus"
+          )
+        ) g.interfaces
+      ) host.guests
+    ) hosts
+    // {
+      "attachment:${network.primary}" = relation "unresolved" (port vm.host vmPort) router "Undecided";
+      "ingress:prod-home" =
+        relation "ingress" "guest:${instance}" gateway
+          "TCP ${toString cluster.ingress.nodePort}";
+    }
+    // lib.optionalAttrs direct (
+      mapAttrs' (
+        nic: _:
+        nameValuePair "ingress:${nic}" (relation "forward" (port ingressHost nic) bridge "HTTPS 443")
+      ) uplinks
+    )
+    // mapAttrs' (
+      id: _: nameValuePair "serves:${id}" (relation "route" gateway "route:${id}" "Route")
+    ) cluster.routes;
+  # Dependency edges point from a supplier to its consumer. Any power
+  # input suffices. Placement is separate from physical connectivity.
+  dependencies =
+    concatMapAttrs (
+      id: d:
+      {
+        "power:${id}" = relation "power" (
+          if d.poweredBy != null then asset d.poweredBy else "power:${d.location}"
+        ) (asset id) (if d.poweredBy != null then "PoE" else "Local");
+      }
+      // lib.optionalAttrs (d.alternateFeed != null) {
+        "alternate:${id}" = relation "power" "power:${d.alternateSource}" (asset id) "PoE option" // {
+          cable = d.alternateFeed;
+        };
+      }
+    ) equipment
+    // {
+      "placement:${network.primary}" = relation "placement" (asset vm.host) router "Hosts";
+    }
+    // concatMapAttrs (
+      id: host:
+      mapAttrs' (
+        name: _: nameValuePair "placement:${name}" (relation "placement" (asset id) "guest:${name}" "Hosts")
+      ) host.guests
+    ) hosts;
+  edges = wiring // compute // dependencies;
+  version = 1;
+  topology = { inherit version nodes edges; };
+  valid =
+    assert lib.assertMsg (
+      lib.intersectLists (builtins.attrNames edges) (builtins.attrNames nodes) == [ ]
+    ) "Duplicate infrastructure ID";
+    assert lib.assertMsg (lib.all (e: nodes ? ${e.from} && nodes ? ${e.to} && e.from != e.to) (
+      lib.attrValues edges
+    )) "Infrastructure edge has missing or identical endpoints";
+    assert lib.assertMsg (lib.all (
+      id: lib.all (iface: hosts.${id}.ports ? ${iface}) (builtins.attrNames hosts.${id}.interfaces)
+    ) (builtins.attrNames hosts)) "Configured host NIC absent from inventory";
+    assert lib.assertMsg (
+      !direct || builtins.length (builtins.attrNames uplinks) == 1
+    ) "Direct ingress needs one gateway NIC";
+    assert lib.assertMsg (lib.any (nic: nic.network == guest.network && nic.ipv4 == guest.address) (
+      lib.attrValues guest.interfaces
+    )) "Incus guest address and NIC disagree";
+    assert lib.assertMsg (!(guests ? ${router})) "Router guest shadows an existing instance";
+    true;
+  physicalPeers = concatMapAttrs (_: c: {
+    ${c.a} = c.b;
+    ${c.b} = c.a;
+  }) cables;
+  # Switch adapters need the cable endpoint even if the logical VLAN
+  # terminates in a guest. Never give a writer permission to activate a peer.
+  switches = lib.mapAttrs (
+    id: ports: lib.mapAttrs (nic: p: p // { physicalPeer = physicalPeers."${id}.${nic}"; }) ports
+  ) network.switches;
+  export = {
+    inherit version;
+    inventory = inventory // {
+      inherit hosts;
+    };
+    inherit topology dependencies;
+    inherit switches;
+    network = {
+      inherit (network)
+        segments
+        wireless
+        wanTransit
+        primary
+        standby
+        ;
+      inherit (site) cableProfiles;
+      inherit (den.lib.network.topology) terminals;
+    };
+    addressing = {
+      subnets = lib.mapAttrs (_: s: s.ipv4) network.segments;
+      interfaces = lib.mapAttrs (_: host: host.interfaces) hosts;
+      guests = lib.mapAttrs (_: host: lib.mapAttrs (_: g: g.address) host.guests) hosts;
+    };
+  };
+in
+{
+  flake.infrastructure =
+    assert valid;
+    export;
+}

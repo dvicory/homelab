@@ -3,7 +3,9 @@
 
 [Offline wiring and failure map](home-network.html) · [Cutover and recovery](home-network-cutover.md) · [Isolated tests](../modules/tests/home-network/README.md)
 
-This is the target architecture. The physical port labels and switch models still need confirmation.
+This revision declares wiring and network intent. It does not report live device state.
+Switch socket labels and some models still need confirmation.
+[Explore the inventory, Incus guest and application paths](../modules/den/infrastructure/README.md).
 
 ## Segments
 
@@ -31,14 +33,13 @@ flowchart LR
     end
     subgraph garage[Garage]
       icx["icx"]
-      edge["edge"]
       hvn-hyp1["hvn-hyp1"]
     end
     mikrotik ---|backup-lan| t730
     omada ---|fiber2| icx
     frontier ---|handoff| mikrotik
     mikrotik ---|office-trunk| omada
-    mikrotik ---|fiber1| edge
+    mikrotik ---|fiber1| hvn-hyp1
     icx ---|server| hvn-hyp1
     omada ---|wireless| wifi
     omada ---|wireless2| wifi2
@@ -60,12 +61,15 @@ The standby is **t730**. Only the active router may carry WAN and household
 traffic. The switch table lists eligible VLANs. A passive peer needs only state sync.
 The WAN tag 3900 stays on the router trunks. The ONT receives untagged frames.
 
+The router uplink ends at the hypervisor. The attachment to the VM is unresolved.
+The logical peer column describes required connectivity only.
+
 ### Host connections
 
-| NIC | Link | Logical endpoints | Inter-room run |
+| NIC | Link | Physical endpoints | Inter-room run |
 | --- | --- | --- | --- |
-| eno1 | server | icx.server ↔ hvn-hyp1.trunk | — |
-| eno2 | primary-lan | mikrotik.primary ↔ edge.trunk | fiber1 |
+| eno1 | server | icx.server ↔ hvn-hyp1.eno1 | — |
+| eno2 | primary-lan | mikrotik.primary ↔ hvn-hyp1.eno2 | fiber1 |
 
 ### Switch ports
 
@@ -73,24 +77,24 @@ These are logical names. Verify the socket labels and management interfaces on e
 A dash means the model assigns no value. On a tagged-only trunk, drop untagged traffic.
 Keep the WAN and out-of-band networks isolated even where the plan has no numeric PVID.
 
-| Port | Peer | Inter-room run | Untagged network | PVID | Tagged VLANs |
-| --- | --- | --- | --- | ---: | --- |
-| icx.mgmt | netgear.icx | — | oob | — |  |
-| icx.office | omada.garage | fiber2 | — | — | 20, 40, 50, 10, 30, 60 |
-| icx.server | hvn-hyp1.trunk | — | — | — | 10, 30, 60 |
-| mikrotik.backup | t730.quad1 | — | — | — | 20, 40, 50, 10, 30, 60, 90, 3900 |
-| mikrotik.ether1 | netgear.office | copper | oob | — |  |
-| mikrotik.lan | omada.primary | — | — | — | 20, 40, 50, 10, 30, 60 |
-| mikrotik.ont | frontier.ont | — | wan | 3900 |  |
-| mikrotik.primary | edge.trunk | fiber1 | — | — | 20, 40, 50, 10, 30, 60, 90, 3900 |
-| netgear.backup | t730.onboard | fiber4 | oob | — |  |
-| netgear.icx | icx.mgmt | — | oob | — |  |
-| netgear.office | mikrotik.ether1 | copper | oob | — |  |
-| netgear.rescue | rescue.nic | — | oob | — |  |
-| netgear.server | hvn-hyp1.idrac | — | oob | — |  |
-| omada.ap | wifi.uplink | — | infra | 10 | 20, 40, 50 |
-| omada.ap2 | wifi2.uplink | — | infra | 10 | 20, 40, 50 |
-| omada.garage | icx.office | fiber2 | — | — | 20, 40, 50, 10, 30, 60 |
-| omada.primary | mikrotik.lan | — | — | — | 20, 40, 50, 10, 30, 60 |
+| Port | Physical peer | Logical peer | Inter-room run | Untagged network | PVID | Tagged VLANs |
+| --- | --- | --- | --- | --- | ---: | --- |
+| icx.mgmt | netgear.icx | netgear.icx | — | oob | — |  |
+| icx.office | omada.garage | omada.garage | fiber2 | — | — | 20, 40, 50, 10, 30, 60 |
+| icx.server | hvn-hyp1.eno1 | hvn-hyp1.eno1 | — | — | — | 10, 30, 60 |
+| mikrotik.backup | t730.quad1 | t730.quad1 | — | — | — | 20, 40, 50, 10, 30, 60, 90, 3900 |
+| mikrotik.ether1 | netgear.office | netgear.office | copper | oob | — |  |
+| mikrotik.lan | omada.primary | omada.primary | — | — | — | 20, 40, 50, 10, 30, 60 |
+| mikrotik.ont | frontier.ont | frontier.ont | — | wan | 3900 |  |
+| mikrotik.primary | hvn-hyp1.eno2 | edge.trunk | fiber1 | — | — | 20, 40, 50, 10, 30, 60, 90, 3900 |
+| netgear.backup | t730.onboard | t730.onboard | fiber4 | oob | — |  |
+| netgear.icx | icx.mgmt | icx.mgmt | — | oob | — |  |
+| netgear.office | mikrotik.ether1 | mikrotik.ether1 | copper | oob | — |  |
+| netgear.rescue | rescue.nic | rescue.nic | — | oob | — |  |
+| netgear.server | hvn-hyp1.idrac | hvn-hyp1.idrac | — | oob | — |  |
+| omada.ap | wifi.uplink | wifi.uplink | — | infra | 10 | 20, 40, 50 |
+| omada.ap2 | wifi2.uplink | wifi2.uplink | — | infra | 10 | 20, 40, 50 |
+| omada.garage | icx.office | icx.office | fiber2 | — | — | 20, 40, 50, 10, 30, 60 |
+| omada.primary | mikrotik.lan | mikrotik.lan | — | — | — | 20, 40, 50, 10, 30, 60 |
 
-[Devices](../modules/den/network/devices.nix) · [Segments](../modules/den/network/segments.nix) · [Links and port profiles](../modules/den/network/links.nix)
+[Wiring](../modules/den/infrastructure/cabling.nix) · [Devices](../modules/den/infrastructure/equipment.nix) · [Segments](../modules/den/network/segments.nix) · [Links and port profiles](../modules/den/network/links.nix)
