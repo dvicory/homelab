@@ -98,3 +98,22 @@ application recovery.
 - [x] 7.3 Mark the declared project as owned; refuse an unmarked differing
   project, apply the declaration to an owned one, and keep instance
   operations refusing an envelope that has not been applied. Verify each case.
+- [ ] 7.4 Before claiming container support for retained data meets the
+  storage contract, prove a copied marker cannot authorize a substitute
+  and a recreated claim needs explicit approval. VM evidence and tests
+  with disposable data do not satisfy this gate.
+
+## 8. Disposable VM storage and recovery
+
+- [x] 8.1 Exercise a missing mount, a copied marker on another filesystem,
+  a subtree on the correct disk and a substituted history file. Require
+  refusal before initialization and verify access after reattachment.
+- [x] 8.2 Replace a claim. Reject its new binding until explicit approval,
+  reject replay and verify the original records remain accessible.
+- [x] 8.3 Replace a mounted source and restart a container in the same Pod.
+  Verify writes reach only the original filesystem, a new consumer refuses
+  the substitute and an unrelated Pod completes.
+- [x] 8.4 Remove both the VM and data disk. Recover an older independent
+  copy onto a fresh disk, verify application records and new writes, and
+  prove the return path carries those writes. Keep this exercise separate
+  from household backup custody, migration and production acceptance.

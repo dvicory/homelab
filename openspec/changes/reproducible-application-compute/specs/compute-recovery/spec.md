@@ -72,27 +72,41 @@ Application state required for service recovery SHALL reside outside the instanc
 
 #### Scenario: Guest replacement preserves application state
 - **WHEN** the compute instance and cluster objects are replaced
-- **THEN** the replacement workload reattaches the retained data with the intended access identity and does not require application setup to be repeated
+- **THEN** an operator can reattach the retained data to the intended replacement with the declared access identity without repeating application setup
 
 #### Scenario: A persistent volume claim is removed
 - **WHEN** an operator removes a workload claim or reconstructs cluster storage objects
-- **THEN** the underlying retained data remains available for explicit reattachment
+- **THEN** the retained data remains intact and available for explicit reattachment
+
+#### Scenario: A VM workload claim is recreated
+- **WHEN** a new claim requests retained data previously bound to another claim on a VM
+- **THEN** the new claim SHALL NOT receive the data without explicit operator approval, even if it has the same name
 
 ### Requirement: Storage attachment fails closed
 
-A workload SHALL NOT start against a missing, substituted, or incorrectly mounted required durable source. Required source validation SHALL distinguish the intended storage from an empty directory at its mountpoint. Source disappearance SHALL remove dependent workload access rather than expose an underlying directory as a replacement. A source attached read-only to a compute domain SHALL remain read-only at both that attachment boundary and its workload mounts. For a source deliberately shared with writers, each consumer's declared read or write access SHALL be enforced through workload mounts and filesystem permissions.
+A workload SHALL NOT start against a missing or incorrectly mounted required durable source. Required source validation SHALL distinguish a mounted source from an empty directory at its mountpoint. A source attached read-only to a compute domain SHALL remain read-only at both that attachment boundary and its workload mounts. For a source deliberately shared with writers, each consumer's declared read or write access SHALL be enforced through workload mounts and filesystem permissions.
+
+On VMs, retained storage validation SHALL reject substituted sources. Losing an attachment SHALL NOT redirect VM workload reads or writes to replacement storage. On the current Incus container, operators must keep writers stopped after storage loss or claim deletion until they have verified the source and intended owner manually.
 
 #### Scenario: Host-provided storage is unavailable
 - **WHEN** a required source mount is absent even though its mountpoint directory exists
 - **THEN** the workload does not start against that directory or initialize replacement application data there
 
-#### Scenario: The persistent state root is not the intended storage
-- **WHEN** the compute domain's state root is unmounted or lacks its persistent-side marker
-- **THEN** no retained directory is created there, so a workload whose retained directory does not already exist on the intended storage does not start
+#### Scenario: The persistent state root is unavailable
+- **WHEN** the state root is unmounted or lacks its persistent-side marker
+- **THEN** no retained directory is created there
 
-#### Scenario: An attached source disappears
-- **WHEN** the host loses a required source mount while the workload is running
-- **THEN** dependent workload access stops or fails without falling through to an underlying host directory
+#### Scenario: The VM persistent state root is substituted
+- **WHEN** a substitute occupies the VM's intended state mountpoint, even with a copy of its marker
+- **THEN** the system neither initializes a new directory there nor admits an established workload against the substitute
+
+#### Scenario: An attached VM source disappears
+- **WHEN** the host loses a required source mount while a VM workload is running
+- **THEN** access fails or remains confined to the original storage, without falling through to the underlying directory
+
+#### Scenario: An application container restarts in the same Pod on a VM
+- **WHEN** the application container restarts on the VM after a replacement has appeared at its original source path
+- **THEN** the restarted container can use only the original storage or fail to access it; it cannot write to the replacement
 
 #### Scenario: A workload attempts to modify read-only data
 - **WHEN** a workload tries to create, modify, or delete data in a source attached read-only to the compute domain

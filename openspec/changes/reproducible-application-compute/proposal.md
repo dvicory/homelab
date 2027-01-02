@@ -10,13 +10,13 @@ selected.
 - Introduce a replaceable application-compute lifecycle with explicitly
   designated durable inputs, credentials, ownership mappings, and recovery
   inputs.
-- Use an **unprivileged Incus system container**, as selected by the operator.
-  Privileged containers, host-root identity mappings, and silent relaxation of
-  isolation are not fallback paths.
-- Use one independently deployable, shared NixOS compute guest running
-  single-server K3s with its bundled Flannel/kube-proxy networking. Diverse
-  applications may share the node; declared maintenance outages are
-  acceptable.
+- Keep the current unprivileged Incus container. Allow an operator to select
+  a new Incus VM with an exclusive data disk. Replacing an instance does not
+  switch its type or migrate data. Never fall back to a privileged container
+  or map guest root to host root.
+- Run single-server K3s in one independently deployable NixOS guest. Applications
+  share the node and may have declared maintenance outages. The network
+  policy change covers networking for each guest type.
 - Build secret-free guest artifacts. Deliver guest identity through
   host-managed runtime secret materialization; keep required bootstrap inputs
   available outside Kubernetes.
@@ -34,7 +34,8 @@ selected.
   operations and a separately authorized destructive replacement procedure.
   Use existing NixOS deployment commands; do not build a general-purpose
   orchestrator or workload-plugin framework.
-- Preserve the accepted isolation decision recorded in ADR-0001.
+- Keep ADR-0001's isolation decision for the first container deployment.
+  A VM needs its own attachment and recovery evidence before any cutover.
 
 No deployment is authorized by this plan. Local implementation evidence is
 distinct from target-runtime evidence; production inspection, credentials,
