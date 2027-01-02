@@ -8,7 +8,7 @@ pkgs.runCommandCC "spirv-inline-assembly-library-contract"
     ];
   }
   ''
-    $CXX $(llvm-config --cxxflags) ${./library-error-check.cpp} \
+    $CXX $(llvm-config --cxxflags) ${./gates/library-error-check.cpp} \
       -I${compiler}/include -L${compiler}/lib -lLLVMSPIRVLib \
       $(llvm-config --ldflags --libs asmparser core support --system-libs) \
       -o library-error-check

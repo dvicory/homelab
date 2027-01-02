@@ -12,7 +12,7 @@ in
       ...
     }:
     let
-      gpu = import ../../../../pkgs/by-name/gpu-native-context/package.nix { inherit pkgs; };
+      gpu = pkgs.local.gpu-native-context;
       replacedProviders = map lib.getName [
         gpu.mesa
         gpu.mediaDriver
@@ -82,7 +82,7 @@ in
         ...
       }:
       let
-        gpu = import ../../../../pkgs/by-name/gpu-native-context/package.nix { inherit pkgs; };
+        gpu = pkgs.local.gpu-native-context;
         enableNeo = host.hasAspect den.aspects.virtualization.i915-native-guest.provides.neo;
         mkSpec =
           args:
@@ -140,7 +140,8 @@ in
         system.build = {
           i915NativeK3sRuntimeSpec = runtimeSpec;
           i915NativeK3sRuntimeClass = runtimeClass;
-        } // lib.optionalAttrs enableNeo { i915NeoK3sRuntimeSpec = neoSpec; };
+        }
+        // lib.optionalAttrs enableNeo { i915NeoK3sRuntimeSpec = neoSpec; };
         environment.etc."homelab/i915-native-k3s/runtime-class.json".source = runtimeClass;
         environment.etc."homelab/i915-native-k3s/neo-runtime-class.json" = lib.mkIf enableNeo {
           source = mkClass neoSpec;

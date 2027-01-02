@@ -73,7 +73,7 @@ let
         rev = "v21.1.0";
         hash = "sha256-kk8BbPl/UBW1gaO/cuOQ9OsiNTEk0TkvRDLKUAh6exk=";
       };
-      patches = [ ./unsupported-inline-asm.patch ];
+      patches = [ ./patches/unsupported-inline-asm.patch ];
     };
   };
   # Normal compiler linkage and an explicit experimental Iris opt-in, not an
@@ -83,10 +83,10 @@ let
       name = "mesa-i915-native-defaults-4b0f64c";
       src = previous.src;
       patches = [
-        ./legacy-mmap-bounds.patch
-        ./mesa-gem-semantics.patch
-        ./mesa-wait-and-errno.patch
-        ./rusticl-iris-opt-in.patch
+        ./patches/legacy-mmap-bounds.patch
+        ./patches/mesa-gem-semantics.patch
+        ./patches/mesa-wait-and-errno.patch
+        ./patches/rusticl-iris-opt-in.patch
       ];
     };
     mesonFlags = previous.mesonFlags ++ [ "-Dgallium-rusticl-enable-drivers=iris" ];
@@ -104,9 +104,9 @@ let
     # Generated on the exact pin: wire3 separates bounded completion rings from
     # kernel context IDs, retains genuine upstream wire1/2 and checks retirement.
     patches = [
-      ./virglrenderer-i915-v3.patch
-      ./virglrenderer-gem-semantics.patch
-      ./virglrenderer-resource-lifetime.patch
+      ./patches/virglrenderer-i915-v3.patch
+      ./patches/virglrenderer-gem-semantics.patch
+      ./patches/virglrenderer-resource-lifetime.patch
     ];
   };
   renderer = pkgs.virglrenderer.overrideAttrs (old: {
@@ -138,8 +138,8 @@ let
     # Exact-source private media facade reuses Mesa's real i915 client/ABI:
     # fd-local BO namespaces, host errors, PAT capability and wire3 sync files.
     patches = [
-      ./mesa-media-native.patch
-      ./media-shared-mmap-validation.patch
+      ./patches/mesa-media-native.patch
+      ./patches/media-shared-mmap-validation.patch
     ];
   };
   # This target does not use Rusticl. Preserve the verified media-client recipe
@@ -148,9 +148,9 @@ let
     pname = "mesa-i915-media-native-client";
     src = nativeSource;
     patches = (previous.patches or [ ]) ++ [
-      ./legacy-mmap-bounds.patch
-      ./mesa-gem-semantics.patch
-      ./mesa-wait-and-errno.patch
+      ./patches/legacy-mmap-bounds.patch
+      ./patches/mesa-gem-semantics.patch
+      ./patches/mesa-wait-and-errno.patch
     ];
     outputs = [ "out" ];
     buildPhase = ''
@@ -193,7 +193,7 @@ let
     src = pinnedMediaDriver.src;
     # Generated on the exact pin: normal MOS buffer-manager callbacks link the
     # Mesa facade; real submit/wait errors propagate, unsupported PAT stays off.
-    patches = [ ./media-driver-i915-native.patch ];
+    patches = [ ./patches/media-driver-i915-native.patch ];
   };
   mediaDriver = pinnedMediaDriver.overrideAttrs (old: {
     version = "26.4.1-911fe6c-i915-native";
@@ -241,7 +241,7 @@ let
     };
     # Exact deployed 26.3 baseline: reuse GETTABLE VADisplayPCIID rather than
     # rejecting the virtio transport's sysfs vendor before VA initialization.
-    patches = [ ./va-pci-identity.patch ];
+    patches = [ ./patches/va-pci-identity.patch ];
   };
   vpl = pkgs.vpl-gpu-rt.overrideAttrs (old: {
     version = "26.3.0";
@@ -266,7 +266,7 @@ let
     # independently of optional work-group collectives; no feature spoofing.
     # The fleet's ARM-only GCC 16 fix targets code added in 2026.4.
     patches = builtins.filter (p: baseNameOf p != "gcc-16-fix.patch") previous.patches ++ [
-      ./openvino-opencl-c-version.patch
+      ./patches/openvino-opencl-c-version.patch
     ];
     # Keep CPU/GPU/Python, ONNX/IR and real GPU kernels; omit unrelated formats.
     cmakeFlags = previous.cmakeFlags ++ [

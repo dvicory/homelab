@@ -10,6 +10,10 @@
   nativeClient,
 }:
 let
+  scripts = builtins.path {
+    path = ./gates;
+    filter = path: _: pkgs.lib.hasSuffix ".py" path;
+  };
   python = pkgs.python3.withPackages (ps: [
     (ps.openvino.override { openvino-native = openvino; })
     ps.numpy
@@ -89,7 +93,7 @@ pkgs.writeShellApplication {
         shift
         # The reviewed media gate distinguishes CPU preparation from hardware
         # gates and requires --transport-ready for every hardware operation.
-        exec ${pkgs.python3}/bin/python ${./gates}/media-gate.py "$@"
+        exec ${pkgs.python3}/bin/python ${scripts}/media-gate.py "$@"
         ;;
       ffmpeg-opencl|openvino|ioctl-errno|fence-wait)
         gate="$1"
@@ -101,10 +105,10 @@ pkgs.writeShellApplication {
         shift
         if [[ "$gate" == ffmpeg-opencl ]]; then
           exec timeout --kill-after=5s 150s ${pkgs.python3}/bin/python \
-            ${./gates}/ffmpeg-opencl-check.py --ffmpeg ${ffmpeg}/bin/ffmpeg "$@"
+            ${scripts}/ffmpeg-opencl-check.py --ffmpeg ${ffmpeg}/bin/ffmpeg "$@"
         elif [[ "$gate" == openvino ]]; then
           exec timeout --kill-after=5s 180s ${python}/bin/python \
-            ${./gates}/openvino-check.py \
+            ${scripts}/openvino-check.py \
             --model ${model} --sample ${sample} --image ${image} "$@"
         else
           exec timeout --kill-after=5s 60s ${apiChecks}/bin/"$gate" \
@@ -113,8 +117,8 @@ pkgs.writeShellApplication {
         ;;
       self-test)
         # CPU-only corruption-rejecting oracles; not hardware acceptance.
-        ${pkgs.python3}/bin/python ${./gates}/test-media-gate.py
-        exec ${python}/bin/python ${./gates}/openvino-check.py --self-test
+        ${pkgs.python3}/bin/python ${scripts}/test-media-gate.py
+        exec ${python}/bin/python ${scripts}/openvino-check.py --self-test
         ;;
       -h|--help)
         printf '%s\n' \

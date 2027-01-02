@@ -42,7 +42,7 @@ stdenv.mkDerivation (finalAttrs: {
   src = pkgs.applyPatches {
     name = "compute-runtime-i915-native-source-${finalAttrs.version}";
     src = runtime;
-    patches = [ ./compute-runtime-i915-native.patch ];
+    patches = [ ./patches/compute-runtime-i915-native.patch ];
   };
 
   nativeBuildInputs = with pkgs; [

@@ -8,7 +8,7 @@
       ...
     }:
     let
-      gpu = import ../../../../pkgs/by-name/gpu-native-context/package.nix { inherit pkgs; };
+      gpu = pkgs.local.gpu-native-context;
       eglManifest = "${gpu.mesa}/share/glvnd/egl_vendor.d/50_mesa.json";
       helpers = pkgs.linkFarm "i915-native-qemu-libexec" [
         {
