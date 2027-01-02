@@ -3,7 +3,7 @@ let
   renderGid = config.den.groups.gpu-render.gid;
 in
 {
-  den.aspects.virtualization.i915-native-guest.nixos =
+  den.aspects.virtualization.provides.i915-native-guest.nixos =
     {
       config,
       host,
@@ -67,38 +67,58 @@ in
       };
     };
 
-  den.aspects.virtualization.i915-native-guest.provides.k3s = {
+  den.aspects.virtualization.provides.i915-native-guest.provides.neo = {
+    includes = [ den.aspects.virtualization.i915-native-guest.provides.k3s ];
+  };
+
+  den.aspects.virtualization.provides.i915-native-guest.provides.k3s = {
     includes = [ den.aspects.virtualization.i915-native-guest ];
     nixos =
       {
         config,
+        host,
         lib,
         pkgs,
         ...
       }:
       let
         gpu = import ../../../../pkgs/by-name/gpu-native-context/package.nix { inherit pkgs; };
-        runtimeSpec = import ../../../../pkgs/by-name/gpu-native-context/k3s-runtime-spec.nix {
-          inherit pkgs;
-          inherit (gpu) driverEnvironment dispatcher;
-          k3s = config.services.k3s.package;
-          retainedRuntimeHook = config.system.build.retainedRuntimeHook or null;
-        };
-        runtimeClass = (pkgs.formats.json { }).generate "i915-native-runtime-class.json" {
-          apiVersion = "node.k8s.io/v1";
-          kind = "RuntimeClass";
-          metadata.name = "i915-native";
-          handler = "i915-native";
-        };
+        enableNeo = host.hasAspect den.aspects.virtualization.i915-native-guest.provides.neo;
+        mkSpec =
+          args:
+          import ../../../../pkgs/by-name/gpu-native-context/k3s-runtime-spec.nix (
+            args
+            // {
+              inherit pkgs;
+              k3s = config.services.k3s.package;
+              retainedRuntimeHook = config.system.build.retainedRuntimeHook or null;
+            }
+          );
+        runtimeSpec = mkSpec { inherit (gpu) driverEnvironment dispatcher; };
+        neoSpec = mkSpec { inherit (gpu) neo; };
+        mkClass =
+          name:
+          (pkgs.formats.json { }).generate "${name}-runtime-class.json" {
+            apiVersion = "node.k8s.io/v1";
+            kind = "RuntimeClass";
+            metadata.name = name;
+            handler = name;
+          };
+        runtimeClass = mkClass "i915-native";
+        neoClass = mkClass "i915-neo";
+        handler = name: spec: ''
+          [plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.'${name}']
+            runtime_type = "io.containerd.runc.v2"
+            base_runtime_spec = "${spec}/config.json"
+
+          [plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.'${name}'.options]
+            SystemdCgroup = {{ .SystemdCgroup }}
+        '';
         template = pkgs.writeText "i915-native-config-v3.toml.tmpl" ''
           {{ template "base" . }}
 
-          [plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.'i915-native']
-            runtime_type = "io.containerd.runc.v2"
-            base_runtime_spec = "${runtimeSpec}/config.json"
-
-          [plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.'i915-native'.options]
-            SystemdCgroup = {{ .SystemdCgroup }}
+          ${handler "i915-native" runtimeSpec}
+          ${lib.optionalString enableNeo (handler "i915-neo" neoSpec)}
         '';
         templateDirectory = "/var/lib/rancher/k3s/agent/etc/containerd";
         templateSource = "/etc/homelab/i915-native-k3s/config-v3.toml.tmpl";
@@ -121,6 +141,9 @@ in
         system.build.i915NativeK3sRuntimeSpec = runtimeSpec;
         system.build.i915NativeK3sRuntimeClass = runtimeClass;
         environment.etc."homelab/i915-native-k3s/runtime-class.json".source = runtimeClass;
+        environment.etc."homelab/i915-native-k3s/neo-runtime-class.json" = lib.mkIf enableNeo {
+          source = neoClass;
+        };
         environment.etc."homelab/i915-native-k3s/config-v3.toml.tmpl".source = template;
 
         # Refuse mutable/pre-existing competing templates, too. A stable owned

@@ -2,40 +2,62 @@
 # ordinary user, groups, capabilities, no-new-privileges and mount options.
 {
   pkgs,
-  driverEnvironment,
-  dispatcher,
+  driverEnvironment ? null,
+  dispatcher ? null,
+  neo ? null,
   k3s,
   retainedRuntimeHook ? null,
 }:
 let
+  runtime = if neo == null then "i915-native" else "i915-neo";
   closure = pkgs.closureInfo {
-    rootPaths = [
-      driverEnvironment
-      dispatcher
-    ];
+    rootPaths =
+      if neo == null then
+        [
+          driverEnvironment
+          dispatcher
+        ]
+      else
+        [ neo ];
   };
   # Retained Jellyfin 12.1 image loader inventory: VA searches this directory;
   # its libmfx-gen.so and .so.1.2 links resolve to the .so.1.2.17 file.
   # Do not mount the parent lib directory or replace image libc/the ELF loader.
-  entrypoints = pkgs.writeText "i915-native-image-entrypoints.json" (
-    builtins.toJSON [
-      {
-        source = "${driverEnvironment}/lib/dri/iHD_drv_video.so";
-        destination = "/usr/lib/jellyfin-ffmpeg/lib/dri/iHD_drv_video.so";
-      }
-      {
-        source = "${driverEnvironment}/lib/dri/virtio_gpu_drv_video.so";
-        destination = "/usr/lib/jellyfin-ffmpeg/lib/dri/virtio_gpu_drv_video.so";
-      }
-      {
-        source = "${driverEnvironment}/lib/libmfx-gen.so.1.2";
-        destination = "/usr/lib/jellyfin-ffmpeg/lib/libmfx-gen.so.1.2.17";
-      }
-      {
-        source = "${driverEnvironment}/etc/OpenCL/vendors/rusticl.icd";
-        destination = "/etc/OpenCL/vendors/rusticl.icd";
-      }
-    ]
+  # The Intel ICD already ships with the image. Replace its library, not the
+  # loader, compiler, OpenVINO plugin, or the vendor directory.
+  entrypoints = pkgs.writeText "${runtime}-image-entrypoints.json" (
+    builtins.toJSON (
+      if neo != null then
+        map
+          (name: {
+            source = "${neo}/lib/${name}";
+            destination = "/usr/lib/x86_64-linux-gnu/intel-opencl/${name}";
+          })
+          [
+            "libigdrcl.so"
+            "libintel_media_virtio.so"
+            "libdrm.so.2"
+          ]
+      else
+        [
+          {
+            source = "${driverEnvironment}/lib/dri/iHD_drv_video.so";
+            destination = "/usr/lib/jellyfin-ffmpeg/lib/dri/iHD_drv_video.so";
+          }
+          {
+            source = "${driverEnvironment}/lib/dri/virtio_gpu_drv_video.so";
+            destination = "/usr/lib/jellyfin-ffmpeg/lib/dri/virtio_gpu_drv_video.so";
+          }
+          {
+            source = "${driverEnvironment}/lib/libmfx-gen.so.1.2";
+            destination = "/usr/lib/jellyfin-ffmpeg/lib/libmfx-gen.so.1.2.17";
+          }
+          {
+            source = "${driverEnvironment}/etc/OpenCL/vendors/rusticl.icd";
+            destination = "/etc/OpenCL/vendors/rusticl.icd";
+          }
+        ]
+    )
   );
   # A selected handler must retain the node producer's native admission hook.
   # Keep its host-side closure separate from the driver binds exposed to apps.
@@ -49,7 +71,7 @@ let
     + ")\n"
   );
 in
-pkgs.runCommand "i915-native-k3s-runtime-spec"
+pkgs.runCommand "${runtime}-k3s-runtime-spec"
   {
     nativeBuildInputs = [ pkgs.python3 ];
   }
@@ -78,7 +100,7 @@ pkgs.runCommand "i915-native-k3s-runtime-spec"
     assert paths and len(paths) == len(set(paths))
     roots = set(paths)
     mounts = []
-    for path in paths:
+    for path in ${if neo == null then "paths" else "[]"}:
         source = pathlib.Path(path)
         assert str(source.parent) == "/nix/store" and source.exists()
         mounts.append({"source": path, "destination": path})
@@ -87,11 +109,10 @@ pkgs.runCommand "i915-native-k3s-runtime-spec"
         assert source.is_file()
         assert any(str(source).startswith(root + "/") for root in roots)
         mounts.append({"source": str(source), "destination": entry["destination"]})
-    # The normally linked dispatcher uses the guest's normal driver-link path.
-    # This is the finite bundle, not a mount of the host's store or /run.
-    mounts.append({
-        "source": "${driverEnvironment}", "destination": "/run/opengl-driver"
-    })
+    ${pkgs.lib.optionalString (neo == null) ''
+      # The media dispatcher uses the guest's normal driver-link path.
+      mounts.append({"source": "${driverEnvironment}", "destination": "/run/opengl-driver"})
+    ''}
     for mount in mounts:
         mount.update(type="bind", options=["bind", "ro", "nosuid", "nodev"])
     assert len({mount["destination"] for mount in mounts}) == len(mounts)

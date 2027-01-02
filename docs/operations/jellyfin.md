@@ -180,10 +180,14 @@ The restricted compute project blocks GPU devices. Do not relax it for this
 experiment. Use only a separately authorized, dedicated disposable manager
 and GPU. Pin the verified PCI address: without a selector Incus can choose
 another node. Unlike a VM configured without a GPU, a VM with an unavailable
-native-context device can fail to start. Incus can leave a render ACL for
-its shared QEMU user even after a failed start or VM deletion. Record the
-node identity, permissions and ACL before launch and verify restoration after
-all clients have stopped; deletion alone is not revocation.
+native-context device can fail to start.
+
+Incus leaves the render permission for its shared QEMU user behind, even
+after VM deletion. Give the disposable manager its own temporary device
+inode for the verified GPU. A bind mount of the host node still changes
+the host's permissions. Check that the host node and ACL remain unchanged,
+including on launch failure. After the last client exits, retire the whole
+manager and its private node. If you cannot isolate it, do not start the VM.
 
 Activating that generation is a manager userspace
 change: stop the owned VM first, retain old provider roots until every
@@ -285,6 +289,24 @@ GPU work, separate Unix-permission and cgroup denials, and absence of device
 visibility in init containers and pods without the device mount. Source
 generation is not proof of runtime enforcement. Independent QSV/OpenCL success
 does not establish media sharing.
+
+#### Immich machine learning in the same VM
+
+Select `den.aspects.virtualization.i915-native-guest.provides.neo` instead
+of `.provides.k3s`. It retains Jellyfin's handler and adds `i915-neo`.
+Apply `/etc/homelab/i915-native-k3s/neo-runtime-class.json` to the test cluster.
+Use `runtimeClassName: i915-neo` only on the OpenVINO machine-learning Pod.
+Give its non-root worker group 506 and mount `/dev/dri` there, not in init
+containers. Keep the stock image and its OpenCL registration. The handler
+mounts three read-only libraries next to one another; it does not install
+a driver on the host or change the default runtime.
+
+For a new image, pin its amd64 digest in `modules/tests/compute/i915-neo.nix` first.
+Run `nix run .#i915-neo-image` on a disposable x86 Linux Docker runner to
+check library loading without a GPU. On the matched VM, verify Smart Search,
+faces and OCR against known
+answers and confirm actual GPU execution. A successful request can be a
+CPU fallback. Repeat during playback before relying on shared capacity.
 
 ### Check hardware acceleration
 
