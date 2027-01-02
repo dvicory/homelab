@@ -182,7 +182,9 @@ for line in "TOP drwxr-xr-x 6100:9000 $mountpoint/.earlier-seed" \
   "CLASSIFY_READY=yes"; do
   grep -qxF -- "$line" "$tmp/plan.log" || { cat "$tmp/plan.log" >&2; echo "plan lacks: $line" >&2; exit 1; }
 done
-! grep -q '^BLOCKED' "$tmp/plan.log"
+if grep '^BLOCKED' "$tmp/plan.log" >&2; then
+  exit 1
+fi
 
 # A collision, an existing pool/ and a symlink at a known path block
 # classification: plan says why, classify refuses without changing anything.
