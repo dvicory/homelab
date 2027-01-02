@@ -1,8 +1,6 @@
 ## Context
 
-See proposal.md for the production failure. This design records why K3s's embedded controller fails in this guest, what was measured, why the controller is replaced rather than given a bigger buffer, and how the replacement is delivered, fails, is observed and is migrated to.
-
-The compute guest is an unprivileged Incus system container (ADR-0001) running single-node K3s with Flannel and kube-proxy in iptables mode. The guest's iptables uses the nf_tables backend.
+The unprivileged Incus container uses Flannel and kube-network-policies. A fresh Incus VM can instead use Cilium for both networking and enforcement. Both retain Kubernetes NetworkPolicy and nftables kube-proxy. The measurements below explain why the embedded controller was replaced, not the current state of the live guest.
 
 ### Why the embedded controller fails
 
@@ -25,17 +23,29 @@ From `checks.compute-network-policy-runtime` and exploratory variants of it, run
 
 - NetworkPolicy enforcement whose capacity does not depend on host-global tuning.
 - A deliberate, tested failure mode, and health that Argo, operators and monitoring can see.
-- A migration of the running guest with no unenforced window, and a rollback.
+- On a fresh VM, make networking independent of application delivery and preserve denials during agent failure.
 
 **Non-Goals:**
 
 - A privileged guest, or anything that weakens ADR-0001.
 - AdminNetworkPolicy, BaselineAdminNetworkPolicy or a cluster-wide default policy.
-- Monitoring alerts; the monitoring change owns them (task 5.1).
+- Changing the live guest's network implementation in place.
 
 ## Decisions
 
-### Replace kube-router's enforcement with kube-network-policies
+### Establish VM networking before application delivery
+
+On an opt-in VM, the guest stages the pinned Cilium chart through K3s. The agent and operator use the guest network. They need neither ordinary Pod networking nor Argo to start. Disable Flannel and the embedded policy controller, omit the container's Argo enforcer, and wait for the agent before seeding Argo. A sync wave alone cannot protect workloads that Kubernetes already knows about after reboot.
+
+Cold start, loss of an agent and recovery are different cases:
+
+- At cold start there may be no rules to preserve. A new sandbox needs the network plugin. Do not grant unrestricted connectivity while waiting for it. Test a workload already bound to the node as well as normal scheduling.
+- If the agent crashes, the kernel retains policy for existing endpoints. A container restart inside an existing sandbox is not a fresh network attachment. Keep established denials; do not deliberately break permitted traffic. This is not an emergency disconnect mechanism.
+- During the outage an access change may be recorded but not enforced. In two VM trials a revoked caller still connected for more than five seconds after agent readiness. This is not an upper bound. Alert on an unavailable or absent agent. Before declaring revocation complete, retry from the former caller and confirm a permitted caller reaches the same destination. If isolation cannot wait, stop or isolate the affected workload independently.
+
+Switch only by replacing the guest. Prepare the matching bootstrap and Git tree together, fence the old guest and verify fresh and cached startup before enabling application traffic. Roll back by fencing the replacement and restoring the previous guest with its matching manifests and data attachment. Never run both guests against the same application state.
+
+### Container: replace kube-router's enforcement with kube-network-policies
 
 kube-network-policies (kubernetes-sigs, the reference implementation), v1.1.2. Its nftables table holds only Pod address sets and a few fixed rules; each new connection's first packet goes to userspace through nfqueue, where policy is evaluated. Its firewall updates are small and do not grow with rules per Pod.
 
@@ -63,16 +73,16 @@ The guest's K3s gets `--disable-network-policy` in the `services.kubernetes` asp
 
 It does not depend on anything it enforces: on the host network it reaches the API server, the registry and the node's resolver without passing its own rules (it does not use cluster DNS), and the kubelet restarts it without Argo.
 
-### Accept a start-up window
+### Container: accept a start-up window
 
 The enforcer is an ordinary Pod, so it cannot be ready before the node starts Pods. Each guest start therefore leaves a window in which declared policies are not enforced:
 
 - On a restart or reboot, every Pod, the enforcer included, starts at once from local images; the window ends when the enforcer's Pod is ready. After a restart with 108 Pods, the check found 2 of the 88 policy-selected Pods already running when the enforcer became ready, the first for about one second (Kubernetes timestamps have one-second resolution).
 - On a new guest, the bootstrap applies Argo's controllers and the root Application first (`modules/den/aspects/kubernetes/bootstrap.nix`). Argo's own Pods, which committed policies select, run unprotected until the root Application delivers the enforcer in wave -3, the image is pulled and the Pod is ready. Every later wave waits for it, so no other workload starts before it.
 
-The spec states this window rather than promising enforcement from the first Pod. Closing it would mean holding every other Pod until the enforcer is ready, for example with a node taint the enforcer removes, or seeding the enforcer with the bootstrap before Argo. Neither is in this change; the window is visible through the DaemonSet's readiness, which the post-reboot check confirms.
+Readiness identifies the end of the container's startup window. This exception does not apply to VM networking.
 
-### Fail closed
+### Container: refuse new connections on a crash
 
 `--fail-open=false`. Evidence:
 
@@ -113,9 +123,9 @@ kube-proxy reads its mode only from its configuration file in the guest OS, so t
 - [The remaining plain-K3s VM checks (media-ingress-runtime and identity-provision-runtime) run their own K3s with kube-router and iptables kube-proxy.] → Task 4.2 tracks moving those checks. The superseded Gateway-only wrapper is covered by the required native Gateway scenarios using the committed enforcer; that parity does not close the separate start-up-window decision in task 4.3.
 - [The in-place migration leaves a K3s config drop-in in the guest that is not declared in Nix.] → It only repeats the declared flag; guest replacement makes it redundant.
 
-## Migration Plan
+## Original container migration plan
 
-Host activation does not change the guest's OS: the guest's K3s flags and kube-proxy configuration come from the guest bundle at create or replace. The in-place migration below needs no guest replacement and keeps policy enforced throughout; the check runs these steps on a guest started with the pre-change K3s unit at 107 Pods, with a stranger and a declared caller probing radarr every half second. Over the 87 seconds of steps 2–4 the stranger was refused all 41 times and the caller admitted all 169 times; K3s left 1902 kube-router rules behind, and the cleanup removed them all.
+This is the transition from kube-router, not a procedure for switching to Cilium. Host activation alone does not replace the guest. In the original rehearsal with 107 Pods, the stranger was refused all 41 times and the caller admitted all 169 times during steps 2–4.
 
 1. Keep the runtime send-buffer stopgap on hvn-hyp1 so kube-router keeps syncing.
 2. Merge. Argo syncs the `network-policy` Application (wave -3); wait until `kube-system/kube-network-policies` is ready. Both enforcers now apply; a connection must pass both.
