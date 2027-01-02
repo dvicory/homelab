@@ -1,9 +1,9 @@
 ## Context
 
-This design defines a shared, replaceable unprivileged Incus compute guest,
-secret-free guest artifacts, and declared maintenance boundaries. The
-[isolation decision](../../../docs/architecture/decisions/0001-unprivileged-application-compute.md)
-records the compute choice. The [delta spec](specs/compute-recovery/spec.md)
+The [isolation decision](../../../docs/architecture/decisions/0001-unprivileged-application-compute.md)
+chose an unprivileged Incus container for the first deployment. It remains
+selected. An operator may instead prepare a new VM. Neither a routine
+activation nor a replacement switches guest type. The [delta spec](specs/compute-recovery/spec.md)
 contains proposed guarantees; current specs remain authoritative.
 
 Production inspection, secrets, deployment, and destruction require separate
@@ -36,15 +36,14 @@ operations runbook, not in this design.
 
 ## Mechanisms and trade-offs
 
-- Use K3s with SQLite and its bundled Flannel/kube-proxy networking. Root
-  inside the outer user namespace is not K3s's separate rootless launcher.
-  Avoid a second containerd service or CNI without a demonstrated requirement.
-- Use the standard overlayfs snapshotter on the ZFS-backed Incus root. Native
+- Run K3s with SQLite. The [network policy design](../network-policy-enforcement/design.md)
+  covers networking and failure behavior for each guest type.
+- In the container, use the standard overlayfs snapshotter. Native
   snapshot copying repeatedly exceeded containerd unpack deadlines in the
   x86 fixture. Keep filesystem compatibility and the unchanged isolation
   boundary covered by platform checks; this is not fleet policy.
-- Use a fixed non-root host ID translation so ownership survives deletion.
-  Check for collisions; do not recursively change existing data ownership.
+- In the container, translate ownership to non-root host IDs. Check for
+  collisions; do not recursively change existing data ownership.
 - Keep the container unprivileged with explicit grants. Do not add broad
   syscall interception, host sockets, writable host-global trees, or disabled
   confinement to obtain startup. Cilium/BPF delegation and hardware access
@@ -70,14 +69,29 @@ the Incus envelope. Every retained path is writable by the same guest, so a
 per-workload attachment added no isolation; separation between workloads is
 enforced inside the cluster. A read-only source needs its own attachment.
 
-The state root carries a marker that exists only on the persistent side.
-Retained directories are created only when the marker is present, so a
-missing or unmounted root leaves workloads unable to start instead of
-initializing data in its place. Creation never recurses, and an existing
-directory with the wrong owner or mode is reported, not repaired. The
-creating hook orders only its own Application's waves: another Application's
-consumer may be declared while it refuses, but cannot start against a missing
-directory. Each sync replaces the hook Job without removing retained data.
+The safety goal applies to any guest holding retained data. **The current
+container does not yet meet it.** Its directory check accepts a copied
+marker and does not require approval when a claim is recreated. After
+storage loss or claim deletion, keep writers stopped and verify the
+source and intended owner manually. A disposable container test cannot
+establish that a VM will enforce storage or network policy.
+
+The VM mounts an exclusive ext4 data disk, independent of its operating
+system. Before changing data, check the declared filesystem UUID and root
+on the open mount. Check the actual workload mount against that filesystem
+and the protected directory record.
+
+For the VM, Git declares each retained volume and claim together. Argo
+runs one short Job per pair. Each Job can read only its named claim. Grouping
+Jobs couples failures and widens permissions. Dynamic directory creation
+can replace missing state with an empty directory; it cannot establish
+previous ownership. Keep unrelated disposable storage separate.
+
+The VM renderer adds a read-only check before application containers start.
+It checks the whole volume, directory receipt, protected history and live
+binding. It does not run again on every container restart. A cached restart
+may keep the original mount. It must not switch to a substitute. Stop writers
+before any repair and recreate their Pods after verification.
 
 Changing how a runtime Secret is delivered, such as moving decryption into
 the cluster, must first give the new writer ownership of the same values and
@@ -108,8 +122,19 @@ capacity, drain, and storage review.
 Use standard commands, not an application manager, plugin framework, or
 automatic rollback controller. Compute replacement is an explicit operation
 that validates retained inputs before destruction and leaves application
-release selection to the delivery owner. Application data protection and
-restoration are outside this change.
+release selection to the delivery owner.
+
+On an intact disk, replacing a claim or cluster changes who may use it.
+Stop writers, verify the old data and binding, then explicitly authorize
+the new binding. A matching name is not authorization.
+
+On a new disk, hold application reconciliation through allocation and
+restore. Recover the application data, not old directory receipts. Check
+expected records and current access before reopening the service. A disk
+clone with the same UUID, or loss of both a directory and its history on
+the right disk, cannot be diagnosed from the UUID. Keep the original
+fenced and compare against independent recovery records. Preserve owns
+backup evidence, not startup or an automatic restore.
 
 ## Verification and deployment gates
 
