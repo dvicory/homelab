@@ -165,7 +165,17 @@ let
     '';
     postInstall = "";
     postFixup = "";
-    doCheck = false;
+    doCheck = true;
+    checkPhase = ''
+      runHook preCheck
+      $CC -std=gnu11 -D_GNU_SOURCE -DHAVE_LINUX_FUTEX_H -DHAVE_INTEL_VIRTIO \
+        -DHAVE_STRUCT_TIMESPEC -DHAVE_TIMESPEC_GET -DHAVE_PTHREAD -DHAVE_ENDIAN_H \
+        -DHAVE_FUNC_ATTRIBUTE_{PACKED,ALIGNED} -Isrc -I../{include,src,src/intel,src/virtio/vdrm} \
+        $(pkg-config --cflags libdrm) -O1 -ffunction-sections -fdata-sections -Wl,--gc-sections \
+        ${./gates/context-destroy-check.c} ../src/util/futex.c -o context-destroy-check
+      ${pkgs.coreutils}/bin/timeout 5s ./context-destroy-check
+      runHook postCheck
+    '';
   });
   pinnedMediaDriver = pkgs.intel-media-driver.overrideAttrs (old: {
     version = "26.4.1-911fe6c";

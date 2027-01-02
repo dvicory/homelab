@@ -3,7 +3,7 @@ Local patch against: https://gitlab.freedesktop.org/mesa/mesa/-/commit/4b0f64cea
 
 --- a/src/intel/dev/virtio/i915_virtio_ccmd.c
 +++ b/src/intel/dev/virtio/i915_virtio_ccmd.c
-@@ -10,9 +10,12 @@
+@@ -10,10 +10,14 @@
  i915_virtio_simple_ioctl(struct intel_virtio_device *dev,
                            unsigned cmd, void *_req)
  {
@@ -14,25 +14,48 @@ Local patch against: https://gitlab.freedesktop.org/mesa/mesa/-/commit/4b0f64cea
     unsigned req_len = sizeof(struct i915_ccmd_ioctl_simple_req);
     unsigned rsp_len = sizeof(struct i915_ccmd_ioctl_simple_rsp);
 -   bool sync = !!(cmd & IOC_OUT);
-    int err;
+-   int err;
++   const bool destroy_v3 = cmd == DRM_IOCTL_I915_GEM_CONTEXT_DESTROY &&
++                           dev->vdrm->caps.wire_format_version == 3;
  
     req_len += _IOC_SIZE(cmd);
-@@ -33,12 +36,9 @@
-    if (err)
-       return errno;
+    if (cmd & IOC_OUT)
+@@ -27,18 +31,24 @@
+    req->cmd = cmd;
+    memcpy(req->payload, _req, _IOC_SIZE(cmd));
  
--   if (cmd & IOC_OUT) {
-+   if (cmd & IOC_OUT)
-       memcpy(_req, rsp->payload, _IOC_SIZE(cmd));
--      return rsp->ret;
--   }
+-   rsp = vdrm_alloc_rsp(dev->vdrm, &req->hdr, rsp_len);
 -
+-   err = vdrm_send_req(dev->vdrm, &req->hdr, sync);
+-   if (err)
+-      return errno;
+-
+-   if (cmd & IOC_OUT) {
+-      memcpy(_req, rsp->payload, _IOC_SIZE(cmd));
+-      return rsp->ret;
++   /* V3 reports EAGAIN before physical destroy while completed fences
++    * still have callbacks queued. Only a fresh host reply permits replay.
++    * Bound time spent backing off under the media lock to 32 one-ms sleeps.
++    */
++   for (unsigned retry = 0; ; retry++) {
++      rsp = vdrm_alloc_rsp(dev->vdrm, &req->hdr, rsp_len);
++      if (destroy_v3)
++         rsp->ret = EIO;
++      if (vdrm_send_req(dev->vdrm, &req->hdr, sync))
++         return errno;
++      if (!destroy_v3 || rsp->ret != EAGAIN || retry == 32)
++         break;
++      usleep(1000);
+    }
+ 
 -   return 0;
++   if (cmd & IOC_OUT)
++      memcpy(_req, rsp->payload, _IOC_SIZE(cmd));
 +   return sync ? rsp->ret : 0;
  }
  
  static int
-@@ -100,6 +100,10 @@
+@@ -100,6 +110,10 @@
  i915_virtio_gem_create(struct intel_virtio_device *dev,
                         struct drm_i915_gem_create *create)
  {
@@ -43,7 +66,7 @@ Local patch against: https://gitlab.freedesktop.org/mesa/mesa/-/commit/4b0f64cea
     uint32_t blob_flags = VIRTGPU_BLOB_FLAG_USE_MAPPABLE |
                           VIRTGPU_BLOB_FLAG_USE_SHAREABLE;
  
-@@ -108,7 +112,7 @@
+@@ -108,7 +122,7 @@
  
     struct i915_ccmd_gem_create_req req = {
        .hdr = I915_CCMD(GEM_CREATE, sizeof(req)),
@@ -52,7 +75,7 @@ Local patch against: https://gitlab.freedesktop.org/mesa/mesa/-/commit/4b0f64cea
     };
  
     /* tunneled cmds are processed separately on host side,
-@@ -119,12 +123,13 @@
+@@ -119,12 +133,13 @@
  
     uint32_t blob_hints = DRM_VIRTGPU_BLOB_FLAG_HINT_DEFER_MAPPING;
  
@@ -67,7 +90,7 @@ Local patch against: https://gitlab.freedesktop.org/mesa/mesa/-/commit/4b0f64cea
  
     return 0;
  }
-@@ -135,6 +140,7 @@
+@@ -135,6 +150,7 @@
  {
     struct i915_user_extension *extension = (void *)(uintptr_t)create->extensions;
     unsigned ext_size = 0;
@@ -75,7 +98,7 @@ Local patch against: https://gitlab.freedesktop.org/mesa/mesa/-/commit/4b0f64cea
     void *payload_ptr;
  
     while (extension) {
-@@ -146,6 +152,13 @@
+@@ -146,6 +162,13 @@
           mem_regions = (void*)(uintptr_t)extension;
           ext_size += sizeof(*mem_regions);
           ext_size += sizeof(struct drm_i915_gem_memory_class_instance) * mem_regions->num_regions;
@@ -89,18 +112,18 @@ Local patch against: https://gitlab.freedesktop.org/mesa/mesa/-/commit/4b0f64cea
           break;
        }
  
-@@ -164,6 +177,10 @@
- 
+@@ -165,6 +188,10 @@
        extension = (void *)(uintptr_t)extension->next_extension;
     }
-+
+ 
 +   if (!create->size || create->size > UINT64_MAX - (alignment - 1))
 +      return EINVAL;
 +   uint64_t size = align64(create->size, alignment);
- 
++
     unsigned req_len = sizeof(struct i915_ccmd_gem_create_ext_req);
     req_len += ext_size;
-@@ -213,7 +230,7 @@
+ 
+@@ -213,7 +240,7 @@
     req->hdr = I915_CCMD(GEM_CREATE_EXT, req_len);
     req->gem_flags = create->flags;
     req->ext_size = ext_size;
@@ -109,7 +132,7 @@ Local patch against: https://gitlab.freedesktop.org/mesa/mesa/-/commit/4b0f64cea
  
     uint32_t blob_flags = VIRTGPU_BLOB_FLAG_USE_MAPPABLE |
                           VIRTGPU_BLOB_FLAG_USE_SHAREABLE;
-@@ -229,12 +246,13 @@
+@@ -229,12 +256,13 @@
  
     uint32_t blob_hints = DRM_VIRTGPU_BLOB_FLAG_HINT_DEFER_MAPPING;
  
@@ -124,7 +147,7 @@ Local patch against: https://gitlab.freedesktop.org/mesa/mesa/-/commit/4b0f64cea
  
     return 0;
  }
-@@ -454,6 +472,8 @@
+@@ -454,6 +482,8 @@
  i915_virtio_simple_ioctl_gem_patched(struct intel_virtio_device *dev,
                                       unsigned long cmd, void *req)
  {
@@ -133,7 +156,7 @@ Local patch against: https://gitlab.freedesktop.org/mesa/mesa/-/commit/4b0f64cea
     uint32_t *handle = req;
     uint32_t tmp_handle = *handle;
  
-@@ -503,18 +523,38 @@
+@@ -503,18 +533,38 @@
                              unsigned long cmd,
                              struct drm_i915_gem_mmap_offset *mmap_offset)
  {
@@ -147,8 +170,6 @@ Local patch against: https://gitlab.freedesktop.org/mesa/mesa/-/commit/4b0f64cea
 -   err = vdrm_send_req(dev->vdrm, &req.hdr, false);
 -   if (err)
 -      return errno;
--
--   return 0;
 +   if (_IOC_SIZE(cmd) != sizeof(*mmap_offset))
 +      return EINVAL;
 +   /* Preserve the upstream wire1/2 mapping operation. */
@@ -174,7 +195,8 @@ Local patch against: https://gitlab.freedesktop.org/mesa/mesa/-/commit/4b0f64cea
 +   default:
 +      return EINVAL;
 +   }
-+
+ 
+-   return 0;
 +   int ret = i915_virtio_simple_ioctl_gem_patched(dev, cmd, mmap_offset);
 +   if (!ret) {
 +      /* vdrm_bo_map uses the BO handle, not a host-only mmap offset. */
@@ -184,7 +206,7 @@ Local patch against: https://gitlab.freedesktop.org/mesa/mesa/-/commit/4b0f64cea
  }
  
  static int
-@@ -830,6 +870,15 @@
+@@ -819,6 +869,15 @@
        errno = i915_virtio_simple_ioctl_gem_patched(dev, cmd, req);
        break;
  
