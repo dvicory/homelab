@@ -61,7 +61,9 @@ in
                 else
                   "`${builtins.head route.hostnames}`";
             in
-            "| `${route.namespace}/${route.service}` | ${endpoint} | `${route.exposure}` | ${if route.auth == "admin-gateway" then "Admin required" else "None"} | ${if emitted then "yes" else "no"} |"
+            "| `${route.namespace}/${route.service}` | ${endpoint} | `${route.exposure}` | ${
+              if route.auth == "admin-gateway" then "Admin required" else "None"
+            } | ${if emitted then "yes" else "no"} |"
           ) config.flake.clusterRoutes.${name}.routes;
         in
         ''
@@ -91,6 +93,8 @@ in
         ${lib.concatStringsSep "\n" fleetRows}
 
         ## Services and topology
+
+        [Home network](docs/home-network.md) · [Offline interactive guide](docs/home-network.html)
 
         ${lib.concatStringsSep "\n" (lib.mapAttrsToList clusterSection clusters)}
         Routes reflect generated manifests, not live health.

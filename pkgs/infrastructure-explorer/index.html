@@ -1,0 +1,702 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Home infrastructure</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --ink: var(--foreground, light-dark(#172d34, #edf4f6));
+        --paper: var(--background, light-dark(#fafbfc, #10161c));
+        --panel: var(--card, light-dark(#fff, #19212a));
+        --line: var(--border, light-dark(#d6e0e2, #333e49));
+        --dim: color-mix(in srgb, var(--ink) 70%, var(--paper));
+        --green: var(--chart-2, light-dark(#087469, #61dbbe));
+        --blue: var(--chart-1, light-dark(#3b5dba, #92b7ff));
+        --gold: var(--warning, light-dark(#996019, #ffc572));
+        --red: var(--destructive, light-dark(#b72735, #ff9098));
+        --wash: color-mix(in srgb, var(--green) 10%, transparent);
+        --mono: var(--font-mono, ui-monospace, monospace);
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        color: var(--ink);
+        font: 14px/1.45 var(--font-sans, system-ui, sans-serif);
+      }
+      main {
+        width: min(1340px, 97%);
+        margin: 20px auto;
+      }
+      button,
+      select,
+      input {
+        font: inherit;
+        color: inherit;
+        border: 1px solid var(--line);
+        background: var(--panel);
+        padding: 8px 11px;
+        border-radius: 8px;
+        max-width: 100%;
+      }
+      button,
+      select,
+      [role="button"] {
+        cursor: pointer;
+      }
+      button:hover,
+      select:hover,
+      input:focus-visible {
+        border-color: var(--green);
+      }
+      button[aria-pressed="true"],
+      .chosen {
+        color: var(--green);
+        background: var(--wash);
+        border-color: var(--green);
+      }
+      :focus-visible {
+        outline: 2px solid var(--blue);
+        outline-offset: 2px;
+      }
+      header,
+      nav,
+      .row,
+      .tools,
+      .options,
+      #impact,
+      .legend {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+      header {
+        margin-bottom: 16px;
+        justify-content: space-between;
+      }
+      strong {
+        font-size: 17px;
+        letter-spacing: -0.4px;
+      }
+      mark {
+        background: none;
+        color: var(--green);
+      }
+      .kicker,
+      .pill,
+      h3 {
+        font: 600 11px/1.5 var(--mono);
+        letter-spacing: 1.2px;
+        text-transform: uppercase;
+        color: var(--dim);
+      }
+      .kicker {
+        color: var(--green);
+        margin: 0 0 4px;
+      }
+      h3 {
+        margin: 20px 0 8px;
+      }
+      h2 {
+        font-size: 21px;
+        letter-spacing: -0.6px;
+        margin: 0 0 7px;
+      }
+      p {
+        margin: 4px 0 10px;
+      }
+      p,
+      small,
+      .legend {
+        color: var(--dim);
+      }
+      nav {
+        border-bottom: 1px solid var(--line);
+        gap: 18px;
+        margin-bottom: 13px;
+      }
+      nav button,
+      nav button[aria-pressed="true"] {
+        padding: 10px 0;
+        border: 0;
+        border-bottom: 2px solid transparent;
+        border-radius: 0;
+        background: none;
+        font-weight: 600;
+      }
+      nav button[aria-pressed="true"] {
+        border-bottom-color: currentColor;
+      }
+      .tools {
+        justify-content: space-between;
+        margin: 12px 0;
+      }
+      .options button,
+      select,
+      .tools,
+      .legend,
+      #impact {
+        font-size: 13px;
+      }
+      #impact {
+        margin: 8px 0;
+      }
+      #impact:empty {
+        display: none;
+      }
+      #impact button[aria-pressed="true"],
+      .alert {
+        color: var(--red);
+        border-color: var(--red);
+      }
+      .layout[hidden] {
+        display: none;
+      }
+      .layout > * {
+        min-width: 0;
+      }
+      .component.fleet-child {
+        margin-left: 22px;
+        width: calc(100% - 22px);
+        border-left: 2px solid var(--green);
+      }
+      #fleet .row,
+      #fleet p {
+        margin-top: 12px;
+      }
+      .fleet-row {
+        padding: 12px;
+        border-radius: 8px;
+      }
+      .fleet-row small {
+        text-align: right;
+      }
+      #requirements:not(:empty) {
+        padding: 0 16px 12px;
+      }
+      .conditional {
+        color: var(--gold);
+        font: 12px/1.8 var(--mono);
+      }
+      .layout {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 312px;
+        gap: 18px;
+        align-items: start;
+      }
+      .map {
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        overflow: hidden;
+      }
+      #machines {
+        padding: 16px;
+      }
+      .machine {
+        padding: 15px;
+        border-radius: 12px;
+        border: 1px solid color-mix(in srgb, var(--green) 38%, var(--line));
+        background: color-mix(in srgb, var(--green) 4%, transparent);
+      }
+      .rooms {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 10px;
+      }
+      .rooms .stack {
+        margin-top: 10px;
+        gap: 5px;
+      }
+      .rooms .machine {
+        min-width: 0;
+      }
+      .rooms .component {
+        padding: 6px 10px;
+      }
+      .rooms .component small {
+        text-align: right;
+      }
+      .rooms .drop {
+        display: grid;
+        gap: 5px;
+        text-align: left;
+        color: var(--green);
+        font-size: 13px;
+        background: transparent;
+      }
+      .drop code {
+        font: 11px var(--mono);
+        color: var(--dim);
+        overflow-wrap: anywhere;
+      }
+      .faceplate {
+        margin-top: 12px;
+      }
+      .sockets {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(58px, 1fr));
+        gap: 4px;
+        margin: 14px 0;
+      }
+      .drops {
+        display: grid;
+        gap: 5px;
+      }
+      .drops button {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 4px 14px;
+        text-align: left;
+      }
+      .drops button span {
+        margin-left: auto;
+        font-size: 12px;
+      }
+      .sockets button {
+        overflow-wrap: anywhere;
+        font: 12px var(--mono);
+        padding: 5px 0;
+        border-radius: 5px;
+      }
+      .sockets button.long {
+        grid-column: span 2;
+      }
+      .sockets button::before {
+        content: "";
+        display: block;
+        width: 70%;
+        margin: 0 auto 5px;
+        height: 15px;
+        border: 1px solid var(--line);
+        border-top: 3px solid var(--dim);
+        background: repeating-linear-gradient(90deg, transparent 0 9%, var(--line) 9% 13%) center 26%/80%
+          25% no-repeat;
+      }
+      .sockets .bt::before {
+        border-top-color: var(--green);
+      }
+      .port-info {
+        margin-bottom: 5px;
+        font-size: 13px;
+      }
+      .port-info button {
+        margin-left: 8px;
+        padding: 2px;
+      }
+      @media (max-width: 640px) {
+        .rooms {
+          grid-template-columns: 1fr;
+        }
+        .sockets {
+          grid-template-columns: repeat(auto-fill, minmax(52px, 1fr));
+        }
+      }
+      #fleet > .machine + .machine,
+      #machines > .machine + .machine {
+        margin-top: 14px;
+      }
+      .component {
+        display: flex;
+        align-items: center;
+        text-align: left;
+        gap: 8px;
+        width: 100%;
+        background: var(--panel);
+        overflow-wrap: anywhere;
+      }
+      .component b {
+        font-size: 14px;
+        letter-spacing: -0.15px;
+      }
+      .component small {
+        font-size: 12px;
+        margin-left: auto;
+      }
+      .component.machine-name {
+        border: none;
+        padding: 0 1px 11px;
+        border-radius: 0;
+        border-bottom: 1px solid var(--line);
+        background: transparent;
+      }
+      .component.machine-name b {
+        font-size: 22px;
+        letter-spacing: -0.8px;
+      }
+      .machine h3,
+      #machines > h3 {
+        margin: 15px 0 7px;
+      }
+      .port-grid,
+      .guest-grid,
+      .stack {
+        display: grid;
+        gap: 8px;
+      }
+      .port-grid {
+        grid-template-columns: repeat(auto-fit, minmax(min(128px, 100%), 1fr));
+      }
+      .guest-grid {
+        grid-template-columns: repeat(auto-fit, minmax(min(246px, 100%), 1fr));
+      }
+      .socket {
+        display: block;
+        padding: 10px;
+      }
+      .socket small,
+      .socket .peer {
+        display: block;
+        margin-top: 3px;
+        font-size: 12px;
+      }
+      .socket .peer {
+        font-family: var(--mono);
+        font-size: 11px;
+      }
+      .guest {
+        border: 1px solid var(--line);
+        background: var(--panel);
+        padding: 8px;
+        border-radius: 10px;
+      }
+      .guest-name {
+        border-color: transparent;
+        padding: 4px 6px;
+      }
+      .guest-name small {
+        font-family: var(--mono);
+        font-size: 11px;
+      }
+      .vnic,
+      .gap {
+        margin: 7px 0 0 9px;
+        width: calc(100% - 9px);
+        background: color-mix(in srgb, var(--dim) 5%, transparent);
+        padding: 7px 9px;
+      }
+      .vnic small {
+        font-size: 11px;
+      }
+      .gap {
+        border: 1px dashed var(--gold);
+        color: var(--gold);
+        font: 12px/1.5 var(--mono);
+        text-align: left;
+      }
+      .trail {
+        display: flex;
+        align-items: center;
+        gap: 5px;
+        margin-bottom: 6px;
+      }
+      .trail button {
+        padding: 2px 0;
+        background: none;
+        border: 0;
+        color: var(--green);
+        font-size: 13px;
+      }
+      .route-trail {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px;
+        align-items: center;
+        margin-bottom: 12px;
+      }
+      .route-trail button {
+        font: 12px var(--mono);
+        padding: 4px;
+        color: var(--green);
+      }
+      .component.on-path {
+        border-color: var(--green);
+      }
+      @media (max-width: 580px) {
+        #machines,
+        .machine {
+          padding: 9px;
+        }
+        .component.machine-name small {
+          max-width: 110px;
+          text-align: right;
+        }
+        .component small {
+          font-size: 11px;
+        }
+        .port-grid {
+          grid-template-columns: 1fr 1fr;
+        }
+        .socket {
+          padding: 7px;
+        }
+      }
+      .scroll {
+        overflow: auto;
+        background-image: radial-gradient(var(--line) 0.7px, transparent 0.9px);
+        background-size: 16px 16px;
+      }
+      svg {
+        display: block;
+        width: 100%;
+        margin: auto;
+        max-height: 650px;
+      }
+      text {
+        fill: var(--ink);
+        font-family: var(--font-sans, system-ui);
+        font-size: 13px;
+        pointer-events: none;
+      }
+      .detail {
+        font: 11px var(--mono);
+        fill: var(--dim);
+      }
+      .wire {
+        fill: none;
+        stroke-width: 2.2;
+        stroke-linecap: round;
+      }
+      .hit {
+        stroke: transparent;
+        stroke-width: 17;
+        fill: none;
+      }
+      .vertex:hover rect,
+      .vertex:focus-visible rect,
+      .connection:hover .wire {
+        stroke: var(--green);
+        stroke-width: 2.7;
+      }
+      .legend {
+        padding: 11px 14px;
+        border-top: 1px solid var(--line);
+        gap: 15px;
+      }
+      .legend span:before {
+        display: inline-block;
+        content: "";
+        width: 14px;
+        height: 3px;
+        background: var(--color);
+        vertical-align: middle;
+        margin-right: 5px;
+      }
+      aside {
+        padding: 15px;
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        background: var(--panel);
+        overflow-wrap: anywhere;
+        min-width: 0;
+      }
+      dl {
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr);
+        font-size: 13px;
+        margin: 0;
+        gap: 1px 12px;
+      }
+      dt,
+      dd {
+        padding: 5px 0;
+        border-bottom: 1px solid var(--line);
+      }
+      dt {
+        color: var(--dim);
+      }
+      dd {
+        margin: 0;
+        text-align: right;
+        font-weight: 550;
+      }
+      .source {
+        display: block;
+        font: 12px/1.55 var(--mono);
+        color: var(--dim);
+        overflow-wrap: anywhere;
+      }
+      .related {
+        display: flex;
+        width: 100%;
+        justify-content: space-between;
+        text-align: left;
+        margin: 5px 0;
+        font-size: 13px;
+        align-items: center;
+        gap: 5px;
+      }
+      .related small {
+        font-size: 12px;
+        text-align: right;
+      }
+      #explain {
+        margin: 13px 1px;
+        font-size: 13px;
+      }
+      summary {
+        cursor: pointer;
+      }
+      #changes {
+        margin: 12px 0;
+        padding: 16px;
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 10px;
+      }
+      #changes .matrix {
+        max-height: 320px;
+      }
+      #diff td {
+        font: 12px/1.6 var(--mono);
+        max-width: 34ch;
+        overflow-wrap: anywhere;
+        vertical-align: top;
+      }
+      #diff td:last-child {
+        color: var(--green);
+      }
+      #diff td:nth-child(2) {
+        color: var(--dim);
+      }
+
+      details {
+        margin: 15px 0;
+      }
+      table {
+        border-collapse: collapse;
+        width: 100%;
+        font-size: 13px;
+      }
+      td,
+      th {
+        border-bottom: 1px solid var(--line);
+        text-align: left;
+        padding: 7px 5px;
+      }
+      td button {
+        border: 0;
+        padding: 2px;
+        color: var(--green);
+      }
+      .matrix {
+        overflow: auto;
+      }
+      @media (max-width: 1000px) {
+        .layout {
+          grid-template-columns: 1fr;
+        }
+        aside {
+          display: grid;
+          grid-template-columns: 1fr 1fr;
+          gap: 0 22px;
+        }
+        aside h3:first-child {
+          margin-top: 0;
+        }
+      }
+      @media (max-width: 580px) {
+        main {
+          width: 100%;
+          margin: 8px auto;
+        }
+        aside {
+          display: block;
+        }
+        nav {
+          gap: 10px;
+          font-size: 12px;
+        }
+        button,
+        select {
+          padding: 6px;
+        }
+        #find {
+          width: 100%;
+        }
+        .tools {
+          gap: 10px;
+        }
+        .legend {
+          gap: 8px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <div>
+          <div class="kicker">Home infrastructure</div>
+          <strong id="summary"></strong>
+        </div>
+        <div class="row">
+          <select id="find" aria-label="Jump to an object"></select
+          ><button id="compare">Compare JSON</button
+          ><input type="file" accept=".json" id="file" hidden /><button id="save">Save JSON ↓</button>
+        </div>
+      </header>
+      <section hidden id="changes" aria-live="polite">
+        <div class="row"><strong id="changeTitle"></strong><button id="dismiss">Close</button></div>
+        <p>Selected file → this revision. Changes include derived fields. No live state is read.</p>
+        <div class="matrix">
+          <table>
+            <thead>
+              <tr>
+                <th>Field</th>
+                <th>Selected file</th>
+                <th>This revision</th>
+              </tr>
+            </thead>
+            <tbody id="diff"></tbody>
+          </table>
+        </div>
+      </section>
+      <nav aria-label="Layers"></nav>
+      <div class="tools">
+        <div class="options" id="filters"></div>
+        <small>Declared configuration · no live polling</small>
+      </div>
+      <div id="impact"></div>
+      <div id="fleet" hidden></div>
+      <div class="layout">
+        <div>
+          <div class="map">
+            <div id="machines" hidden></div>
+            <div class="scroll"><svg role="group" aria-label="Infrastructure graph"></svg></div>
+            <div id="requirements"></div>
+            <div class="legend"></div>
+          </div>
+          <p id="explain"></p>
+          <details>
+            <summary>Inspect connections</summary>
+            <div class="matrix">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Connection</th>
+                    <th>From</th>
+                    <th>To</th>
+                    <th>Type</th>
+                  </tr>
+                </thead>
+                <tbody id="connections"></tbody>
+              </table>
+            </div>
+          </details>
+        </div>
+        <aside aria-label="Selection" aria-live="polite"></aside>
+      </div>
+    </main>
+    <script id="snapshot" type="application/json">
+      @DATA@
+    </script>
+    <script>
+      @SCRIPTS@
+    </script>
+  </body>
+</html>
